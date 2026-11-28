@@ -240,7 +240,7 @@ describe('dispatchOrderBroadcast — workerd DurableObjectStub proxy compatibili
   });
 
   it('deploy-cloudflare.sh appends worker-local bin to PATH without shadowing earlier entries', () => {
-    const script = readFileSync(resolve(process.cwd(), 'deploy-cloudflare.sh'), 'utf8');
+    const script = readFileSync(resolve(__dirname, '../../../../deploy-cloudflare.sh'), 'utf8');
     expect(script).toContain('export PATH="${PATH}:${SCRIPT_DIR}/${WORKER_DIR}/node_modules/.bin"');
   });
 });

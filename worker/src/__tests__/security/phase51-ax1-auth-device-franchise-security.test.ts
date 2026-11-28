@@ -85,16 +85,17 @@ describe('Phase 51 Slice AX1 — Auth, Staff Device, Customer Takeover & Franchi
               return null;
             },
             async run() {
+              if (sql.includes('UPDATE audit_logs')) {
+                throw new Error('audit_logs is immutable: UPDATE forbidden');
+              }
               if (sql.includes('INSERT INTO audit_logs')) {
                 auditInserts.push({
                   action: String(this.args[2] ?? ''),
                   resourceType: String(this.args[3] ?? ''),
                   resourceId: String(this.args[4] ?? ''),
                   details: String(this.args[5] ?? ''),
-                  tenantId: 'default',
+                  tenantId: sql.includes('tenant_id') ? String(this.args[6] ?? 'default') : 'default',
                 });
-              } else if (sql.includes('UPDATE audit_logs SET tenant_id = ?') && auditInserts.length > 0) {
-                auditInserts[auditInserts.length - 1].tenantId = String(this.args[0] ?? 'default');
               }
               return { meta: { changes: 1 } };
             },

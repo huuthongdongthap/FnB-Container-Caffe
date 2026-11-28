@@ -3,7 +3,7 @@
  * Single Authoritative Policy for deterministic customer lookup, profile assembly, and merging.
  * Invariants: Client-supplied IDs are never trusted; Order historical integrity is strictly preserved.
  */
-import type { D1Database } from '@cloudflare/workers-types';
+import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
 import { createLogger } from 'worker/src/middleware/logger';
 import { genCustomerId, nowIso, normalizePhone } from '../helpers';
 import type {
@@ -281,18 +281,16 @@ export async function mergeCustomerProfiles(
   const callerTenant = normalizeTenantId(tenantId);
 
   try {
-    const priRow = await db.prepare('SELECT id, tenant_id FROM customers WHERE id = ?').bind(primaryCustomerId).first<{ id: string; tenant_id?: string | null }>().catch(() =>
-      callerTenant === 'default'
-        ? db.prepare('SELECT id FROM customers WHERE id = ?').bind(primaryCustomerId).first<{ id: string; tenant_id?: string | null }>()
-        : null
-    );
+    const priRow = await db
+      .prepare('SELECT id, tenant_id FROM customers WHERE id = ?')
+      .bind(primaryCustomerId)
+      .first<{ id: string; tenant_id?: string | null }>();
     if (!priRow) return { ok: false, primaryCustomerId, mergedCustomerId: secondaryCustomerId, ordersReassigned: 0, visitsReassigned: 0, identitiesReassigned: 0, pointsMerged: 0, error: 'Primary customer not found' };
 
-    const secRow = await db.prepare('SELECT loyalty_points, lifetime_points, tenant_id FROM customers WHERE id = ?').bind(secondaryCustomerId).first<any>().catch(() =>
-      callerTenant === 'default'
-        ? db.prepare('SELECT loyalty_points, lifetime_points FROM customers WHERE id = ?').bind(secondaryCustomerId).first<any>()
-        : null
-    );
+    const secRow = await db
+      .prepare('SELECT loyalty_points, lifetime_points, tenant_id FROM customers WHERE id = ?')
+      .bind(secondaryCustomerId)
+      .first<{ loyalty_points?: number | null; lifetime_points?: number | null; tenant_id?: string | null }>();
     if (!secRow) return { ok: false, primaryCustomerId, mergedCustomerId: secondaryCustomerId, ordersReassigned: 0, visitsReassigned: 0, identitiesReassigned: 0, pointsMerged: 0, error: 'Secondary customer not found' };
 
     const rawPTenant = typeof priRow.tenant_id === 'string' ? priRow.tenant_id.trim() : '';
@@ -307,191 +305,103 @@ export async function mergeCustomerProfiles(
     }
     const effectiveTenant = callerTenant === '*' ? pTenant : callerTenant;
 
-    const pts = secRow.loyalty_points ?? 0;
-    const lpts = secRow.lifetime_points ?? 0;
+    const pts = Number(secRow.loyalty_points ?? 0);
+    const lpts = Number(secRow.lifetime_points ?? 0);
+    const timestamp = nowIso();
 
-    try {
-      await db.prepare(
-        "UPDATE orders SET customer_id = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-      ).bind(primaryCustomerId, secondaryCustomerId, effectiveTenant).run();
-    } catch (err) {
-      if (effectiveTenant === 'default') {
-        await db.prepare('UPDATE orders SET customer_id = ? WHERE customer_id = ?').bind(primaryCustomerId, secondaryCustomerId).run();
-      } else {
-        throw err;
-      }
-    }
+    const secWallet = await db
+      .prepare(
+        "SELECT balance, total_earned FROM cashback_wallets WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
+      )
+      .bind(secondaryCustomerId, effectiveTenant)
+      .first<{ balance?: number; total_earned?: number }>();
+    const secBalance = Number(secWallet?.balance ?? 0);
+    const secEarned = Number(secWallet?.total_earned ?? 0);
 
-    try {
-      await db.prepare(
-        "UPDATE visits SET customer_id = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-      ).bind(primaryCustomerId, secondaryCustomerId, effectiveTenant).run();
-    } catch (err) {
-      if (effectiveTenant === 'default') {
-        await db.prepare('UPDATE visits SET customer_id = ? WHERE customer_id = ?').bind(primaryCustomerId, secondaryCustomerId).run();
-      } else {
-        throw err;
-      }
-    }
-
-    try {
-      await db.prepare(
-        "UPDATE customer_identities SET customer_id = ?, is_primary = 0 WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-      ).bind(primaryCustomerId, secondaryCustomerId, effectiveTenant).run();
-    } catch (err) {
-      if (effectiveTenant === 'default') {
-        await db.prepare('UPDATE customer_identities SET customer_id = ?, is_primary = 0 WHERE customer_id = ?').bind(primaryCustomerId, secondaryCustomerId).run();
-      } else {
-        throw err;
-      }
-    }
-
-    try {
-      await db.prepare(
-        "UPDATE consents SET customer_id = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-      ).bind(primaryCustomerId, secondaryCustomerId, effectiveTenant).run();
-    } catch {
-      if (effectiveTenant === 'default') {
-        await db.prepare('UPDATE consents SET customer_id = ? WHERE customer_id = ?').bind(primaryCustomerId, secondaryCustomerId).run().catch(() => {});
-      }
-    }
-
-    try {
-      try {
-        await db.prepare(
+    const batchStatements: D1PreparedStatement[] = [
+      db
+        .prepare(
+          "UPDATE orders SET customer_id = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+        )
+        .bind(primaryCustomerId, secondaryCustomerId, effectiveTenant),
+      db
+        .prepare(
+          "UPDATE visits SET customer_id = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+        )
+        .bind(primaryCustomerId, secondaryCustomerId, effectiveTenant),
+      db
+        .prepare(
+          "UPDATE customer_identities SET customer_id = ?, is_primary = 0 WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+        )
+        .bind(primaryCustomerId, secondaryCustomerId, effectiveTenant),
+      db
+        .prepare(
+          "UPDATE consents SET customer_id = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+        )
+        .bind(primaryCustomerId, secondaryCustomerId, effectiveTenant),
+      db
+        .prepare(
           "UPDATE loyalty_point_logs SET customer_id = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-        ).bind(primaryCustomerId, secondaryCustomerId, effectiveTenant).run();
-      } catch {
-        if (effectiveTenant === 'default') {
-          await db.prepare('UPDATE loyalty_point_logs SET customer_id = ? WHERE customer_id = ?').bind(primaryCustomerId, secondaryCustomerId).run();
-        }
-      }
-      try {
-        await db.prepare(
+        )
+        .bind(primaryCustomerId, secondaryCustomerId, effectiveTenant),
+      db
+        .prepare(
           "UPDATE cashback_transactions SET customer_id = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-        ).bind(primaryCustomerId, secondaryCustomerId, effectiveTenant).run();
-      } catch {
-        if (effectiveTenant === 'default') {
-          await db.prepare('UPDATE cashback_transactions SET customer_id = ? WHERE customer_id = ?').bind(primaryCustomerId, secondaryCustomerId).run();
-        }
-      }
-      let secWallet: { balance?: number; total_earned?: number } | null = null;
-      try {
-        secWallet = await db.prepare(
-          "SELECT balance, total_earned FROM cashback_wallets WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
-        ).bind(secondaryCustomerId, effectiveTenant).first<{ balance?: number; total_earned?: number }>();
-      } catch {
-        if (effectiveTenant === 'default') {
-          secWallet = await db.prepare(
-            'SELECT balance, total_earned FROM cashback_wallets WHERE customer_id = ? LIMIT 1'
-          ).bind(secondaryCustomerId).first<{ balance?: number; total_earned?: number }>();
-        }
-      }
-      const secBalance = Number(secWallet?.balance ?? 0);
-      const secEarned = Number(secWallet?.total_earned ?? 0);
-      if (secBalance > 0 || secEarned > 0) {
-        const walletNow = nowIso();
-        await db
+        )
+        .bind(primaryCustomerId, secondaryCustomerId, effectiveTenant),
+    ];
+
+    if (secBalance > 0 || secEarned > 0) {
+      batchStatements.push(
+        db
           .prepare(
-            'INSERT OR IGNORE INTO cashback_wallets (id, customer_id, balance, total_earned, total_spent, created_at, updated_at, tenant_id) VALUES (?, ?, 0, 0, 0, ?, ?, ?)',
+            'INSERT OR IGNORE INTO cashback_wallets (id, customer_id, balance, total_earned, total_spent, created_at, updated_at, tenant_id) VALUES (?, ?, 0, 0, 0, ?, ?, ?)'
           )
-          .bind(genCustomerId('wal_'), primaryCustomerId, walletNow, walletNow, effectiveTenant)
-          .run()
-          .catch(() => {
-            if (effectiveTenant === 'default') {
-              return db
-                .prepare(
-                  'INSERT OR IGNORE INTO cashback_wallets (id, customer_id, balance, total_earned, total_spent, created_at, updated_at) VALUES (?, ?, 0, 0, 0, ?, ?)',
-                )
-                .bind(genCustomerId('wal_'), primaryCustomerId, walletNow, walletNow)
-                .run()
-                .catch(() => {});
-            }
-          });
-        try {
-          await db.prepare(
+          .bind(genCustomerId('wal_'), primaryCustomerId, timestamp, timestamp, effectiveTenant),
+        db
+          .prepare(
             "UPDATE cashback_wallets SET balance = balance + ?, total_earned = total_earned + ?, updated_at = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-          ).bind(secBalance, secEarned, walletNow, primaryCustomerId, effectiveTenant).run();
-        } catch {
-          if (effectiveTenant === 'default') {
-            await db.prepare(
-              'UPDATE cashback_wallets SET balance = balance + ?, total_earned = total_earned + ?, updated_at = ? WHERE customer_id = ?'
-            ).bind(secBalance, secEarned, walletNow, primaryCustomerId).run();
-          }
-        }
-        try {
-          await db.prepare(
+          )
+          .bind(secBalance, secEarned, timestamp, primaryCustomerId, effectiveTenant),
+        db
+          .prepare(
             "UPDATE cashback_wallets SET balance = 0, updated_at = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-          ).bind(walletNow, secondaryCustomerId, effectiveTenant).run();
-        } catch {
-          if (effectiveTenant === 'default') {
-            await db.prepare(
-              'UPDATE cashback_wallets SET balance = 0, updated_at = ? WHERE customer_id = ?'
-            ).bind(walletNow, secondaryCustomerId).run();
-          }
-        }
-      }
-    } catch {
-      // Optional loyalty tables in partial environments
+          )
+          .bind(timestamp, secondaryCustomerId, effectiveTenant),
+      );
     }
 
-    try {
-      await db.prepare(
-        "UPDATE customers SET loyalty_points = loyalty_points + ?, lifetime_points = lifetime_points + ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-      ).bind(pts, lpts, nowIso(), primaryCustomerId, effectiveTenant).run();
-    } catch (err) {
-      if (effectiveTenant === 'default') {
-        await db.prepare(
-          'UPDATE customers SET loyalty_points = loyalty_points + ?, lifetime_points = lifetime_points + ?, updated_at = ? WHERE id = ?'
-        ).bind(pts, lpts, nowIso(), primaryCustomerId).run();
-      } else {
-        throw err;
-      }
-    }
+    batchStatements.push(
+      db
+        .prepare(
+          "UPDATE customers SET loyalty_points = loyalty_points + ?, lifetime_points = lifetime_points + ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+        )
+        .bind(pts, lpts, timestamp, primaryCustomerId, effectiveTenant),
+      db
+        .prepare(
+          "UPDATE customers SET loyalty_points = 0, name = COALESCE(name || ' [MERGED]', '[MERGED]'), updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+        )
+        .bind(timestamp, secondaryCustomerId, effectiveTenant),
+      db
+        .prepare(
+          'INSERT INTO customer_events (id, customer_id, event_type, payload, recorded_at, tenant_id) VALUES (?, ?, ?, ?, ?, ?)'
+        )
+        .bind(
+          genCustomerId('cev_'),
+          primaryCustomerId,
+          'customer_merged',
+          JSON.stringify({ merged_from: secondaryCustomerId, reason, points_transferred: pts, tenant_id: effectiveTenant }),
+          timestamp,
+          effectiveTenant,
+        ),
+    );
 
-    try {
-      await db.prepare(
-        "UPDATE customers SET loyalty_points = 0, name = name || ' [MERGED]', updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-      ).bind(nowIso(), secondaryCustomerId, effectiveTenant).run();
-    } catch (err) {
-      if (effectiveTenant === 'default') {
-        await db.prepare(
-          "UPDATE customers SET loyalty_points = 0, name = name || ' [MERGED]', updated_at = ? WHERE id = ?"
-        ).bind(nowIso(), secondaryCustomerId).run();
-      } else {
-        throw err;
-      }
-    }
-    await db.prepare(
-      "UPDATE customers SET name = '[MERGED]' WHERE id = ? AND name IS NULL AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-    ).bind(secondaryCustomerId, effectiveTenant).run().catch(() => {
-      if (effectiveTenant === 'default') {
-        return db.prepare("UPDATE customers SET name = '[MERGED]' WHERE id = ? AND name IS NULL").bind(secondaryCustomerId).run().catch(() => {});
-      }
-    });
+    const batchResults = await db.batch(batchStatements);
+    const ordersReassigned = Number(batchResults[0]?.meta?.changes ?? 1);
+    const visitsReassigned = Number(batchResults[1]?.meta?.changes ?? 1);
+    const identitiesReassigned = Number(batchResults[2]?.meta?.changes ?? 1);
 
-    // Append merge event
-    try {
-      await db.prepare(
-        'INSERT INTO customer_events (id, customer_id, event_type, payload, recorded_at, tenant_id) VALUES (?, ?, ?, ?, ?, ?)'
-      ).bind(
-        genCustomerId('cev_'), primaryCustomerId, 'customer_merged',
-        JSON.stringify({ merged_from: secondaryCustomerId, reason, points_transferred: pts, tenant_id: effectiveTenant }), nowIso(), effectiveTenant
-      ).run();
-    } catch (err) {
-      if (effectiveTenant === 'default') {
-        await db.prepare(
-          'INSERT INTO customer_events (id, customer_id, event_type, payload, recorded_at) VALUES (?, ?, ?, ?, ?)'
-        ).bind(
-          genCustomerId('cev_'), primaryCustomerId, 'customer_merged',
-          JSON.stringify({ merged_from: secondaryCustomerId, reason, points_transferred: pts }), nowIso()
-        ).run();
-      } else {
-        throw err;
-      }
-    }
-
-    return { ok: true, primaryCustomerId, mergedCustomerId: secondaryCustomerId, ordersReassigned: 1, visitsReassigned: 1, identitiesReassigned: 1, pointsMerged: pts };
+    return { ok: true, primaryCustomerId, mergedCustomerId: secondaryCustomerId, ordersReassigned, visitsReassigned, identitiesReassigned, pointsMerged: pts };
   } catch (err) {
     log.error('mergeCustomerProfiles failed:', { error: (err as Error).message });
     return { ok: false, primaryCustomerId, mergedCustomerId: secondaryCustomerId, ordersReassigned: 0, visitsReassigned: 0, identitiesReassigned: 0, pointsMerged: 0, error: (err as Error).message };

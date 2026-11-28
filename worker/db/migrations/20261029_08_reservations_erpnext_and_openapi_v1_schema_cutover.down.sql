@@ -39,6 +39,7 @@ DROP INDEX IF EXISTS idx_customers_erpnext_id;
 DROP INDEX IF EXISTS idx_reservations_date_status;
 DROP INDEX IF EXISTS idx_reservations_cal_booking_uid;
 
+DROP INDEX IF EXISTS idx_promotion_usages_idempotency_uniq;
 ALTER TABLE promotion_usages DROP COLUMN idempotency_key;
 
 ALTER TABLE promotions DROP COLUMN updated_at;
@@ -92,6 +93,7 @@ ALTER TABLE customers DROP COLUMN erpnext_id;
 ALTER TABLE customers DROP COLUMN tax_id;
 
 ALTER TABLE reservations DROP COLUMN special_requests;
+DROP INDEX IF EXISTS idx_reservations_active_v1_slot;
 ALTER TABLE reservations DROP COLUMN reservation_time;
 ALTER TABLE reservations DROP COLUMN customer_email;
 ALTER TABLE reservations DROP COLUMN cal_booking_uid;

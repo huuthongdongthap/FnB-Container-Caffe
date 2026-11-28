@@ -340,21 +340,23 @@ export async function handleCancelOrder(c: Context<{ Bindings: Env }>) {
       ).bind(actor, actor, actor, 'order_cancel', 'order', id, 'order', id, metaStr, metaStr, auditTenant, now).run();
     } catch {
       try {
-        await db.prepare(`INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-          .bind(`audit_${crypto.randomUUID()}`, actor, 'order_cancel', 'order', id, metaStr, now).run();
+        await db.prepare(`INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, tenant_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+          .bind(actor, actor, 'order_cancel', 'order', id, metaStr, auditTenant, now).run();
       } catch {
         try {
-          await db.prepare(
-            `INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).bind(actor, actor, actor, 'order_cancel', 'order', id, 'order', id, metaStr, metaStr, now).run();
+          await db.prepare(`INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+            .bind(`audit_${crypto.randomUUID()}`, actor, 'order_cancel', 'order', id, metaStr, now).run();
         } catch {
-          await db.prepare(`INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-            .bind(actor, actor, 'order_cancel', 'order', id, metaStr, now).run().catch(() => {});
+          try {
+            await db.prepare(
+              `INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ).bind(actor, actor, actor, 'order_cancel', 'order', id, 'order', id, metaStr, metaStr, now).run();
+          } catch {
+            await db.prepare(`INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+              .bind(actor, actor, 'order_cancel', 'order', id, metaStr, now).run().catch(() => {});
+          }
         }
       }
-      await db.prepare(
-        "UPDATE audit_logs SET tenant_id = ? WHERE (entity_id = ? OR resource_id = ?) AND action = 'order_cancel' AND created_at = ?"
-      ).bind(auditTenant, id, id, now).run().catch(() => {});
     }
   }
 

@@ -2,7 +2,7 @@
 -- DDL recovered verbatim from live sqlite_master 2026-09-13 (pre-drop dump).
 -- All tables were empty (0 rows) — no data restore needed.
 
-CREATE TABLE "users_legacy" (
+CREATE TABLE IF NOT EXISTS "users_legacy" (
     id           TEXT PRIMARY KEY,
     phone        TEXT UNIQUE NOT NULL,
     full_name    TEXT,
@@ -11,7 +11,7 @@ CREATE TABLE "users_legacy" (
     created_at   TEXT DEFAULT (datetime('now'))
 );
 
-CREATE TABLE checkin_log (
+CREATE TABLE IF NOT EXISTS checkin_log (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
     customer_id     TEXT NOT NULL,
     campaign_code   TEXT NOT NULL,        -- 'CHECKIN_WEEK_6_6' hoặc 'CHECKIN_DISCOUNT_THANG_6'
@@ -25,7 +25,7 @@ CREATE TABLE checkin_log (
     checkin_at      TEXT DEFAULT (datetime('now'))
 );
 
-CREATE TABLE odoo_invoices (
+CREATE TABLE IF NOT EXISTS odoo_invoices (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   order_id TEXT UNIQUE NOT NULL,
   odoo_invoice_id INTEGER NOT NULL,
@@ -39,7 +39,7 @@ CREATE TABLE odoo_invoices (
   FOREIGN KEY (order_id) REFERENCES orders(id)
 );
 
-CREATE TABLE odoo_mappings (
+CREATE TABLE IF NOT EXISTS odoo_mappings (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   local_type TEXT NOT NULL CHECK (local_type IN ('order', 'customer', 'product')),
   local_id TEXT NOT NULL,
@@ -53,7 +53,7 @@ CREATE TABLE odoo_mappings (
   UNIQUE(local_type, local_id)
 );
 
-CREATE TABLE odoo_customer_consent (
+CREATE TABLE IF NOT EXISTS odoo_customer_consent (
   customer_id TEXT PRIMARY KEY,
   consent_sync BOOLEAN DEFAULT 0,
   consent_email BOOLEAN DEFAULT 0,
@@ -63,7 +63,7 @@ CREATE TABLE odoo_customer_consent (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE odoo_product_sync (
+CREATE TABLE IF NOT EXISTS odoo_product_sync (
   product_id TEXT PRIMARY KEY,
   odoo_product_id INTEGER NOT NULL,
   last_synced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -72,7 +72,7 @@ CREATE TABLE odoo_product_sync (
   cached_price REAL
 );
 
-CREATE TABLE odoo_sync_failures (
+CREATE TABLE IF NOT EXISTS odoo_sync_failures (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   entity_type TEXT NOT NULL CHECK(entity_type IN ('sale.order', 'product.product')),
   local_id TEXT NOT NULL,
@@ -83,7 +83,7 @@ CREATE TABLE odoo_sync_failures (
   UNIQUE(entity_type, local_id, operation)
 );
 
-CREATE TABLE odoo_sync_logs (
+CREATE TABLE IF NOT EXISTS odoo_sync_logs (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   mapping_id INTEGER,
   attempt INTEGER,
@@ -94,7 +94,7 @@ CREATE TABLE odoo_sync_logs (
   FOREIGN KEY (mapping_id) REFERENCES odoo_mappings(id)
 );
 
-CREATE TABLE "erpnext_invoices" (
+CREATE TABLE IF NOT EXISTS "erpnext_invoices" (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   order_id TEXT UNIQUE NOT NULL,
   erpnext_invoice_id INTEGER NOT NULL,

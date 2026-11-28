@@ -93,7 +93,10 @@ INSERT INTO _skip_subscription_plans_prev (
   tenant_id
 )
 SELECT
-  id, name, slug, description, container_size, monthly_price_vnd, deposit_vnd,
+  id,
+  name,
+  CASE WHEN rn = 1 THEN slug ELSE slug || '__rollback_' || id END,
+  description, container_size, monthly_price_vnd, deposit_vnd,
   features, max_occupants, is_popular, is_active, sort_order, created_at, updated_at,
   tenant_id
 FROM (
@@ -101,7 +104,9 @@ FROM (
     PARTITION BY slug ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, id ASC
   ) AS rn
   FROM subscription_plans
-) WHERE rn = 1;
+) ranked
+WHERE rn = 1
+   OR EXISTS (SELECT 1 FROM subscriptions s WHERE s.plan_id = ranked.id);
 
 DROP TABLE IF EXISTS _skip_subscriptions_data;
 CREATE TABLE IF NOT EXISTS _skip_subscriptions_data AS SELECT * FROM subscriptions;
@@ -154,7 +159,8 @@ SELECT
   current_period_end, next_billing_date, amount_vnd, deposit_paid, deposit_vnd,
   notes, cancelled_at, cancellation_reason, paused_at, created_at, updated_at,
   tenant_id
-FROM _skip_subscriptions_data;
+FROM _skip_subscriptions_data
+WHERE plan_id IN (SELECT id FROM subscription_plans);
 
 -- period_start / period_end stay nullable: the production table was already
 -- nullable before this migration, and settled invoices can carry no period.
@@ -193,6 +199,7 @@ FROM (
          ELSE ROW_NUMBER() OVER (PARTITION BY invoice_number ORDER BY COALESCE(updated_at, '') DESC, id DESC)
     END AS inv_rn
   FROM _skip_subscription_invoices_data
+  WHERE subscription_id IN (SELECT id FROM subscriptions)
 );
 
 DROP TABLE IF EXISTS _skip_subscriptions_data;
@@ -292,13 +299,21 @@ INSERT INTO _skip_ingredients_prev (
   tenant_id
 )
 SELECT
-  id, name, sku, category, unit, cost_per_unit, current_stock, min_stock,
+  id,
+  name,
+  CASE WHEN rn = 1 THEN sku ELSE sku || '__rollback_' || id END,
+  category, unit, cost_per_unit, current_stock, min_stock,
   max_stock, is_active, created_at, updated_at, supplier_id, last_restocked_at,
   tenant_id
 FROM (
   SELECT *, ROW_NUMBER() OVER (PARTITION BY sku ORDER BY COALESCE(updated_at, '') DESC, id DESC) AS rn
   FROM ingredients
-) WHERE rn = 1;
+) ranked
+WHERE rn = 1
+   OR EXISTS (SELECT 1 FROM recipe_items ri WHERE ri.ingredient_id = ranked.id)
+   OR EXISTS (SELECT 1 FROM stock_movements sm WHERE sm.ingredient_id = ranked.id)
+   OR EXISTS (SELECT 1 FROM waste_log wl WHERE wl.ingredient_id = ranked.id)
+   OR EXISTS (SELECT 1 FROM purchase_order_items poi WHERE poi.ingredient_id = ranked.id);
 
 DROP TABLE IF EXISTS _skip_purchase_orders_prev;
 CREATE TABLE IF NOT EXISTS _skip_purchase_orders_prev (
@@ -334,14 +349,18 @@ INSERT INTO _skip_purchase_orders_prev (
   received_at, approved_by, received_by, tenant_id
 )
 SELECT
-  id, po_number, supplier_id, order_date, expected_delivery_date, status,
+  id,
+  CASE WHEN rn = 1 THEN po_number ELSE po_number || '__rollback_' || id END,
+  supplier_id, order_date, expected_delivery_date, status,
   subtotal, tax, shipping, total, notes, created_by, created_at, updated_at,
   expected_date, total_amount, received_date, total_cost, expected_delivery,
   received_at, approved_by, received_by, tenant_id
 FROM (
   SELECT *, ROW_NUMBER() OVER (PARTITION BY po_number ORDER BY COALESCE(updated_at, '') DESC, id DESC) AS rn
   FROM purchase_orders
-) WHERE rn = 1;
+) ranked
+WHERE rn = 1
+   OR EXISTS (SELECT 1 FROM purchase_order_items poi WHERE poi.purchase_order_id = ranked.id);
 
 DROP TABLE IF EXISTS _skip_recipe_items_data;
 CREATE TABLE IF NOT EXISTS _skip_recipe_items_data AS SELECT * FROM recipe_items;
@@ -378,7 +397,8 @@ CREATE TABLE IF NOT EXISTS recipe_items (
 
 INSERT INTO recipe_items (id, recipe_id, ingredient_id, quantity, unit, tenant_id)
 SELECT id, recipe_id, ingredient_id, quantity, unit, tenant_id
-FROM _skip_recipe_items_data;
+FROM _skip_recipe_items_data
+WHERE ingredient_id IN (SELECT id FROM ingredients);
 
 CREATE TABLE IF NOT EXISTS stock_movements (
   id TEXT PRIMARY KEY,
@@ -401,7 +421,8 @@ INSERT INTO stock_movements (
 SELECT
   id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_by,
   created_at, tenant_id
-FROM _skip_stock_movements_data;
+FROM _skip_stock_movements_data
+WHERE ingredient_id IN (SELECT id FROM ingredients);
 
 CREATE TABLE IF NOT EXISTS waste_log (
   id TEXT PRIMARY KEY,
@@ -425,7 +446,8 @@ INSERT INTO waste_log (
 SELECT
   id, ingredient_id, quantity, unit, reason, recorded_by, notes, created_at,
   tenant_id, order_id, item_id
-FROM _skip_waste_log_data;
+FROM _skip_waste_log_data
+WHERE ingredient_id IN (SELECT id FROM ingredients);
 
 CREATE TABLE IF NOT EXISTS purchase_order_items (
   id TEXT PRIMARY KEY,
@@ -451,7 +473,9 @@ INSERT INTO purchase_order_items (
 SELECT
   id, purchase_order_id, ingredient_id, quantity, unit_price, total_price,
   received_quantity, po_id, unit_cost, created_at, unit, tenant_id
-FROM _skip_purchase_order_items_data;
+FROM _skip_purchase_order_items_data
+WHERE purchase_order_id IN (SELECT id FROM purchase_orders)
+  AND ingredient_id IN (SELECT id FROM ingredients);
 
 DROP TABLE IF EXISTS _skip_recipe_items_data;
 DROP TABLE IF EXISTS _skip_stock_movements_data;
@@ -519,13 +543,18 @@ INSERT INTO _skip_inventory_items_prev (
   is_active, last_restocked_at, reorder_point, location, expiry_date, supplier_id
 )
 SELECT
-  id, sku, name, name_en, category, unit, current_stock, min_stock, max_stock,
+  id,
+  CASE WHEN rn = 1 THEN sku ELSE sku || '__rollback_' || id END,
+  name, name_en, category, unit, current_stock, min_stock, max_stock,
   cost_per_unit, supplier, active, created_at, updated_at, tenant_id, unit_cost,
   is_active, last_restocked_at, reorder_point, location, expiry_date, supplier_id
 FROM (
   SELECT *, ROW_NUMBER() OVER (PARTITION BY sku ORDER BY COALESCE(updated_at, '') DESC, id DESC) AS rn
   FROM inventory_items
-) WHERE rn = 1;
+) ranked
+WHERE rn = 1
+   OR EXISTS (SELECT 1 FROM inventory_transactions it WHERE it.item_id = ranked.id)
+   OR EXISTS (SELECT 1 FROM inventory_snapshots isnp WHERE isnp.item_id = ranked.id);
 
 DROP TABLE IF EXISTS _skip_inventory_transactions_data;
 CREATE TABLE IF NOT EXISTS _skip_inventory_transactions_data AS
@@ -570,7 +599,8 @@ SELECT
   id, item_id, type, quantity, reference_id, reference_type, notes, created_at,
   previous_stock, new_stock, unit_cost, reason, performed_by, inventory_item_id,
   staff_id, tenant_id
-FROM _skip_inventory_transactions_data;
+FROM _skip_inventory_transactions_data
+WHERE item_id IN (SELECT id FROM inventory_items);
 
 CREATE TABLE IF NOT EXISTS inventory_snapshots (
   id TEXT PRIMARY KEY,
@@ -585,7 +615,8 @@ CREATE TABLE IF NOT EXISTS inventory_snapshots (
 
 INSERT INTO inventory_snapshots (id, item_id, date, opening_stock, closing_stock, created_at, tenant_id)
 SELECT id, item_id, date, opening_stock, closing_stock, created_at, tenant_id
-FROM _skip_inventory_snapshots_data;
+FROM _skip_inventory_snapshots_data
+WHERE item_id IN (SELECT id FROM inventory_items);
 
 DROP TABLE IF EXISTS _skip_inventory_transactions_data;
 DROP TABLE IF EXISTS _skip_inventory_snapshots_data;

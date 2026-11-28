@@ -60,17 +60,111 @@ function normalizeIdentifier(raw) {
 }
 
 function isTempGuardTable(tableName) {
-  return tableName.startsWith('_skip_');
+  return tableName.startsWith('_skip_') || tableName.startsWith('_rb_');
 }
 
-export function inspectMigrationReversibility(forwardSql, downSql) {
+function extractForwardSchemaObjects(cleanForward) {
+  const createdTables = [];
+  for (const m of cleanForward.matchAll(
+    /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(["'`[]?[a-zA-Z0-9_]+["'`\]]?)/gi
+  )) {
+    const tbl = normalizeIdentifier(m[1]);
+    if (!isTempGuardTable(tbl)) createdTables.push(tbl);
+  }
+
+  const droppedTables = [];
+  for (const m of cleanForward.matchAll(
+    /DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(["'`[]?[a-zA-Z0-9_]+["'`\]]?)/gi
+  )) {
+    const tbl = normalizeIdentifier(m[1]);
+    if (!isTempGuardTable(tbl)) droppedTables.push(tbl);
+  }
+
+  // A table rebuild drops the original and restores it by renaming a staging table into
+  // place, so `ALTER TABLE ... RENAME TO <name>` re-establishes the same table.
+  for (const m of cleanForward.matchAll(
+    /ALTER\s+TABLE\s+(["'`[]?[a-zA-Z0-9_]+["'`\]]?)\s+RENAME\s+TO\s+(["'`[]?[a-zA-Z0-9_]+["'`\]]?)/gi
+  )) {
+    const target = normalizeIdentifier(m[2]);
+    if (!isTempGuardTable(target) && !createdTables.includes(target)) {
+      createdTables.push(target);
+    }
+  }
+
+  const insertedTables = [];
+  for (const m of cleanForward.matchAll(
+    /INSERT\s+(?:OR\s+[A-Z]+\s+)?INTO\s+(["'`[]?[a-zA-Z0-9_]+["'`\]]?)/gi
+  )) {
+    const tbl = normalizeIdentifier(m[1]);
+    if (!isTempGuardTable(tbl)) insertedTables.push(tbl);
+  }
+
+  const addedColumns = [];
+  for (const m of cleanForward.matchAll(
+    /ALTER\s+TABLE\s+(["'`[]?[a-zA-Z0-9_]+["'`\]]?)\s+ADD\s+(?:COLUMN\s+)?(["'`[]?[a-zA-Z0-9_]+["'`\]]?)/gi
+  )) {
+    addedColumns.push({
+      table: normalizeIdentifier(m[1]),
+      column: normalizeIdentifier(m[2]),
+    });
+  }
+
+  const createdIndexes = [];
+  for (const m of cleanForward.matchAll(
+    /CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(["'`[]?[a-zA-Z0-9_]+["'`\]]?)\s+ON\s+(["'`[]?[a-zA-Z0-9_]+["'`\]]?)/gi
+  )) {
+    createdIndexes.push({
+      index: normalizeIdentifier(m[1]),
+      table: normalizeIdentifier(m[2]),
+    });
+  }
+
+  const createdTriggers = [];
+  for (const m of cleanForward.matchAll(
+    /CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(["'`[]?[a-zA-Z0-9_]+["'`\]]?)(?:\s+(?:BEFORE|AFTER|INSTEAD\s+OF)\s+(?:(?!\bBEGIN\b)[\s\S])*?\bON\s+(["'`[]?[a-zA-Z0-9_]+["'`\]]?))?/gi
+  )) {
+    createdTriggers.push({
+      trigger: normalizeIdentifier(m[1]),
+      table: m[2] ? normalizeIdentifier(m[2]) : '',
+    });
+  }
+
+  return {
+    createdTables,
+    droppedTables,
+    insertedTables,
+    addedColumns,
+    createdIndexes,
+    createdTriggers,
+  };
+}
+
+/**
+ * @param {string} forwardSql
+ * @param {string} downSql
+ * @param {object} [chainContext] Objects introduced by migrations earlier in the same
+ *   directory. A migration's rollback only reverses the objects that migration introduced
+ *   first; objects an earlier migration already owns must survive. Without this context the
+ *   check would demand every down script drop tables it does not own.
+ * @param {Set<string>} [chainContext.createdTables]
+ * @param {Set<string>} [chainContext.addedColumns] Entries shaped `table.column`.
+ * @param {Set<string>} [chainContext.createdIndexes]
+ * @param {Set<string>} [chainContext.createdTriggers]
+ * @param {Set<string>} [chainContext.restoredTables] Tables a down script recreates, i.e.
+ *   drops that remain recoverable somewhere in the migration set.
+ */
+export function inspectMigrationReversibility(forwardSql, downSql, chainContext = {}) {
   const cleanForward = stripSqlComments(forwardSql);
   const cleanDown = stripSqlComments(downSql);
   const hazards = new Set();
 
-  if (!cleanDown) {
-    hazards.add('empty_down_sql');
-  }
+  const chainTables = chainContext.createdTables || new Set();
+  const chainColumns = chainContext.addedColumns || new Set();
+  const chainIndexes = chainContext.createdIndexes || new Set();
+  const chainTriggers = chainContext.createdTriggers || new Set();
+  const chainRestoredTables = chainContext.restoredTables || new Set();
+
+  // `empty_down_sql` is raised below, once the effective schema diff for this migration is known.
 
   const downLines = cleanDown.split('\n');
   for (const line of downLines) {
@@ -103,51 +197,14 @@ export function inspectMigrationReversibility(forwardSql, downSql) {
     }
   }
 
-  const forwardCreatedTables = [];
-  for (const m of cleanForward.matchAll(
-    /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(["'`[]?[a-zA-Z0-9_]+["'`\]]?)/gi
-  )) {
-    const tbl = normalizeIdentifier(m[1]);
-    if (!isTempGuardTable(tbl)) forwardCreatedTables.push(tbl);
-  }
-
-  const forwardDroppedTables = [];
-  for (const m of cleanForward.matchAll(
-    /DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(["'`[]?[a-zA-Z0-9_]+["'`\]]?)/gi
-  )) {
-    const tbl = normalizeIdentifier(m[1]);
-    if (!isTempGuardTable(tbl)) forwardDroppedTables.push(tbl);
-  }
-
-  const forwardAddedColumns = [];
-  for (const m of cleanForward.matchAll(
-    /ALTER\s+TABLE\s+(["'`[]?[a-zA-Z0-9_]+["'`\]]?)\s+ADD\s+(?:COLUMN\s+)?(["'`[]?[a-zA-Z0-9_]+["'`\]]?)/gi
-  )) {
-    forwardAddedColumns.push({
-      table: normalizeIdentifier(m[1]),
-      column: normalizeIdentifier(m[2]),
-    });
-  }
-
-  const forwardCreatedIndexes = [];
-  for (const m of cleanForward.matchAll(
-    /CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?(["'`[]?[a-zA-Z0-9_]+["'`\]]?)\s+ON\s+(["'`[]?[a-zA-Z0-9_]+["'`\]]?)/gi
-  )) {
-    forwardCreatedIndexes.push({
-      index: normalizeIdentifier(m[1]),
-      table: normalizeIdentifier(m[2]),
-    });
-  }
-
-  const forwardCreatedTriggers = [];
-  for (const m of cleanForward.matchAll(
-    /CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(["'`[]?[a-zA-Z0-9_]+["'`\]]?)(?:\s+(?:BEFORE|AFTER|INSTEAD\s+OF)\s+(?:(?!\bBEGIN\b)[\s\S])*?\bON\s+(["'`[]?[a-zA-Z0-9_]+["'`\]]?))?/gi
-  )) {
-    forwardCreatedTriggers.push({
-      trigger: normalizeIdentifier(m[1]),
-      table: m[2] ? normalizeIdentifier(m[2]) : '',
-    });
-  }
+  const {
+    createdTables: forwardCreatedTables,
+    droppedTables: forwardDroppedTables,
+    insertedTables: forwardInsertedTables,
+    addedColumns: forwardAddedColumns,
+    createdIndexes: forwardCreatedIndexes,
+    createdTriggers: forwardCreatedTriggers,
+  } = extractForwardSchemaObjects(cleanForward);
 
   const downDroppedTables = [];
   for (const m of cleanDown.matchAll(
@@ -181,33 +238,106 @@ export function inspectMigrationReversibility(forwardSql, downSql) {
     downDroppedTriggers.push(normalizeIdentifier(m[1]));
   }
 
+  // Deleting rows that this migration seeded is the intended rollback of a seed migration.
+  // Deleting rows from a table the migration did not seed destroys unrelated live data.
   for (const m of cleanDown.matchAll(
     /DELETE\s+FROM\s+(["'`[]?[a-zA-Z0-9_]+["'`\]]?)/gi
   )) {
     const tbl = normalizeIdentifier(m[1]);
-    if (!isTempGuardTable(tbl)) hazards.add('down_deletes_or_truncates_data');
+    if (!isTempGuardTable(tbl) && !forwardInsertedTables.includes(tbl)) {
+      hazards.add('down_deletes_or_truncates_data');
+    }
   }
   if (/\bTRUNCATE\b/i.test(cleanDown)) {
     hazards.add('down_deletes_or_truncates_data');
   }
 
-  if (forwardDroppedTables.length > 0) {
+  // A rebuild or restore inside the down script recreates the table (either via CREATE TABLE
+  // or via ALTER TABLE ... RENAME TO), so the table still exists afterwards.
+  const downRestoredTables = [];
+  for (const m of cleanDown.matchAll(
+    /ALTER\s+TABLE\s+(["'`[]?[a-zA-Z0-9_]+["'`\]]?)\s+RENAME\s+TO\s+(["'`[]?[a-zA-Z0-9_]+["'`\]]?)/gi
+  )) {
+    const target = normalizeIdentifier(m[2]);
+    if (!isTempGuardTable(target)) downRestoredTables.push(target);
+  }
+  for (const m of cleanDown.matchAll(
+    /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(["'`[]?[a-zA-Z0-9_]+["'`\]]?)/gi
+  )) {
+    const target = normalizeIdentifier(m[1]);
+    if (!isTempGuardTable(target) && !downRestoredTables.includes(target)) {
+      downRestoredTables.push(target);
+    }
+  }
+
+  // Only objects this migration introduces first need a reversal here. Objects an earlier
+  // migration already owns stay owned by that migration, so its rollback must not drop them.
+  const effectiveCreatedTables = forwardCreatedTables.filter((t) => !chainTables.has(t));
+  const effectiveAddedColumns = forwardAddedColumns.filter(
+    (c) => !chainColumns.has(`${c.table}.${c.column}`)
+  );
+  const effectiveCreatedIndexes = forwardCreatedIndexes.filter(
+    (i) => !chainIndexes.has(i.index)
+  );
+  const effectiveCreatedTriggers = forwardCreatedTriggers.filter(
+    (t) => !chainTriggers.has(t.trigger)
+  );
+
+  const forwardChangesSchema =
+    effectiveCreatedTables.length > 0 ||
+    effectiveAddedColumns.length > 0 ||
+    effectiveCreatedIndexes.length > 0 ||
+    effectiveCreatedTriggers.length > 0 ||
+    forwardDroppedTables.length > 0;
+
+  if (!cleanDown && forwardChangesSchema) {
+    hazards.add('empty_down_sql');
+  }
+
+  // A forward migration that drops a pre-existing table destroys its rows permanently; no
+  // rollback script can bring them back. Report that as a property of the forward migration so
+  // it does not masquerade as a defective .down.sql.
+  // A table the same migration re-creates is a rebuild (rows are copied through a staging
+  // table), and a table the down script recreates keeps a usable rollback, so neither is a
+  // one-way door.
+  const forwardDroppedIrreversibly = forwardDroppedTables.filter(
+    (tbl) =>
+      !forwardCreatedTables.includes(tbl) &&
+      !downRestoredTables.includes(tbl) &&
+      !chainRestoredTables.has(tbl)
+  );
+  if (forwardDroppedIrreversibly.length > 0) {
     hazards.add('forward_drops_table_unrecoverable_data');
   }
-  if (downDroppedTables.length > 0) {
+
+  // Reversing an object that the same forward migration introduced is the intended rollback.
+  // Only drops of objects that existed before the migration destroy unrelated live data.
+  const preExistingTablesDropped = downDroppedTables.filter(
+    (tbl) =>
+      !effectiveCreatedTables.includes(tbl) &&
+      !forwardDroppedTables.includes(tbl) &&
+      !downRestoredTables.includes(tbl)
+  );
+  if (preExistingTablesDropped.length > 0) {
     hazards.add('down_drops_table_data_loss_risk');
   }
-  if (downDroppedColumns.length > 0) {
+
+  const preExistingColumnsDropped = downDroppedColumns.filter(
+    ({ table, column }) =>
+      !forwardAddedColumns.some((c) => c.table === table && c.column === column) &&
+      !downDroppedTables.includes(table)
+  );
+  if (preExistingColumnsDropped.length > 0) {
     hazards.add('down_drops_column_data_loss_risk');
   }
 
-  for (const tbl of forwardCreatedTables) {
+  for (const tbl of effectiveCreatedTables) {
     if (!downDroppedTables.includes(tbl)) {
       hazards.add('incomplete_down_missing_table_reversal');
     }
   }
 
-  for (const { table, column } of forwardAddedColumns) {
+  for (const { table, column } of effectiveAddedColumns) {
     const columnReversed = downDroppedColumns.some(
       (c) => c.table === table && c.column === column
     );
@@ -216,13 +346,13 @@ export function inspectMigrationReversibility(forwardSql, downSql) {
     }
   }
 
-  for (const { index, table } of forwardCreatedIndexes) {
+  for (const { index, table } of effectiveCreatedIndexes) {
     if (!downDroppedIndexes.includes(index) && !downDroppedTables.includes(table)) {
       hazards.add('incomplete_down_missing_index_reversal');
     }
   }
 
-  for (const { trigger, table } of forwardCreatedTriggers) {
+  for (const { trigger, table } of effectiveCreatedTriggers) {
     if (!downDroppedTriggers.includes(trigger) && (!table || !downDroppedTables.includes(table))) {
       hazards.add('incomplete_down_missing_trigger_reversal');
     }
@@ -277,6 +407,16 @@ export function lintMigrationsDirectory(migrationsDir, options = {}) {
   let safeReversibleCount = 0;
   let unsafeDownCount = 0;
 
+  // Rollback ownership is cumulative: an object belongs to the migration that introduced it
+  // first, so a later migration's rollback must leave it in place.
+  const chainContext = {
+    createdTables: new Set(),
+    addedColumns: new Set(),
+    createdIndexes: new Set(),
+    createdTriggers: new Set(),
+    restoredTables: new Set(),
+  };
+
   for (const file of files) {
     const match = file.match(pattern);
     if (!match) {
@@ -308,7 +448,7 @@ export function lintMigrationsDirectory(migrationsDir, options = {}) {
       unpairedForwardMigrations.push(file);
     } else {
       const downContent = readFileSync(resolve(migrationsDir, companionDown), 'utf8');
-      const rev = inspectMigrationReversibility(content, downContent);
+      const rev = inspectMigrationReversibility(content, downContent, chainContext);
       if (rev.safeReversible) {
         safeReversibleCount++;
       } else {
@@ -320,6 +460,14 @@ export function lintMigrationsDirectory(migrationsDir, options = {}) {
         });
       }
     }
+
+    const forwardObjects = extractForwardSchemaObjects(stripSqlComments(content));
+    for (const tbl of forwardObjects.createdTables) chainContext.createdTables.add(tbl);
+    for (const col of forwardObjects.addedColumns) {
+      chainContext.addedColumns.add(`${col.table}.${col.column}`);
+    }
+    for (const idx of forwardObjects.createdIndexes) chainContext.createdIndexes.add(idx.index);
+    for (const trg of forwardObjects.createdTriggers) chainContext.createdTriggers.add(trg.trigger);
 
     if (lastVersion && version < lastVersion) {
       errors.push(

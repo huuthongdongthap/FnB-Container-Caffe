@@ -47,36 +47,38 @@ async function writeStaffAuditLog(
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(userId, userId, userId, action, entityType, entityId, entityType, entityId, enrichedMeta, enrichedMeta, effectiveTenant, now).run();
     } catch {
-      if (effectiveTenant === 'default') {
-        try {
-          await db.prepare(
-            `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`
-          ).bind(auditId, userId, action, entityType, entityId, enrichedMeta, now).run();
-        } catch {
+      try {
+        await db.prepare(
+          `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, tenant_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(userId, userId, action, entityType, entityId, enrichedMeta, effectiveTenant, now).run();
+      } catch {
+        if (effectiveTenant === 'default') {
           try {
             await db.prepare(
-              `INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-            ).bind(userId, userId, userId, action, entityType, entityId, entityType, entityId, enrichedMeta, enrichedMeta, now).run();
+              `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`
+            ).bind(auditId, userId, action, entityType, entityId, enrichedMeta, now).run();
           } catch {
             try {
               await db.prepare(
-                `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
-              ).bind(userId, userId, action, entityType, entityId, enrichedMeta, now).run().catch(() => {});
+                `INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              ).bind(userId, userId, userId, action, entityType, entityId, entityType, entityId, enrichedMeta, enrichedMeta, now).run();
             } catch {
-              // Ignore audit log error
+              try {
+                await db.prepare(
+                  `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+                ).bind(userId, userId, action, entityType, entityId, enrichedMeta, now).run().catch(() => {});
+              } catch {
+                // Ignore audit log error
+              }
             }
           }
         }
       }
     }
   }
-  await db
-    .prepare('UPDATE audit_logs SET tenant_id = ? WHERE id = ?')
-    .bind(effectiveTenant, auditId)
-    .run()
-    .catch(() => {});
 }
 
 function resolveOpenApiStaffTenant(c: any): {
