@@ -24,8 +24,24 @@ export function QrCard({
 	const [loadFailed, setLoadFailed] = useState(false);
 	const retriedRef = useRef(false);
 	const objectUrlRef = useRef<string | null>(null);
+	const prevQrPngUrlRef = useRef<string | null>(qrPngUrl);
+	const requestSeqRef = useRef(0);
 
 	useEffect(() => {
+		return () => {
+			requestSeqRef.current += 1;
+			if (objectUrlRef.current) {
+				URL.revokeObjectURL(objectUrlRef.current);
+				objectUrlRef.current = null;
+			}
+		};
+	}, []);
+
+	useEffect(() => {
+		// Skip initial mount so passive effect flush cannot clobber an early image onError transition.
+		if (prevQrPngUrlRef.current === qrPngUrl) return;
+		prevQrPngUrlRef.current = qrPngUrl;
+		requestSeqRef.current += 1;
 		retriedRef.current = false;
 		setLoadFailed(false);
 		if (objectUrlRef.current) {
@@ -33,12 +49,6 @@ export function QrCard({
 			objectUrlRef.current = null;
 		}
 		setResolvedSrc(qrPngUrl);
-		return () => {
-			if (objectUrlRef.current) {
-				URL.revokeObjectURL(objectUrlRef.current);
-				objectUrlRef.current = null;
-			}
-		};
 	}, [qrPngUrl]);
 
 	const fetchAuthenticatedPng = async () => {
@@ -46,13 +56,16 @@ export function QrCard({
 			setLoadFailed(true);
 			return;
 		}
+		const seq = ++requestSeqRef.current;
 		try {
 			const res = await fetch(qrPngUrl, {
 				credentials: 'include',
 				headers: getAuthHeaders(),
 			});
+			if (seq !== requestSeqRef.current) return;
 			if (res?.ok && typeof res.blob === 'function') {
 				const blob = await res.blob();
+				if (seq !== requestSeqRef.current) return;
 				if (objectUrlRef.current) {
 					URL.revokeObjectURL(objectUrlRef.current);
 				}
@@ -65,6 +78,7 @@ export function QrCard({
 		} catch {
 			// Surface explicit error state instead of rendering a non-scannable SVG placeholder
 		}
+		if (seq !== requestSeqRef.current) return;
 		setResolvedSrc(null);
 		setLoadFailed(true);
 	};
