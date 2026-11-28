@@ -28,7 +28,9 @@ export async function resolveCashCollectingShift(db: D1Database, staffId: string
 
 /** SQLite zero-row writes do not abort a D1 batch; integer overflow does, on every schema. */
 export function assertCashSettlementWrite(db: D1Database) {
-  return db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END AS cash_settlement_guard');
+  return db
+    .prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END AS cash_settlement_guard')
+    .bind();
 }
 
 export async function isCashReconciliationActiveForTenant(
@@ -66,7 +68,18 @@ export async function isCashReconciliationActiveForTenant(
 }
 
 /** Freeze only a still-current snapshot; rollback the inserted cutoff on any ledger drift. */
-export function assertReconciliationSnapshot(db: D1Database, shiftId: string, tenant: string, clockIn: string, cash: number, payouts: number) {
+export function assertReconciliationSnapshot(
+  db: D1Database,
+  shiftId: string,
+  tenant: string,
+  clockIn: string,
+  cash: number,
+  payouts: number,
+  withRefundAmount = true,
+) {
+  const collectedAt = withRefundAmount
+    ? 'CASE WHEN COALESCE(p.refund_amount, 0) > 0 THEN p.created_at ELSE COALESCE(p.updated_at, p.created_at) END'
+    : 'COALESCE(p.updated_at, p.created_at)';
   return db.prepare(`SELECT CASE WHEN
     EXISTS (SELECT 1 FROM staff_shifts WHERE CAST(id AS TEXT) = ?
       AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND clock_in = ?)
@@ -83,16 +96,16 @@ export function assertReconciliationSnapshot(db: D1Database, shiftId: string, te
               OR LOWER(COALESCE(o.payment_status, '')) = 'refunded')
         )
         AND (a.shift_id = ? OR (a.shift_id IS NULL
-          AND julianday(COALESCE(p.updated_at, p.created_at)) >= julianday(?)
-          AND julianday(COALESCE(p.updated_at, p.created_at)) <= julianday(COALESCE(
+          AND julianday(${collectedAt}) >= julianday(?)
+          AND julianday(${collectedAt}) <= julianday(COALESCE(
             (SELECT clock_out FROM staff_shifts WHERE CAST(id AS TEXT) = ?), '9999-12-31'))
           AND (SELECT COUNT(*) FROM staff_shifts s
             WHERE COALESCE(NULLIF(TRIM(s.tenant_id), ''), 'default') = ?
               AND s.clock_in IS NOT NULL
               AND LOWER(COALESCE(s.attendance_state, 'active')) <> 'cancelled'
               AND LOWER(COALESCE(s.role, '')) NOT IN ('barista', 'kitchen', 'chef', 'bep')
-              AND julianday(COALESCE(p.updated_at, p.created_at)) >= julianday(s.clock_in)
-              AND julianday(COALESCE(p.updated_at, p.created_at)) <= julianday(COALESCE(s.clock_out, '9999-12-31'))) = 1))) = ?
+              AND julianday(${collectedAt}) >= julianday(s.clock_in)
+              AND julianday(${collectedAt}) <= julianday(COALESCE(s.clock_out, '9999-12-31'))) = 1))) = ?
     AND (SELECT COALESCE(SUM(amount), 0) FROM cash_payouts WHERE shift_id = ?
       AND status = 'completed' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) = ?
     THEN 1 ELSE abs(-9223372036854775808) END AS reconciliation_snapshot_guard`)

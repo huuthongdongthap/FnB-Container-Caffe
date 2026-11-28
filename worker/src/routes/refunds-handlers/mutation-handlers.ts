@@ -169,8 +169,66 @@ export async function handleRefund(c: Context<{ Bindings: Env }>, openApi = fals
           error: 'Tenant refund history must be reconciled before manual refunds are enabled' }, 409);
       }
     }
-    const lookupTransferRef =
+    // Partial refunds accumulate; each tranche is capped at the still-unrefunded balance.
+    const priorRefunded = payment.refund_status === 'partial' ? Math.max(0, Number(payment.refund_amount) || 0) : 0;
+    const refundableBalance = Math.max(0, Number(payment.amount) - priorRefunded);
+    const parsed = refundRequestSchema.safeParse(
+      openApi
+        ? { ...body, amount: body.amount ?? (refundableBalance > 0 ? refundableBalance : Number(payment.amount) || 1), reason: body.reason === undefined ? 'Staff refund' : body.reason }
+        : body,
+    );
+    if (!parsed.success) return c.json({ success: false, error: parsed.error.issues[0].message }, 400);
+    const requestedAmount = parsed.data.amount ?? (refundableBalance > 0 ? refundableBalance : Number(payment.amount));
+
+    let lookupTransferRef =
       manualTransferRef || (isCashOrCodPayment && canManualRefund ? rawIdempotencyKey : '');
+    if (!lookupTransferRef && isCashOrCodPayment && canManualRefund) {
+      // When an authorized cash/COD refund omits idempotency_key/manual_transfer_ref, check for
+      // an unfinished deterministic cash_ref:<paymentId>:... tranche before rejecting replay.
+      try {
+        const cashRefPrefix = `cash_ref:${payment.id}:`;
+        const pendingCashRow = await db
+          .prepare(
+            `SELECT t.manual_transfer_ref
+             FROM payment_refund_transfers t
+             JOIN refund_loyalty_work w
+               ON w.tenant_id = t.tenant_id AND w.reversal_key = t.manual_transfer_ref
+             WHERE t.tenant_id = ?
+               AND t.payment_id = ?
+               AND SUBSTR(t.manual_transfer_ref, 1, ?) = ?
+               AND w.status IN ('pending', 'failed')
+               AND (? IS NULL OR t.amount = ?)
+             ORDER BY t.created_at DESC
+             LIMIT 1`,
+          )
+          .bind(
+            effectivePaymentTenant,
+            payment.id,
+            cashRefPrefix.length,
+            cashRefPrefix,
+            body.amount !== undefined ? requestedAmount : null,
+            body.amount !== undefined ? requestedAmount : null,
+          )
+          .first<{ manual_transfer_ref?: string }>();
+        if (pendingCashRow?.manual_transfer_ref) {
+          lookupTransferRef = String(pendingCashRow.manual_transfer_ref);
+        } else if (refundableBalance > 0) {
+          const candidateCashRef = `cash_ref:${payment.id}:${priorRefunded}:${requestedAmount}`;
+          const existingCandidate = await db
+            .prepare(
+              'SELECT manual_transfer_ref FROM payment_refund_transfers WHERE tenant_id = ? AND manual_transfer_ref = ? LIMIT 1',
+            )
+            .bind(effectivePaymentTenant, candidateCashRef)
+            .first<{ manual_transfer_ref?: string }>();
+          if (existingCandidate?.manual_transfer_ref) {
+            lookupTransferRef = String(existingCandidate.manual_transfer_ref);
+          }
+        }
+      } catch {
+        // Proceed with standard validation if transfer ledger query fails
+      }
+    }
+
     if (lookupTransferRef) {
       if (lookupTransferRef.length > 200) {
         return c.json({ success: false, error: 'Transfer reference must be 200 characters or fewer' }, 400);
@@ -184,10 +242,126 @@ export async function handleRefund(c: Context<{ Bindings: Env }>, openApi = fals
         .first<{ payment_id: string; amount: number; reason: string; loyalty_status: string | null }>();
       if (existingTransfer) {
         // A `failed` row is terminal for automated retries only: an operator replay with the
-        // same transfer reference must still be able to settle it.
+        // same transfer reference must still be able to settle it and finish idempotent side effects.
         if (existingTransfer.payment_id !== payment.id || (body.amount !== undefined && body.amount !== existingTransfer.amount)
           || !['pending', 'failed'].includes(String(existingTransfer.loyalty_status ?? ''))) {
           return c.json({ success: false, error: 'Transfer reference already recorded' }, 409);
+        }
+        const replayNow = new Date().toISOString();
+        const replayFullRefund =
+          String(payment.status || '').trim().toLowerCase() === 'refunded' ||
+          String(payment.refund_status || '').trim().toLowerCase() === 'completed' ||
+          Math.max(0, Number(payment.refund_amount ?? existingTransfer.amount)) >= Number(payment.amount);
+        if (isCashOrCodPayment) {
+          try {
+            await adjustShiftCustodyForCashRefund(db, {
+              paymentId: payment.id,
+              orderId: payment.order_id,
+              tenant: effectivePaymentTenant,
+              amount: existingTransfer.amount,
+              fullRefund: replayFullRefund,
+              payoutKey: lookupTransferRef,
+              actorId: user?.id || null,
+              reason: existingTransfer.reason,
+              now: replayNow,
+            });
+          } catch (custodyErr) {
+            log.error('Shift custody adjustment failed on cash refund replay:', {
+              message: (custodyErr as Error).message,
+              paymentId: payment.id,
+              orderId: payment.order_id,
+            });
+          }
+        }
+        const replayOrderRow = await db
+          .prepare(
+            "SELECT status, payment_status, table_id FROM orders WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1",
+          )
+          .bind(payment.order_id, effectivePaymentTenant)
+          .first<{ status?: string | null; payment_status?: string | null; table_id?: string | null }>()
+          .catch(() => null);
+        const replayOrderLower = String(replayOrderRow?.status ?? payment.order_status ?? 'pending')
+          .trim()
+          .toLowerCase();
+        let hasSettledAuditMarker = false;
+        try {
+          const auditMarker = await db
+            .prepare(
+              `SELECT 1 AS ok FROM audit_logs
+               WHERE action = 'manual_refund_settled'
+                 AND resource_id = ?
+                 AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+                 AND (INSTR(COALESCE(details, ''), ?) > 0 OR INSTR(COALESCE(metadata, ''), ?) > 0)
+               LIMIT 1`,
+            )
+            .bind(payment.id, effectivePaymentTenant, lookupTransferRef, lookupTransferRef)
+            .first<{ ok?: number }>();
+          hasSettledAuditMarker = Boolean(auditMarker?.ok);
+        } catch {
+          hasSettledAuditMarker = false;
+        }
+        if (!hasSettledAuditMarker && existingTransfer.amount > 0) {
+          const shouldDecrementSessionOrder =
+            replayFullRefund && !['completed', 'delivered'].includes(replayOrderLower);
+          await db
+            .prepare(
+              `UPDATE table_sessions
+               SET total_amount = MAX(0, COALESCE(total_amount, 0) - ?),
+                   order_count = CASE WHEN ? = 1 AND COALESCE(order_count, 0) > 0 THEN order_count - 1 ELSE order_count END,
+                   current_order_id = CASE WHEN ? = 1 AND current_order_id = ? THEN NULL ELSE current_order_id END,
+                   updated_at = ?
+               WHERE id = (SELECT session_id FROM orders WHERE id = ? AND session_id IS NOT NULL AND session_id != '' LIMIT 1)
+                 AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`,
+            )
+            .bind(
+              existingTransfer.amount,
+              shouldDecrementSessionOrder ? 1 : 0,
+              shouldDecrementSessionOrder ? 1 : 0,
+              payment.order_id,
+              replayNow,
+              payment.order_id,
+              effectivePaymentTenant,
+            )
+            .run()
+            .catch(() => {});
+          try {
+            await db.prepare(`INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, details, metadata, tenant_id, created_at)
+              VALUES (?, ?, ?, 'manual_refund_settled', 'payment', ?, ?, ?, ?, ?)`)
+              .bind(user?.id || 'system', user?.name || user?.email || 'manager', user?.id || null, payment.id,
+                JSON.stringify({ manual_transfer_ref: lookupTransferRef, amount: existingTransfer.amount, order_id: payment.order_id, reason: existingTransfer.reason }),
+                JSON.stringify({ manual_transfer_ref: lookupTransferRef, amount: existingTransfer.amount }), effectivePaymentTenant, replayNow).run();
+          } catch { /* Audit detail is supplemental */ }
+        }
+        if (replayFullRefund && ['cancelled', 'failed', 'expired', 'completed', 'delivered'].includes(replayOrderLower)) {
+          const isCompletedOrDelivered = replayOrderLower === 'completed' || replayOrderLower === 'delivered';
+          if (!isCompletedOrDelivered) {
+            try {
+              const { restoreInventoryForOrder } = await import('@aura/domain-inventory');
+              const restoreEnv = { ...(c.env || {}), AURA_DB: db } as unknown as Parameters<typeof restoreInventoryForOrder>[0];
+              await restoreInventoryForOrder(restoreEnv, payment.order_id, effectivePaymentTenant);
+            } catch {
+              // Non-blocking inventory restore on replay
+            }
+          }
+          await compensateVoidedOrder({
+            db,
+            env: c.env as unknown as Record<string, unknown>,
+            kv: c.env?.AUTH_KV ?? null,
+            orderId: payment.order_id,
+            tenantId: effectivePaymentTenant,
+            now: replayNow,
+            reason: existingTransfer.reason,
+            preCancelStatus: replayOrderLower,
+            actorId: user?.id || null,
+            skipInventoryRestore: true,
+            skipTableRelease: true,
+            skipAccrualReversal: true,
+            skipIncentiveRestore: isCompletedOrDelivered,
+          }).catch(() => {});
+          if (!isCompletedOrDelivered && replayOrderRow?.table_id) {
+            const { releaseTableIfNoActiveOrders } = await import('../../../../packages/domain/order/policies/table-occupancy-release');
+            await releaseTableIfNoActiveOrders(db, String(replayOrderRow.table_id), effectivePaymentTenant).catch(() => {});
+          }
         }
         const loyalty = await processRefundLoyalty(db, c.env, { tenantId: effectivePaymentTenant,
           reference: lookupTransferRef, paymentId: payment.id, orderId: payment.order_id,
@@ -198,12 +372,7 @@ export async function handleRefund(c: Context<{ Bindings: Env }>, openApi = fals
       }
     }
 
-    // Partial refunds accumulate; each tranche is capped at the still-unrefunded balance.
-    const priorRefunded = payment.refund_status === 'partial' ? Math.max(0, Number(payment.refund_amount) || 0) : 0;
-    const refundableBalance = Math.max(0, Number(payment.amount) - priorRefunded);
-    const parsed = refundRequestSchema.safeParse(openApi ? { ...body, amount: body.amount ?? refundableBalance, reason: body.reason === undefined ? 'Staff refund' : body.reason } : body);
-    if (!parsed.success) return c.json({ success: false, error: parsed.error.issues[0].message }, 400);
-    const amount = parsed.data.amount ?? refundableBalance;
+    const amount = requestedAmount;
     if (!['paid', 'completed'].includes(payment.status)) return c.json(ERRORS.PAYMENT_NOT_PAID, 400);
     const effectiveTransferRef =
       manualTransferRef || (isCashOrCodPayment && canManualRefund ? (rawIdempotencyKey || `cash_ref:${payment.id}:${priorRefunded}:${amount}`) : '');
@@ -467,6 +636,7 @@ export async function handleRefund(c: Context<{ Bindings: Env }>, openApi = fals
           skipInventoryRestore: true,
           skipTableRelease: true,
           skipAccrualReversal: true,
+          skipIncentiveRestore: isCompletedOrDelivered,
         }).catch(() => {});
         if (!isCompletedOrDelivered && postRefundOrder?.table_id) {
           const { releaseTableIfNoActiveOrders } = await import('../../../../packages/domain/order/policies/table-occupancy-release');

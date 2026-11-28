@@ -348,6 +348,9 @@ describe('Phase 50 Slice AW4 — Orders, Split Orders, Loyalty Trigger, OpenAPI 
 
       sqlite.prepare("INSERT INTO products (id, name, price, available, is_available, tenant_id) VALUES ('prod-latte', 'Latte', 50000, 1, 1, 'tenant-alpha')").run();
       sqlite.prepare("INSERT INTO cafe_tables (id, table_number, status, tenant_id) VALUES ('tbl-1', 'T1', 'Available', 'tenant-alpha')").run();
+      sqlite.prepare(
+        "INSERT INTO orders (id, customer_name, customer_phone, table_id, items, total, status, payment_status, payment_method, tenant_id) VALUES ('ord-parent-aw4', 'Parent Guest', '0911111111', 'tbl-1', ?, 100000, 'pending', 'unpaid', 'cod', 'tenant-alpha')"
+      ).run(JSON.stringify([{ id: 'prod-latte', product_id: 'prod-latte', name: 'Latte', price: 50000, quantity: 2 }]));
       sqlite.prepare("INSERT INTO inventory_items (id, name, unit, current_stock, tenant_id) VALUES ('inv-beans', 'Coffee Beans', 'g', 1000, 'tenant-alpha')").run();
       sqlite.prepare("INSERT INTO ingredients (id, name, unit, current_stock, tenant_id) VALUES ('inv-beans', 'Coffee Beans', 'g', 1000, 'tenant-alpha')").run();
       sqlite.prepare("INSERT INTO recipes (id, product_id, name, is_active, tenant_id) VALUES ('rec-1', 'prod-latte', 'Latte Recipe', 1, 'tenant-alpha')").run();
@@ -362,6 +365,7 @@ describe('Phase 50 Slice AW4 — Orders, Split Orders, Loyalty Trigger, OpenAPI 
         },
         body: JSON.stringify({
           table_id: 'tbl-1',
+          parent_order_id: 'ord-parent-aw4',
           orders: [
             {
               customer_name: 'Guest 1',

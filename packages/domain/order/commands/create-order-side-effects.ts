@@ -296,7 +296,7 @@ export async function runPostOrderSideEffects(params: PostOrderParams): Promise<
       env as unknown as import('worker/src/types/env').Env,
       orderId,
       snapshot.items.map(i => ({ product_id: i.menuItemId, quantity: i.quantity, name: i.name })),
-      params.tenantId
+      effectiveTenant
     );
   } catch (e) {
     log.warn('Inventory deduction failed for order', { orderId, message: (e as Error).message });

@@ -892,28 +892,79 @@ export async function cancelSubscription(c: Context<{ Bindings: Env }>) {
   }
 
   const cancelledAt = nowStr();
-  try {
-    await db.prepare(
-      'UPDATE subscriptions SET status = \'cancelled\', cancelled_at = ?, cancellation_reason = ?, updated_at = ? WHERE id = ? AND (? = \'*\' OR COALESCE(NULLIF(TRIM(tenant_id), \'\'), \'default\') = ?)'
-    ).bind(cancelledAt, data.reason || '', cancelledAt, id, tenantId, tenantId).run();
-  } catch (err) {
-    if (tenantId !== 'default' && tenantId !== '*') {
-      return c.json({ success: false, error: 'Tenant-scoped subscription cancellation failed', detail: (err as Error).message }, 500);
+  const cancelSubScoped = db.prepare(
+    'UPDATE subscriptions SET status = \'cancelled\', cancelled_at = ?, cancellation_reason = ?, updated_at = ? WHERE id = ? AND (? = \'*\' OR COALESCE(NULLIF(TRIM(tenant_id), \'\'), \'default\') = ?)'
+  ).bind(cancelledAt, data.reason || '', cancelledAt, id, tenantId, tenantId);
+  const cancelInvScoped = db.prepare(
+    `UPDATE subscription_invoices
+     SET status = 'cancelled', updated_at = ?
+     WHERE subscription_id = ?
+       AND LOWER(TRIM(COALESCE(status, 'pending'))) IN ('pending', 'overdue', 'failed', 'processing')
+       AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)`
+  ).bind(cancelledAt, id, effectiveSubTenant, effectiveSubTenant);
+
+  let cancelledViaBatch = false;
+  if (typeof db.batch === 'function') {
+    try {
+      await db.batch([cancelSubScoped, cancelInvScoped]);
+      cancelledViaBatch = true;
+    } catch (batchErr) {
+      const msg = batchErr instanceof Error ? batchErr.message : String(batchErr);
+      const isNoInvoicesTable = /no such table:\s*subscription_invoices/i.test(msg);
+      const isMissingTenantCol = /no such column:\s*tenant_id/i.test(msg);
+      if (!isNoInvoicesTable && !isMissingTenantCol) {
+        if (tenantId !== 'default' && tenantId !== '*') {
+          return c.json({ success: false, error: 'Tenant-scoped subscription cancellation failed', detail: msg }, 500);
+        }
+        throw batchErr;
+      }
+      if (isMissingTenantCol && tenantId !== 'default' && tenantId !== '*') {
+        return c.json({ success: false, error: 'Tenant-scoped subscription cancellation failed', detail: msg }, 500);
+      }
+      if (isMissingTenantCol && (tenantId === 'default' || tenantId === '*')) {
+        try {
+          await db.batch([
+            db.prepare(
+              'UPDATE subscriptions SET status = \'cancelled\', cancelled_at = ?, cancellation_reason = ?, updated_at = ? WHERE id = ?'
+            ).bind(cancelledAt, data.reason || '', cancelledAt, id),
+            db.prepare(
+              `UPDATE subscription_invoices
+               SET status = 'cancelled', updated_at = ?
+               WHERE subscription_id = ?
+                 AND LOWER(TRIM(COALESCE(status, 'pending'))) IN ('pending', 'overdue', 'failed', 'processing')`
+            ).bind(cancelledAt, id),
+          ]);
+          cancelledViaBatch = true;
+        } catch {
+          // Fall through to sequential fallback if subscription_invoices is also absent
+        }
+      }
     }
-    await db.prepare(
-      'UPDATE subscriptions SET status = \'cancelled\', cancelled_at = ?, cancellation_reason = ?, updated_at = ? WHERE id = ?'
-    ).bind(cancelledAt, data.reason || '', cancelledAt, id).run();
   }
 
-  try {
-    await db.prepare(
-      'UPDATE subscription_invoices SET status = \'cancelled\', updated_at = ? WHERE subscription_id = ? AND status = \'pending\' AND (? = \'*\' OR COALESCE(NULLIF(TRIM(tenant_id), \'\'), \'default\') = ?)'
-    ).bind(cancelledAt, id, effectiveSubTenant, effectiveSubTenant).run();
-  } catch {
-    if (effectiveSubTenant === 'default') {
+  if (!cancelledViaBatch) {
+    try {
+      await cancelSubScoped.run();
+    } catch (err) {
+      if (tenantId !== 'default' && tenantId !== '*') {
+        return c.json({ success: false, error: 'Tenant-scoped subscription cancellation failed', detail: (err as Error).message }, 500);
+      }
       await db.prepare(
-        'UPDATE subscription_invoices SET status = \'cancelled\', updated_at = ? WHERE subscription_id = ? AND status = \'pending\''
-      ).bind(cancelledAt, id).run().catch(() => null);
+        'UPDATE subscriptions SET status = \'cancelled\', cancelled_at = ?, cancellation_reason = ?, updated_at = ? WHERE id = ?'
+      ).bind(cancelledAt, data.reason || '', cancelledAt, id).run();
+    }
+
+    try {
+      await cancelInvScoped.run();
+    } catch {
+      if (effectiveSubTenant === 'default') {
+        await db.prepare(
+          `UPDATE subscription_invoices
+           SET status = 'cancelled', updated_at = ?
+           WHERE subscription_id = ?
+             AND LOWER(TRIM(COALESCE(status, 'pending'))) IN ('pending', 'overdue', 'failed', 'processing')`
+        ).bind(cancelledAt, id).run().catch(() => null);
+      }
     }
   }
 

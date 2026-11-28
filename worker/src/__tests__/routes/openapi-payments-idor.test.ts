@@ -220,16 +220,20 @@ describe('OpenAPI Payments IDOR & RBAC Hardening', () => {
 
     expect(getRes.status).toBe(200);
   });
-  it('confines list results to the signed tenant even when client requests another tenant', async () => {
+  it('rejects cross-tenant query/header override and confines same-tenant list results to the signed tenant', async () => {
     const env = makePaymentsTestEnv();
     await env.AURA_DB.prepare('UPDATE orders SET tenant_id = ? WHERE id = ?').bind('cafe-a', ORD_CUST_1).run();
     await env.AURA_DB.prepare('UPDATE orders SET tenant_id = ? WHERE id = ?').bind('cafe-b', ORD_CUST_2).run();
     const issuedAt = Math.floor(Date.now() / 1000);
     const token = await generateJWT({ id: 'staff-a', role: 'cashier', tenantId: 'cafe-a' , authVersion: 1, authTime: issuedAt, sessionType: 'staff-web'}, TEST_SECRET, 28800, issuedAt);
-    const res = await app.fetch(new Request('https://test.aura/api/payments?tenant_id=cafe-b', {
+    const forbiddenRes = await app.fetch(new Request('https://test.aura/api/payments?tenant_id=cafe-b', {
       headers: { Authorization: `Bearer ${token}`, 'x-tenant-id': 'cafe-b' } }), env);
-    expect(res.status).toBe(200);
-    const body = await res.json() as any;
+    expect(forbiddenRes.status).toBe(403);
+
+    const confinedRes = await app.fetch(new Request('https://test.aura/api/payments', {
+      headers: { Authorization: `Bearer ${token}` } }), env);
+    expect(confinedRes.status).toBe(200);
+    const body = await confinedRes.json() as any;
     expect(body.data.meta.total).toBe(1); expect(body.data.payments.map((payment: any) => payment.id)).toEqual([PAY_1]);
   });
 

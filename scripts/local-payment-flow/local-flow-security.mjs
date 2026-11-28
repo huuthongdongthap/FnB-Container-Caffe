@@ -169,8 +169,14 @@ export async function runSecurityChecks(runtime, context, check) {
 
   await guarded('split-bill-kds-and-cod-realtime', async () => {
     await db.prepare(
-      "INSERT OR IGNORE INTO cafe_tables (id, table_number, zone, capacity, status, tenant_id) VALUES ('tbl_split_local', 'T-SPLIT-LOCAL', 'Indoor', 4, 'Available', 'default')"
+      "INSERT OR IGNORE INTO cafe_tables (id, table_number, zone, capacity, status, tenant_id) VALUES ('tbl_split_local', 'T-SPLIT-LOCAL', 'Indoor', 4, 'Occupied', 'default')"
     ).run();
+    const splitParentItems = JSON.stringify([
+      { product_id: 'review-coffee', id: 'review-coffee', name: 'Cà phê kiểm thử local', quantity: 2, price: 20000 },
+    ]);
+    await db.prepare(
+      "INSERT OR IGNORE INTO orders (id,items,total,status,customer_name,customer_phone,table_id,payment_method,payment_status,tenant_id) VALUES ('ORD_SPLIT_LOCAL_PARENT',?,40000,'confirmed','Split Parent','0901112220','tbl_split_local','cod','unpaid','default')"
+    ).bind(splitParentItems).run();
     const splitRes = await fetch(`${runtime.url}/api/orders/split`, {
       method: 'POST',
       headers: {
@@ -181,6 +187,7 @@ export async function runSecurityChecks(runtime, context, check) {
       },
       body: JSON.stringify({
         table_id: 'T-SPLIT-LOCAL',
+        parent_order_id: 'ORD_SPLIT_LOCAL_PARENT',
         orders: [
           {
             customer_name: 'Split Guest A',

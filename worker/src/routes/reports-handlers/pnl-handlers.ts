@@ -10,8 +10,8 @@ import {
 } from './analytics-handlers';
 
 const ICT_OFFSET_MS = 7 * 3600_000;
-const PNL_RECOGNIZED_REVENUE_ORDER_SQL = `((${VALID_REVENUE_ORDER_SQL}) OR (LOWER(TRIM(COALESCE(status, ''))) IN ('completed', 'delivered') AND LOWER(TRIM(COALESCE(payment_status, ''))) = 'refunded' AND NOT (COALESCE(total, 0) = 0 AND (COALESCE(customer_name, '') = 'Khách QR - cho don mon' OR COALESCE(items, '') IN ('', '[]')))))`;
-const PNL_RECOGNIZED_REVENUE_ORDER_ALIAS_SQL = `((${VALID_REVENUE_ORDER_ALIAS_SQL}) OR (LOWER(TRIM(COALESCE(o.status, ''))) IN ('completed', 'delivered') AND LOWER(TRIM(COALESCE(o.payment_status, ''))) = 'refunded' AND NOT (COALESCE(o.total, 0) = 0 AND (COALESCE(o.customer_name, '') = 'Khách QR - cho don mon' OR COALESCE(o.items, '') IN ('', '[]')))))`;
+const PNL_RECOGNIZED_REVENUE_ORDER_SQL = `((${VALID_REVENUE_ORDER_SQL}) OR (LOWER(TRIM(COALESCE(status, ''))) NOT IN ('failed', 'rejected', 'expired') AND LOWER(TRIM(COALESCE(payment_status, ''))) IN ('refunded', 'partially_refunded') AND NOT (COALESCE(total, 0) = 0 AND (COALESCE(customer_name, '') = 'Khách QR - cho don mon' OR COALESCE(items, '') IN ('', '[]')))))`;
+const PNL_RECOGNIZED_REVENUE_ORDER_ALIAS_SQL = `((${VALID_REVENUE_ORDER_ALIAS_SQL}) OR (LOWER(TRIM(COALESCE(o.status, ''))) NOT IN ('failed', 'rejected', 'expired') AND LOWER(TRIM(COALESCE(o.payment_status, ''))) IN ('refunded', 'partially_refunded') AND NOT (COALESCE(o.total, 0) = 0 AND (COALESCE(o.customer_name, '') = 'Khách QR - cho don mon' OR COALESCE(o.items, '') IN ('', '[]')))))`;
 
 export interface DailyPnlEntry {
   date: string;
@@ -173,7 +173,7 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
       const res = await db
         .prepare(
           `SELECT DATE(datetime(t.created_at, '+7 hours')) as date,
-                  MAX(0, COALESCE(SUM(CASE WHEN t.type IN ('out', 'reserve', 'sale') THEN ABS(t.quantity) * COALESCE(i.cost_per_unit, 0) WHEN t.type = 'release' THEN -ABS(t.quantity) * COALESCE(i.cost_per_unit, 0) ELSE 0 END), 0)) as cogs,
+                  COALESCE(SUM(CASE WHEN t.type IN ('out', 'reserve', 'sale') THEN ABS(t.quantity) * COALESCE(i.cost_per_unit, 0) WHEN t.type = 'release' THEN -ABS(t.quantity) * COALESCE(i.cost_per_unit, 0) ELSE 0 END), 0) as cogs,
                   COALESCE(SUM(CASE WHEN t.type = 'waste' THEN ABS(t.quantity) * COALESCE(i.cost_per_unit, 0) ELSE 0 END), 0) as waste_cost
            FROM inventory_transactions t
            JOIN inventory_items i ON i.id = t.item_id
@@ -200,7 +200,7 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
         const res = await db
           .prepare(
             `SELECT DATE(datetime(t.created_at, '+7 hours')) as date,
-                    MAX(0, COALESCE(SUM(CASE WHEN t.type IN ('out', 'reserve', 'sale') THEN ABS(t.quantity) * COALESCE(i.cost_per_unit, 0) WHEN t.type = 'release' THEN -ABS(t.quantity) * COALESCE(i.cost_per_unit, 0) ELSE 0 END), 0)) as cogs,
+                    COALESCE(SUM(CASE WHEN t.type IN ('out', 'reserve', 'sale') THEN ABS(t.quantity) * COALESCE(i.cost_per_unit, 0) WHEN t.type = 'release' THEN -ABS(t.quantity) * COALESCE(i.cost_per_unit, 0) ELSE 0 END), 0) as cogs,
                     COALESCE(SUM(CASE WHEN t.type = 'waste' THEN ABS(t.quantity) * COALESCE(i.cost_per_unit, 0) ELSE 0 END), 0) as waste_cost
              FROM inventory_transactions t
              JOIN inventory_items i ON i.id = t.item_id
@@ -223,7 +223,7 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
       const smRes = await db
         .prepare(
           `SELECT DATE(datetime(sm.created_at, '+7 hours')) as date,
-                  MAX(0, COALESCE(SUM(
+                  COALESCE(SUM(
                     CASE
                       WHEN sm.reference_type = 'order' AND sm.type IN ('consumption', 'order_consumption', 'order_deduction', 'deduction', 'out')
                         THEN ABS(sm.quantity) * COALESCE(ing.cost_per_unit, 0)
@@ -231,7 +231,7 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
                         THEN -ABS(sm.quantity) * COALESCE(ing.cost_per_unit, 0)
                       ELSE 0
                     END
-                  ), 0)) as cogs,
+                  ), 0) as cogs,
                   COALESCE(SUM(
                     CASE WHEN sm.type = 'waste' THEN ABS(sm.quantity) * COALESCE(ing.cost_per_unit, 0) ELSE 0 END
                   ), 0) as waste_cost
@@ -368,7 +368,6 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
     const refundMap = new Map(refundRows.map((r) => [r.date, r]));
     const payoutMap = new Map(payoutRows.map((r) => [r.date, r]));
 
-    let totalGrossCollected = 0;
     const daily: DailyPnlEntry[] = [...dates].sort().map((date) => {
       const o = orderMap.get(date);
       const inv = invMap.get(date);
@@ -377,13 +376,12 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
       const pay = payoutMap.get(date);
       const orders = Number(o?.orders || 0);
       const grossTotalCollected = Math.round(Number(o?.total_collected || 0));
-      totalGrossCollected += grossTotalCollected;
       const shippingFee = Math.round(Number(o?.shipping_fee || 0));
       const serviceFee = Math.round(Number(o?.service_fee || 0));
       const tipAmount = Math.round(Number(o?.tip_amount || 0));
       const discounts = Math.round(Number(o?.discounts || 0));
       const refunds = Math.round(Number(ref?.refunds || 0));
-      const totalCollected = Math.max(0, grossTotalCollected - refunds);
+      const totalCollected = grossTotalCollected - refunds;
       const cashPayouts = Math.round(Number(pay?.cash_payouts || 0));
       const baseNetBeforeRefunds = Math.max(0, grossTotalCollected - shippingFee - serviceFee - tipAmount);
       const grossSales = baseNetBeforeRefunds + discounts;
@@ -453,7 +451,6 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
         gross_margin_pct: 0,
       }
     );
-    totals.total_collected = Math.max(0, totalGrossCollected - totals.refunds);
     totals.gross_margin_pct =
       totals.net_revenue > 0
         ? Math.round((totals.gross_profit / totals.net_revenue) * 10000) / 100

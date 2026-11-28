@@ -169,6 +169,7 @@ describe('Phase 46 Slice AS1 — Subscriptions, NowPayments IPN, MRR/ARR, Plan C
 
       const res = await processNowPaymentsIpn(db, {
         payment_id: 'pay_actual_999',
+        invoice_id: 'np_hosted_123',
         order_id: 'invoice_inv_init_1',
         payment_status: 'finished',
         price_amount: 15_000_000,
@@ -234,6 +235,7 @@ describe('Phase 46 Slice AS1 — Subscriptions, NowPayments IPN, MRR/ARR, Plan C
 
       const res = await processNowPaymentsIpn(db, {
         payment_id: 'pay_renew_888',
+        invoice_id: 'np_hosted_456',
         order_id: 'invoice_inv_renew_2',
         payment_status: 'finished',
         price_amount: 15_000_000,

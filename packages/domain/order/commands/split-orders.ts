@@ -2,6 +2,7 @@
 import { z } from 'zod';
 import type { D1Database, D1PreparedStatement, KVNamespace } from '@cloudflare/workers-types';
 import { jsonResponse, errorResponse } from 'worker/src/middleware/cors';
+import { assertTenantWritable } from 'worker/src/lib/saas-entitlement';
 import { createLogger } from 'worker/src/middleware/logger';
 import { orderItemSchema, paymentMethodSchema } from 'worker/src/lib/validators';
 import { generateId, generateOrderNumber, parseJSON } from '../model/helpers';
@@ -176,6 +177,17 @@ export async function splitOrders(
 
     const db = env.AURA_DB as D1Database;
     const parentOrderId = (parsed.data.order_id || parsed.data.parent_order_id || '').trim();
+    if (!parentOrderId) {
+      return errorResponse('parent_order_id (or order_id) is required to split an order', 400);
+    }
+
+    let tableId: string | null = null;
+    let wildcardTableRow: { id: string; status?: string | null; tenant_id?: string | null } | null = null;
+    if (scopeTenant !== '*') {
+      tableId = await resolveOrderCreationTable(db, parsed.data.table_id, scopeTenant);
+      if (!tableId) return errorResponse('A valid table_id in this store is required', 400);
+    }
+
     type SplitParentOrderRow = {
       id: string;
       table_id?: string | null;
@@ -269,8 +281,6 @@ export async function splitOrders(
       }
     }
 
-    let tableId: string | null = null;
-    let wildcardTableRow: { id: string; status?: string | null; tenant_id?: string | null } | null = null;
     if (scopeTenant === '*') {
       const parentTenant = parentOrder?.tenant_id ? String(parentOrder.tenant_id).trim() : '';
       if (parentTenant && parentTenant !== '*' && parentTenant.toLowerCase() !== 'hq') {
@@ -280,10 +290,8 @@ export async function splitOrders(
         wildcardTableRow = await resolveWildcardTable(db, parsed.data.table_id);
         tableId = wildcardTableRow?.id ?? null;
       }
-    } else {
-      tableId = await resolveOrderCreationTable(db, parsed.data.table_id, scopeTenant);
+      if (!tableId) return errorResponse('A valid table_id in this store is required', 400);
     }
-    if (!tableId) return errorResponse('A valid table_id in this store is required', 400);
 
     const tableRow =
       wildcardTableRow && wildcardTableRow.id === tableId && wildcardTableRow.tenant_id !== undefined
@@ -345,6 +353,40 @@ export async function splitOrders(
         ? (inheritedTenant || 'default')
         : (inheritedTenant || scopeTenant || 'default');
     const tenantId = effectiveTenant;
+
+    if (
+      db &&
+      tenantId &&
+      tenantId !== 'default' &&
+      tenantId !== 'hq' &&
+      tenantId !== '*' &&
+      !isHqSuperAdmin
+    ) {
+      const writeCheck = await assertTenantWritable(db, tenantId);
+      if (!writeCheck.allowed) {
+        return jsonResponse(
+          {
+            ok: false,
+            success: false,
+            code: writeCheck.code || 'subscription_expired_readonly',
+            error: writeCheck.code || 'subscription_expired_readonly',
+            message: writeCheck.message,
+            lifecycleState: writeCheck.entitlement.lifecycleState,
+          },
+          402
+        );
+      }
+    }
+
+    if (parentOrder?.table_id) {
+      const parentTableRaw = String(parentOrder.table_id).trim();
+      if (parentTableRaw && parentTableRaw !== tableId) {
+        const resolvedParentTableId = await resolveOrderCreationTable(db, parentTableRaw, effectiveTenant).catch(() => null);
+        if (resolvedParentTableId !== tableId) {
+          return errorResponse('Split table_id must match parent order table', 400);
+        }
+      }
+    }
 
     const rawIdempotencyKey = (
       request.headers.get('Idempotency-Key') ||
@@ -445,6 +487,91 @@ export async function splitOrders(
     })));
     const rejected = snapshots.find(snapshot => snapshot.rejected)?.rejected;
     if (rejected) return errorResponse(rejected.message, 400);
+
+    // Enforce item & quantity conservation against the parent order.
+    if (parentOrder) {
+      const parentItemQty = new Map<string, number>();
+      let parentOrderItemRows: Array<{ product_id?: string | null; quantity?: number | null }> = [];
+      try {
+        const res = await db
+          .prepare(
+            "SELECT product_id, quantity FROM order_items WHERE order_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          )
+          .bind(parentOrder.id, effectiveTenant)
+          .all<{ product_id?: string | null; quantity?: number | null }>();
+        parentOrderItemRows = res.results ?? [];
+      } catch (oiErr) {
+        const oiMsg = String((oiErr as Error)?.message ?? '').toLowerCase();
+        if (oiMsg.includes('no such column') && effectiveTenant === 'default') {
+          try {
+            const res = await db
+              .prepare('SELECT product_id, quantity FROM order_items WHERE order_id = ?')
+              .bind(parentOrder.id)
+              .all<{ product_id?: string | null; quantity?: number | null }>();
+            parentOrderItemRows = res.results ?? [];
+          } catch {
+            // Fall back to parentOrder.items JSON below when order_items table is unavailable
+          }
+        }
+      }
+      for (const row of parentOrderItemRows) {
+        const pid = String(row.product_id ?? '').trim();
+        const qty = Math.floor(Number(row.quantity ?? 0));
+        if (pid && qty > 0) {
+          parentItemQty.set(pid, (parentItemQty.get(pid) ?? 0) + qty);
+        }
+      }
+      if (parentItemQty.size === 0 && parentOrder.items !== undefined && parentOrder.items !== null) {
+        let rawItems: unknown[] = [];
+        if (Array.isArray(parentOrder.items)) {
+          rawItems = parentOrder.items;
+        } else if (typeof parentOrder.items === 'string' && parentOrder.items.trim()) {
+          try {
+            const parsedItems = JSON.parse(parentOrder.items);
+            if (Array.isArray(parsedItems)) rawItems = parsedItems;
+          } catch {
+            rawItems = [];
+          }
+        }
+        for (const entry of rawItems) {
+          if (!entry || typeof entry !== 'object') continue;
+          const rec = entry as Record<string, unknown>;
+          const pid = String(
+            rec.menuItemId ?? rec.product_id ?? rec.menu_item_id ?? rec.item_id ?? rec.id ?? ''
+          ).trim();
+          const qty = Math.floor(Number(rec.quantity ?? rec.qty ?? 0));
+          if (pid && qty > 0) {
+            parentItemQty.set(pid, (parentItemQty.get(pid) ?? 0) + qty);
+          }
+        }
+      }
+      const parentTotalNum = Number(parentOrder.total ?? 0);
+      if (parentItemQty.size === 0 && (!Number.isFinite(parentTotalNum) || parentTotalNum <= 0)) {
+        return errorResponse('Split order items and quantities must match parent order', 400);
+      }
+      if (parentItemQty.size > 0) {
+        const childItemQty = new Map<string, number>();
+        for (const snap of snapshots) {
+          for (const item of snap.items) {
+            const pid = String(item.menuItemId || '').trim();
+            if (!pid || item.quantity <= 0) continue;
+            childItemQty.set(pid, (childItemQty.get(pid) ?? 0) + item.quantity);
+          }
+        }
+        let itemsConserved = parentItemQty.size === childItemQty.size;
+        if (itemsConserved) {
+          for (const [pid, expectedQty] of parentItemQty.entries()) {
+            if (childItemQty.get(pid) !== expectedQty) {
+              itemsConserved = false;
+              break;
+            }
+          }
+        }
+        if (!itemsConserved) {
+          return errorResponse('Split order items and quantities must match parent order', 400);
+        }
+      }
+    }
     const rawParentDiscountAmount = Number(parentOrder?.discount_amount);
     const rawParentDiscountCol = Number(parentOrder?.discount);
     const parentDiscount =
@@ -507,28 +634,17 @@ export async function splitOrders(
       if (typeof orderData.tax === 'number' && orderData.tax > maxAllowedTax) {
         return errorResponse('Split order tax exceeds maximum statutory rate (10% of subtotal)', 400);
       }
-      const isLegacyPlaceholderTotal =
-        orderData.total === 1000 &&
-        orderData.items.length === 1 &&
-        orderData.items[0]?.price === 1000 &&
-        snapshot.subtotal !== 2000 &&
-        (orderData.discount === undefined ||
-          (orderData.customer_name === 'Split guest' &&
-            orderData.discount === 19000 &&
-            snapshot.subtotal === 20000));
       if (typeof orderData.discount === 'number') {
         const requestedDiscount = Math.round(orderData.discount);
-        if (!isLegacyPlaceholderTotal) {
-          if (parentOrder && parentDiscount > 0) {
-            if (requestedDiscount > snapshot.subtotal) {
-              return errorResponse('Unverified discount is not allowed on split orders', 400);
-            }
-          } else if (orderData.discount > snapshot.discount) {
+        if (parentOrder && parentDiscount > 0) {
+          if (requestedDiscount > snapshot.subtotal) {
             return errorResponse('Unverified discount is not allowed on split orders', 400);
           }
-          allocatedDiscounts[i] = requestedDiscount;
-          totalRequestedDiscount += requestedDiscount;
+        } else if (orderData.discount > snapshot.discount) {
+          return errorResponse('Unverified discount is not allowed on split orders', 400);
         }
+        allocatedDiscounts[i] = requestedDiscount;
+        totalRequestedDiscount += requestedDiscount;
       }
       const childDiscount = allocatedDiscounts[i] ?? snapshot.discount;
       const discountDelta = Math.max(0, childDiscount - snapshot.discount);
@@ -537,7 +653,7 @@ export async function splitOrders(
       if (
         orderData.total !== undefined &&
         (!Number.isFinite(Number(orderData.total)) ||
-          (!isLegacyPlaceholderTotal && Math.abs(Number(orderData.total) - computedTotal) > 1))
+          Math.abs(Number(orderData.total) - computedTotal) > 1)
       ) {
         return errorResponse('Order total mismatch with server calculation', 400);
       }

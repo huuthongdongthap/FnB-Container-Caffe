@@ -171,8 +171,10 @@ describe('Phase 64 Security & Domain Integrity Regression Suite (BK1..BK4)', () 
       sqlite.exec(`
         CREATE TABLE products (id TEXT PRIMARY KEY, name TEXT, price INTEGER, is_available INTEGER, tenant_id TEXT);
         CREATE TABLE cafe_tables (id TEXT PRIMARY KEY, table_number TEXT, status TEXT, tenant_id TEXT);
+        CREATE TABLE orders (id TEXT PRIMARY KEY, table_id TEXT, items TEXT, total INTEGER, status TEXT, payment_status TEXT, tenant_id TEXT);
         INSERT INTO products VALUES ('prod-1', 'Espresso', 50000, 1, 'store-a');
         INSERT INTO cafe_tables VALUES ('tbl-1', 'T1', 'occupied', 'store-a');
+        INSERT INTO orders VALUES ('ord-parent-tax', 'tbl-1', '[{"id":"prod-1","product_id":"prod-1","name":"Espresso","price":50000,"quantity":2}]', 100000, 'pending', 'unpaid', 'store-a');
       `);
       const db = createSqliteD1(sqlite);
 
@@ -181,6 +183,7 @@ describe('Phase 64 Security & Domain Integrity Regression Suite (BK1..BK4)', () 
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           table_id: 'T1',
+          parent_order_id: 'ord-parent-tax',
           orders: [
             {
               items: [{ id: 'prod-1', product_id: 'prod-1', name: 'Espresso', price: 50000, quantity: 1 }],

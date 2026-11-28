@@ -234,7 +234,8 @@ export async function reconcilePayOSPayment(input: ReconcilePayOSInput): Promise
     }
 
     const nowIso = new Date().toISOString();
-    const { paymentChanged } = await settlePayOS(input.db, { id: row.id, order_id: row.order_id, amount: expectedAmount, status: fresh.status, method: row.method }, true, 'completed', nowIso);
+    const { paymentChanged, orderChanged } = await settlePayOS(input.db, { id: row.id, order_id: row.order_id, amount: expectedAmount, status: fresh.status, method: row.method }, true, 'completed', nowIso);
+    const settledChanged = paymentChanged || orderChanged;
     const after = await input.db.prepare(
       'SELECT p.status, o.payment_status, o.status AS order_status FROM payments p JOIN orders o ON o.id = p.order_id WHERE p.id = ?'
     ).bind(row.id).first<{ status: string; payment_status: string; order_status: string }>();
@@ -246,7 +247,7 @@ export async function reconcilePayOSPayment(input: ReconcilePayOSInput): Promise
       TERMINAL_NON_PAYABLE_ORDER_STATUSES.includes(freshOrderStatus);
 
     if (
-      !paymentChanged &&
+      !settledChanged &&
       (after?.status !== 'completed' ||
         (!isTerminalNonPayable && !['paid', 'partially_refunded', 'completed'].includes(afterPayStatus)))
     ) {
@@ -254,10 +255,12 @@ export async function reconcilePayOSPayment(input: ReconcilePayOSInput): Promise
       return { ok: false, status: 409, outcome: 'requires_review', error: 'Payment requires reconciliation', ...baseIds };
     }
 
-    if (paymentChanged) {
-      await input.db.prepare('INSERT INTO _metrics (name, value, tags, created_at) VALUES (?, 1, ?, ?)')
-        .bind('payment_success', JSON.stringify({ method: 'payos', source: input.source, tenant_id: rowTenant }), nowIso)
-        .run().catch(() => {});
+    if (settledChanged) {
+      if (paymentChanged) {
+        await input.db.prepare('INSERT INTO _metrics (name, value, tags, created_at) VALUES (?, 1, ?, ?)')
+          .bind('payment_success', JSON.stringify({ method: 'payos', source: input.source, tenant_id: rowTenant }), nowIso)
+          .run().catch(() => {});
+      }
       if (input.kv && !isTerminalNonPayable) {
         const settledStatus = String(after?.order_status ?? fresh.order_status ?? 'pending');
         const paymentEvtPayload = JSON.stringify({
@@ -470,7 +473,7 @@ export async function reconcilePayOSPayment(input: ReconcilePayOSInput): Promise
       await writePaymentReviewMarker(input.kv, { ...baseIds, source: input.source, stage: 'cancelled_order_paid', errorCode: 'PAID_ON_CANCELLED_ORDER' });
     }
 
-    return { ok: true, status: 200, outcome: paymentChanged ? 'settled' : 'already_settled', ...baseIds, paymentChanged };
+    return { ok: true, status: 200, outcome: settledChanged ? 'settled' : 'already_settled', ...baseIds, paymentChanged: settledChanged };
   }
 
   await writePaymentReviewMarker(input.kv, { ...baseIds, source: input.source, stage: 'provider_verify', errorCode: 'UNKNOWN_PROVIDER_STATUS' });

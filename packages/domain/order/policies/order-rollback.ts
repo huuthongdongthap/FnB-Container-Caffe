@@ -75,42 +75,164 @@ export async function adjustShiftCustodyForCashRefund(
     } catch {
       // staff_shifts / shift_reconciliations absent in minimal test schemas
     }
+  } else {
+    // Unattributed cash/COD payment: check whether its original collection timestamp
+    // falls inside a currently open, unreconciled cash-drawer shift rather than an
+    // already closed or reconciled shift window.
+    let collectedAt: string | null = null;
+    try {
+      const payTs = await db
+        .prepare(
+          `SELECT CASE WHEN COALESCE(refund_amount, 0) > 0 THEN created_at ELSE COALESCE(updated_at, created_at) END AS collected_at
+           FROM payments
+           WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+           LIMIT 1`,
+        )
+        .bind(paymentId, cleanTenant)
+        .first<{ collected_at?: string | null }>();
+      if (payTs?.collected_at && String(payTs.collected_at).trim()) {
+        collectedAt = String(payTs.collected_at).trim();
+      }
+    } catch {
+      try {
+        const payTs = await db
+          .prepare('SELECT created_at AS collected_at FROM payments WHERE id = ? LIMIT 1')
+          .bind(paymentId)
+          .first<{ collected_at?: string | null }>();
+        if (payTs?.collected_at && String(payTs.collected_at).trim()) {
+          collectedAt = String(payTs.collected_at).trim();
+        }
+      } catch {
+        // Optional timestamp columns in minimal test schemas
+      }
+    }
+
+    if (collectedAt) {
+      type CoveringShiftRow = { id?: string; clock_out?: string | null; is_reconciled?: number | null };
+      const queryCoveringShifts = (includeAttendanceState: boolean, includeReconciliations: boolean) =>
+        db
+          .prepare(
+            `SELECT CAST(id AS TEXT) AS id, clock_out,
+                    ${
+                      includeReconciliations
+                        ? `EXISTS (
+                             SELECT 1 FROM shift_reconciliations r
+                             WHERE r.shift_id = CAST(staff_shifts.id AS TEXT)
+                               AND COALESCE(NULLIF(TRIM(r.tenant_id), ''), 'default') = ?
+                           ) AS is_reconciled`
+                        : '0 AS is_reconciled'
+                    }
+             FROM staff_shifts
+             WHERE COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+               AND clock_in IS NOT NULL
+               ${includeAttendanceState ? "AND LOWER(COALESCE(attendance_state, 'active')) <> 'cancelled'" : ''}
+               AND LOWER(COALESCE(role, '')) NOT IN ('barista', 'kitchen', 'chef', 'bep')
+               AND julianday(?) >= julianday(clock_in)
+               AND julianday(?) <= julianday(COALESCE(clock_out, '9999-12-31'))
+             LIMIT 2`,
+          )
+          .bind(
+            ...(includeReconciliations
+              ? [cleanTenant, cleanTenant, collectedAt, collectedAt]
+              : [cleanTenant, collectedAt, collectedAt]),
+          )
+          .all<CoveringShiftRow>();
+
+      try {
+        const coveringResult = await queryCoveringShifts(true, true).catch(() =>
+          queryCoveringShifts(false, true).catch(() => queryCoveringShifts(false, false)),
+        );
+        const coveringShifts = coveringResult?.results ?? [];
+        if (coveringShifts.length === 1) {
+          const singleShift = coveringShifts[0];
+          const isOpen = singleShift?.clock_out == null || String(singleShift.clock_out).trim() === '';
+          const isReconciled = Number(singleShift?.is_reconciled ?? 0) > 0;
+          if (singleShift?.id && isOpen && !isReconciled) {
+            openAttributedShiftId = String(singleShift.id);
+          }
+        }
+      } catch {
+        // staff_shifts absent in minimal test schemas
+      }
+    }
   }
 
   if (openAttributedShiftId) {
+    const partialPayoutId = `cpo_pref_${paymentId}_${payoutKey}`.slice(0, 120);
+    const fullMarkerPayoutId = `cpo_fref_${paymentId}_${payoutKey}`.slice(0, 120);
+    const markerId = fullRefund ? fullMarkerPayoutId : partialPayoutId;
+    let alreadyAdjusted = false;
     try {
-      await db
+      const existingMarker = await db
         .prepare(
-          `UPDATE staff_shifts
-           SET cash_sales = MAX(0, COALESCE(cash_sales, 0) - ?),
-               total_sales = MAX(0, COALESCE(total_sales, 0) - ?),
-               order_count = CASE WHEN ? = 1 AND COALESCE(order_count, 0) > 0 THEN order_count - 1 ELSE order_count END
-           WHERE CAST(id AS TEXT) = ?
-             AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`,
+          "SELECT id FROM cash_payouts WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1",
         )
-        .bind(amount, amount, fullRefund ? 1 : 0, openAttributedShiftId, cleanTenant)
-        .run();
+        .bind(markerId, cleanTenant)
+        .first<{ id?: string }>();
+      if (existingMarker?.id) {
+        alreadyAdjusted = true;
+      }
     } catch {
-      // Optional sales columns in minimal test schemas
+      // Optional cash_payouts table
+    }
+
+    if (!alreadyAdjusted) {
+      try {
+        await db
+          .prepare(
+            `UPDATE staff_shifts
+             SET cash_sales = MAX(0, COALESCE(cash_sales, 0) - ?),
+                 total_sales = MAX(0, COALESCE(total_sales, 0) - ?),
+                 order_count = CASE WHEN ? = 1 AND COALESCE(order_count, 0) > 0 THEN order_count - 1 ELSE order_count END
+             WHERE CAST(id AS TEXT) = ?
+               AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`,
+          )
+          .bind(amount, amount, fullRefund ? 1 : 0, openAttributedShiftId, cleanTenant)
+          .run();
+      } catch {
+        // Optional sales columns in minimal test schemas
+      }
     }
 
     if (fullRefund) {
+      const markerReason = reason || `Hoàn tiền mặt toàn phần đơn ${orderId}`;
       try {
+        await db
+          .prepare(
+            `INSERT OR IGNORE INTO cash_payouts (id, tenant_id, shift_id, amount, reason, status, created_by, created_at)
+             VALUES (?, ?, ?, 0, ?, 'cancelled', ?, ?)`,
+          )
+          .bind(fullMarkerPayoutId, cleanTenant, openAttributedShiftId, markerReason, actorId || 'system', now)
+          .run();
+      } catch {
+        try {
+          await db
+            .prepare(
+              `INSERT OR IGNORE INTO cash_payouts (id, tenant_id, shift_id, amount, status)
+               VALUES (?, ?, ?, 0, 'cancelled')`,
+            )
+            .bind(fullMarkerPayoutId, cleanTenant, openAttributedShiftId)
+            .run();
+        } catch {
+          // Optional cash_payouts table
+        }
+      }
+      try {
+        const partialPrefix = `cpo_pref_${paymentId}_`;
         await db
           .prepare(
             `UPDATE cash_payouts
              SET status = 'cancelled'
              WHERE shift_id = ?
-               AND id LIKE ?
+               AND SUBSTR(id, 1, ?) = ?
                AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`,
           )
-          .bind(openAttributedShiftId, `cpo_pref_${paymentId}_%`, cleanTenant)
+          .bind(openAttributedShiftId, partialPrefix.length, partialPrefix, cleanTenant)
           .run();
       } catch {
         // Optional cash_payouts table
       }
-    } else {
-      const partialPayoutId = `cpo_pref_${paymentId}_${payoutKey}`.slice(0, 120);
+    } else if (!alreadyAdjusted) {
       const payoutReason = reason || `Hoàn tiền mặt một phần đơn ${orderId}`;
       try {
         await db
@@ -226,6 +348,8 @@ export interface CompensateVoidedOrderParams {
   skipTableRelease?: boolean;
   /** Skip earned accrual reversal when caller delegates accrual reversal to refund_loyalty_work. */
   skipAccrualReversal?: boolean;
+  /** Skip restoring spent incentives (Steps 5-9) when refunding already-completed/delivered orders. */
+  skipIncentiveRestore?: boolean;
 }
 
 /**
@@ -257,6 +381,7 @@ export async function compensateVoidedOrder(params: CompensateVoidedOrderParams)
     skipInventoryRestore = false,
     skipTableRelease = false,
     skipAccrualReversal = false,
+    skipIncentiveRestore,
   } = params;
   const rawTenant = (params.tenantId || '').trim() || 'default';
   const tenant = rawTenant === '*' || rawTenant.toLowerCase() === 'hq' ? 'default' : rawTenant;
@@ -370,6 +495,32 @@ export async function compensateVoidedOrder(params: CompensateVoidedOrderParams)
   // 3. Paid Cash/COD compensation OR Paid Online refund-tracking marker
   let cashRefunded = false;
   let onlineRefundRequired = false;
+  let priorPaymentRefundedVnd = 0;
+  try {
+    const priorPayRow = await db
+      .prepare(
+        `SELECT COALESCE(SUM(CASE WHEN LOWER(COALESCE(status, '')) = 'refunded' THEN amount ELSE COALESCE(refund_amount, 0) END), 0) AS total
+         FROM payments
+         WHERE order_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`,
+      )
+      .bind(orderId, effectiveTenant)
+      .first<{ total?: number | null }>();
+    priorPaymentRefundedVnd = Math.max(0, Number(priorPayRow?.total ?? 0));
+  } catch {
+    try {
+      const priorPayFallback = await db
+        .prepare(
+          `SELECT COALESCE(SUM(CASE WHEN LOWER(COALESCE(status, '')) = 'refunded' THEN amount ELSE 0 END), 0) AS total
+           FROM payments
+           WHERE order_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`,
+        )
+        .bind(orderId, effectiveTenant)
+        .first<{ total?: number | null }>();
+      priorPaymentRefundedVnd = Math.max(0, Number(priorPayFallback?.total ?? 0));
+    } catch {
+      // Optional payments table in partial schemas
+    }
+  }
   const ordPayStatus = String(ordRow?.payment_status ?? '').trim().toLowerCase();
   const ordPayMethod = String(ordRow?.payment_method ?? '').trim().toLowerCase();
   const isCodOrder = ordPayMethod ? ['cod', 'cash'].includes(ordPayMethod) : Number(ordRow?.is_cod ?? 0) === 1;
@@ -605,35 +756,57 @@ export async function compensateVoidedOrder(params: CompensateVoidedOrderParams)
     }
     if (earnRow?.customer_id) {
       const totalVnd = Number(ordRow?.total ?? ordRow?.total_amount ?? 0);
-      const { loadPolicy, reverseAccrual } = await import('@aura/domain-crm');
-      const effectiveKv = kv ?? ((env?.AUTH_KV as KVNamespace | undefined) ?? undefined);
-      const policy = await loadPolicy(db, effectiveKv as never, new Date(), effectiveTenant).catch(() => null);
-      if (policy) {
-        await reverseAccrual(db, policy, {
-          orderId,
-          customerId: earnRow.customer_id,
-          refundAmountVnd: totalVnd,
-          tenantId: effectiveTenant,
-          reason,
-        }).catch(() => {});
+      let completedWorkAmount = 0;
+      try {
+        const workRow = await db
+          .prepare(
+            "SELECT COALESCE(SUM(amount), 0) AS total FROM refund_loyalty_work WHERE tenant_id = ? AND order_id = ? AND status = 'completed'",
+          )
+          .bind(effectiveTenant, orderId)
+          .first<{ total?: number | null }>();
+        completedWorkAmount = Math.max(0, Number(workRow?.total ?? 0));
+      } catch {
+        // Optional refund_loyalty_work table
       }
-      if (totalVnd > 0) {
+      const alreadyRefundedVnd = Math.max(priorPaymentRefundedVnd, completedWorkAmount);
+      const remainingRefundVnd = Math.max(0, totalVnd - alreadyRefundedVnd);
+      let alreadyReversed = false;
+      if (remainingRefundVnd > 0) {
+        const { loadPolicy, reverseAccrual } = await import('@aura/domain-crm');
+        const effectiveKv = kv ?? ((env?.AUTH_KV as KVNamespace | undefined) ?? undefined);
+        const policy = await loadPolicy(db, effectiveKv as never, new Date(), effectiveTenant).catch(() => null);
+        if (policy) {
+          const revResult = await reverseAccrual(db, policy, {
+            orderId,
+            customerId: earnRow.customer_id,
+            refundAmountVnd: remainingRefundVnd,
+            tenantId: effectiveTenant,
+            reason,
+          }).catch(() => null);
+          if (revResult && !revResult.ok && revResult.reason === 'already_reversed') {
+            alreadyReversed = true;
+          }
+        }
+      }
+      if (remainingRefundVnd > 0 && !alreadyReversed) {
         accruedCustomerDecremented = true;
         await db
           .prepare(
             "UPDATE customers SET total_spent = MAX(0, COALESCE(total_spent, 0) - ?) WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?",
           )
-          .bind(totalVnd, earnRow.customer_id, effectiveTenant)
+          .bind(remainingRefundVnd, earnRow.customer_id, effectiveTenant)
           .run()
           .catch(() => {
             if (effectiveTenant === 'default') {
               return db
                 .prepare('UPDATE customers SET total_spent = MAX(0, COALESCE(total_spent, 0) - ?) WHERE id = ?')
-                .bind(totalVnd, earnRow!.customer_id)
+                .bind(remainingRefundVnd, earnRow!.customer_id)
                 .run()
                 .catch(() => {});
             }
           });
+      } else if (totalVnd > 0 && (alreadyReversed || remainingRefundVnd === 0)) {
+        accruedCustomerDecremented = true;
       }
     }
   } catch {
@@ -641,6 +814,11 @@ export async function compensateVoidedOrder(params: CompensateVoidedOrderParams)
   }
   }
 
+  const effectiveSkipIncentiveRestore =
+    skipIncentiveRestore ??
+    ['completed', 'delivered'].includes(String(preCancelStatus || ordRow?.status || '').trim().toLowerCase());
+
+  if (!effectiveSkipIncentiveRestore) {
   // 5. Restore spent cashback_used wallet funds idempotently
   try {
     const existingRefund = await db
@@ -1156,6 +1334,7 @@ export async function compensateVoidedOrder(params: CompensateVoidedOrderParams)
     }
   } catch {
     // Optional promotion_usages table
+  }
   }
 
   // 10. Release table_sessions & cafe_tables
