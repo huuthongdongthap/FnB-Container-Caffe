@@ -559,6 +559,8 @@ describe('D1 primary session pinning and guest_token_hash verification', () => {
       VALUES ('tbl_split_1', 'B08', 'Indoor', 4, 'Available', 'default');
       INSERT INTO users (id, name, role, tenant_id)
       VALUES ('staff_split_1', 'Split Waiter', 'waiter', 'default');
+      INSERT INTO orders (id, customer_name, customer_phone, table_id, items, total, status, payment_status, payment_method, tenant_id)
+      VALUES ('ord_parent_split_parity', 'Parent Split', '0901112233', 'tbl_split_1', '[{"id":"coffee","product_id":"coffee","name":"Coffee","price":20000,"quantity":2}]', 40000, 'pending', 'unpaid', 'cod', 'default');
     `);
     const issuedAt = Math.floor(Date.now() / 1000);
     const staffToken = await generateJWT(
@@ -578,6 +580,7 @@ describe('D1 primary session pinning and guest_token_hash verification', () => {
         },
         body: JSON.stringify({
           table_id: 'B08',
+          parent_order_id: 'ord_parent_split_parity',
           orders: [
             {
               customer_name: 'Guest Split 1',

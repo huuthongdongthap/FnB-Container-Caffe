@@ -49,7 +49,7 @@ export async function settlePayOS(
   if (results.length !== 2 || results.some((result) => !result.success)) throw new Error('Payment settlement transaction failed');
   const paymentChanged = (results[0].meta?.changes ?? 0) > 0;
   const orderChanged = (results[1].meta?.changes ?? 0) > 0;
-  if (paymentChanged && payment.amount > 0) {
+  if ((paymentChanged || orderChanged) && payment.amount > 0) {
     try {
       await db
         .prepare(

@@ -135,15 +135,22 @@ async function getCashPaymentsForShift(
   const now = asOf || new Date().toISOString();
   const endTime = shift.clock_out || now;
   try {
-    const queryAttributionRows = (includeAttendanceState: boolean, includeOrderGuard: boolean = true) =>
-      db.prepare(`SELECT p.id, p.amount, a.shift_id,
+    const queryAttributionRows = (
+      withRefundAmount: boolean,
+      includeAttendanceState: boolean,
+      includeOrderGuard: boolean = true,
+    ) => {
+      const collectedAt = withRefundAmount
+        ? 'CASE WHEN COALESCE(p.refund_amount, 0) > 0 THEN p.created_at ELSE COALESCE(p.updated_at, p.created_at) END'
+        : 'COALESCE(p.updated_at, p.created_at)';
+      return db.prepare(`SELECT p.id, p.amount, a.shift_id,
           (SELECT COUNT(*) FROM staff_shifts s
            WHERE COALESCE(NULLIF(TRIM(s.tenant_id), ''), 'default') = ?
            AND s.clock_in IS NOT NULL
            ${includeAttendanceState ? "AND LOWER(COALESCE(s.attendance_state, 'active')) <> 'cancelled'" : ''}
            AND LOWER(COALESCE(s.role, '')) NOT IN ('barista', 'kitchen', 'chef', 'bep')
-           AND julianday(COALESCE(p.updated_at, p.created_at)) >= julianday(s.clock_in)
-           AND julianday(COALESCE(p.updated_at, p.created_at)) <= julianday(COALESCE(s.clock_out, ?))) AS candidates
+           AND julianday(${collectedAt}) >= julianday(s.clock_in)
+           AND julianday(${collectedAt}) <= julianday(COALESCE(s.clock_out, ?))) AS candidates
         FROM payments p LEFT JOIN cash_payment_attributions a ON a.payment_id = p.id AND a.tenant_id = COALESCE(NULLIF(TRIM(p.tenant_id), ''), 'default')
         WHERE p.method IN ('cash', 'cod') AND p.status = 'completed'
         AND COALESCE(NULLIF(TRIM(p.tenant_id), ''), 'default') = ?
@@ -155,20 +162,35 @@ async function getCashPaymentsForShift(
               OR LOWER(COALESCE(o.payment_status, '')) = 'refunded')
         )` : ''}
         AND (a.shift_id = ? OR (a.shift_id IS NULL
-          AND julianday(COALESCE(p.updated_at, p.created_at)) >= julianday(?)
-          AND julianday(COALESCE(p.updated_at, p.created_at)) <= julianday(?)))`)
+          AND julianday(${collectedAt}) >= julianday(?)
+          AND julianday(${collectedAt}) <= julianday(?)))`)
         .bind(tenant, now, tenant, shiftId, shift.clock_in, endTime)
         .all<{ id: string; amount: number; shift_id: string | null; candidates: number }>();
+    };
 
     let rows: { results?: Array<{ id: string; amount: number; shift_id: string | null; candidates: number }> };
     try {
-      rows = await queryAttributionRows(true, true);
+      rows = await queryAttributionRows(true, true, true);
     } catch (innerErr) {
       const innerMsg = String(innerErr);
-      if (/no such table:.*\borders\b/i.test(innerMsg)) {
-        rows = await queryAttributionRows(true, false);
-      } else if (/no such column:.*attendance_state/i.test(innerMsg)) {
-        rows = await queryAttributionRows(false, true).catch(() => queryAttributionRows(false, false));
+      const withRefundAmount = !/no such column:.*refund_amount/i.test(innerMsg);
+      const includeAttendanceState = !/no such column:.*attendance_state/i.test(innerMsg);
+      const includeOrderGuard = !/no such table:.*\borders\b/i.test(innerMsg);
+      if (!withRefundAmount || !includeAttendanceState || !includeOrderGuard) {
+        try {
+          rows = await queryAttributionRows(withRefundAmount, includeAttendanceState, includeOrderGuard);
+        } catch (fallbackErr) {
+          const fallbackMsg = String(fallbackErr);
+          if (withRefundAmount && /no such column:.*refund_amount/i.test(fallbackMsg)) {
+            rows = await queryAttributionRows(false, includeAttendanceState, includeOrderGuard);
+          } else if (includeAttendanceState && /no such column:.*attendance_state/i.test(fallbackMsg)) {
+            rows = await queryAttributionRows(withRefundAmount, false, includeOrderGuard);
+          } else if (includeOrderGuard && /no such table:.*\borders\b/i.test(fallbackMsg)) {
+            rows = await queryAttributionRows(withRefundAmount, includeAttendanceState, false);
+          } else {
+            throw fallbackErr;
+          }
+        }
       } else {
         throw innerErr;
       }
@@ -210,7 +232,8 @@ async function getCashPaymentsForShift(
       .prepare(
         `SELECT COALESCE(SUM(amount), 0) AS total FROM payments
          WHERE method IN ('cash', 'cod')
-         AND COALESCE(updated_at, created_at) >= ? AND COALESCE(updated_at, created_at) <= ?
+         AND CASE WHEN COALESCE(refund_amount, 0) > 0 THEN created_at ELSE COALESCE(updated_at, created_at) END >= ?
+         AND CASE WHEN COALESCE(refund_amount, 0) > 0 THEN created_at ELSE COALESCE(updated_at, created_at) END <= ?
          AND status = 'completed'
          AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
       )
@@ -370,35 +393,22 @@ export async function reconcileShiftCash(
     }
   }
   const hasRealActorRow = Boolean(actor && typeof actor.is_active === 'number' && typeof actor.role === 'string');
-  if (shiftWindow.staff_id) {
-    if (!hasRealActorRow || !actor || actor.is_active !== 1) {
-      throw new ShiftContractError('Forbidden cross-tenant or inactive reconciliation actor', 403);
-    }
-    const effectiveActorRole = actorRole ?? actor.role;
-    if (actorRole !== undefined && actor.role !== actorRole) {
-      throw new ShiftContractError('Forbidden cross-tenant or inactive reconciliation actor', 403);
-    }
-    if (!RECONCILIATION_ROLES.has(effectiveActorRole) ||
-        (shiftWindow.staff_id !== staffId && !['supervisor', 'manager', 'owner', 'admin'].includes(effectiveActorRole))) {
-      throw new ShiftContractError('Forbidden reconciliation actor', 403);
-    }
-    const actorTenant = (actor.tenant_id?.trim() || 'default').toLowerCase();
-    const isHqActor = ['owner', 'admin'].includes(effectiveActorRole) && (actorTenant === 'hq' || actorTenant === '*');
-    if (!isHqActor && (actor.tenant_id?.trim() || 'default') !== effectiveReconTenant) {
-      throw new ShiftContractError('Forbidden cross-tenant or inactive reconciliation actor', 403);
-    }
-  } else if (hasRealActorRow && actor) {
-    if (actor.is_active !== 1 || (actorRole !== undefined && actor.role !== actorRole)) {
-      throw new ShiftContractError('Forbidden cross-tenant or inactive reconciliation actor', 403);
-    }
-    if (!RECONCILIATION_ROLES.has(actor.role)) {
-      throw new ShiftContractError('Forbidden reconciliation actor', 403);
-    }
-    const actorTenant = (actor.tenant_id?.trim() || 'default').toLowerCase();
-    const isHqActor = ['owner', 'admin'].includes(actor.role) && (actorTenant === 'hq' || actorTenant === '*');
-    if (!isHqActor && (actor.tenant_id?.trim() || 'default') !== effectiveReconTenant) {
-      throw new ShiftContractError('Forbidden cross-tenant or inactive reconciliation actor', 403);
-    }
+  if (!hasRealActorRow || !actor || actor.is_active !== 1) {
+    throw new ShiftContractError('Forbidden cross-tenant or inactive reconciliation actor', 403);
+  }
+  const effectiveActorRole = actorRole ?? actor.role;
+  if (actorRole !== undefined && actor.role !== actorRole) {
+    throw new ShiftContractError('Forbidden cross-tenant or inactive reconciliation actor', 403);
+  }
+  if (!RECONCILIATION_ROLES.has(effectiveActorRole) ||
+      ((!shiftWindow.staff_id || shiftWindow.staff_id !== staffId) &&
+       !['supervisor', 'manager', 'owner', 'admin'].includes(effectiveActorRole))) {
+    throw new ShiftContractError('Forbidden reconciliation actor', 403);
+  }
+  const actorTenant = (actor.tenant_id?.trim() || 'default').toLowerCase();
+  const isHqActor = ['owner', 'admin'].includes(effectiveActorRole) && (actorTenant === 'hq' || actorTenant === '*');
+  if (!isHqActor && (actor.tenant_id?.trim() || 'default') !== effectiveReconTenant) {
+    throw new ShiftContractError('Forbidden cross-tenant or inactive reconciliation actor', 403);
   }
 
   let existingRecon: unknown = null;
@@ -427,17 +437,15 @@ export async function reconcileShiftCash(
     : typeof rawActualCounted === 'number'
       ? rawActualCounted
       : 0;
-  let authoritativeOpeningFloat: number;
-  if (shiftWindow.opening_cash !== undefined && shiftWindow.opening_cash !== null) {
-    if (typeof shiftWindow.opening_cash !== 'number' || !Number.isFinite(shiftWindow.opening_cash) || shiftWindow.opening_cash < 0) {
-      throw new ShiftContractError('Invalid recorded opening_cash', 409);
-    }
-    authoritativeOpeningFloat = shiftWindow.opening_cash;
-    if (authoritativeOpeningFloat !== input.opening_float) {
-      throw new ShiftContractError('Opening float does not match recorded opening_cash', 409);
-    }
-  } else {
-    authoritativeOpeningFloat = input.opening_float;
+  if (shiftWindow.opening_cash === undefined || shiftWindow.opening_cash === null) {
+    throw new ShiftContractError('Shift opening_cash is missing; record opening cash before reconciliation', 409);
+  }
+  if (typeof shiftWindow.opening_cash !== 'number' || !Number.isFinite(shiftWindow.opening_cash) || shiftWindow.opening_cash < 0) {
+    throw new ShiftContractError('Invalid recorded opening_cash', 409);
+  }
+  const authoritativeOpeningFloat = shiftWindow.opening_cash;
+  if (authoritativeOpeningFloat !== input.opening_float) {
+    throw new ShiftContractError('Opening float does not match recorded opening_cash', 409);
   }
   const reconciliationTime = new Date().toISOString();
   const cashPayments = await getCashPaymentsForShift(db, input.shift_id, effectiveReconTenant, reconciliationTime);
@@ -496,30 +504,28 @@ export async function reconcileShiftCash(
       throw new ShiftContractError('Invalid handover_to_staff_id: exceeds 120 characters', 400);
     }
     if (trimmedHandoverTo) {
-      if (shiftWindow.staff_id) {
-        let recipient: { tenant_id?: string | null; role: string; is_active: number } | null = null;
-        try {
-          recipient = await db
-            .prepare('SELECT tenant_id, role, is_active FROM users WHERE id = ?')
+      let recipient: { tenant_id?: string | null; role: string; is_active: number } | null = null;
+      try {
+        recipient = await db
+          .prepare('SELECT tenant_id, role, is_active FROM users WHERE id = ?')
+          .bind(trimmedHandoverTo)
+          .first<{ tenant_id: string | null; role: string; is_active: number }>();
+      } catch (err) {
+        if (/no such column:.*tenant_id/i.test(String(err))) {
+          const legacyRecipient = await db
+            .prepare('SELECT role, is_active FROM users WHERE id = ?')
             .bind(trimmedHandoverTo)
-            .first<{ tenant_id: string | null; role: string; is_active: number }>();
-        } catch (err) {
-          if (/no such column:.*tenant_id/i.test(String(err))) {
-            const legacyRecipient = await db
-              .prepare('SELECT role, is_active FROM users WHERE id = ?')
-              .bind(trimmedHandoverTo)
-              .first<{ role: string; is_active: number }>();
-            recipient = legacyRecipient ? { ...legacyRecipient, tenant_id: 'default' } : null;
-          } else {
-            throw err;
-          }
+            .first<{ role: string; is_active: number }>();
+          recipient = legacyRecipient ? { ...legacyRecipient, tenant_id: 'default' } : null;
+        } else {
+          throw err;
         }
-        const recipientTenant = (recipient?.tenant_id?.trim() || 'default').toLowerCase();
-        const isHqRecipient = Boolean(recipient && ['owner', 'admin'].includes(recipient.role) && (recipientTenant === 'hq' || recipientTenant === '*'));
-        const sameTenantRecipient = Boolean(recipient && (recipient.tenant_id?.trim() || 'default') === effectiveReconTenant);
-        if (!recipient || recipient.is_active !== 1 || !RECONCILIATION_ROLES.has(recipient.role) || (!isHqRecipient && !sameTenantRecipient)) {
-          throw new ShiftContractError('Invalid handover recipient staff member', 400);
-        }
+      }
+      const recipientTenant = (recipient?.tenant_id?.trim() || 'default').toLowerCase();
+      const isHqRecipient = Boolean(recipient && ['owner', 'admin'].includes(recipient.role) && (recipientTenant === 'hq' || recipientTenant === '*'));
+      const sameTenantRecipient = Boolean(recipient && (recipient.tenant_id?.trim() || 'default') === effectiveReconTenant);
+      if (!recipient || recipient.is_active !== 1 || !RECONCILIATION_ROLES.has(recipient.role) || (!isHqRecipient && !sameTenantRecipient)) {
+        throw new ShiftContractError('Invalid handover recipient staff member', 400);
       }
       handoverToStaffId = trimmedHandoverTo;
     }
@@ -770,36 +776,30 @@ export async function reconcileShiftCash(
   };
 
   let didCloseShiftInBatch = false;
-  const runCommit = async (includeHandoverColumns: boolean, includeStatusColumn: boolean) => {
+  const runCommit = async (
+    includeHandoverColumns: boolean,
+    includeStatusColumn: boolean,
+    withRefundAmount = true,
+  ) => {
     const insert = buildInsertStmt(includeHandoverColumns);
-    if (shiftWindow.staff_id) {
-      const batchStmts = [
-        insert,
-        assertCashSettlementWrite(db),
-        assertReconciliationSnapshot(
-          db,
-          input.shift_id,
-          effectiveReconTenant,
-          shiftWindow.clock_in,
-          cashPayments,
-          cashPayouts,
-        ),
-      ];
-      if (shouldCloseShift) {
-        batchStmts.push(buildCloseShiftStmt(includeStatusColumn), assertCashSettlementWrite(db));
-      }
-      await db.batch(batchStmts);
-      if (shouldCloseShift) didCloseShiftInBatch = true;
-    } else {
-      await insert.run();
-      if (shouldCloseShift) {
-        const closedRes = await buildCloseShiftStmt(includeStatusColumn).run();
-        if ((closedRes.meta?.changes ?? 0) === 0) {
-          throw new ShiftContractError('Shift already closed or changed concurrently', 409);
-        }
-        didCloseShiftInBatch = true;
-      }
+    const batchStmts = [
+      insert,
+      assertCashSettlementWrite(db),
+      assertReconciliationSnapshot(
+        db,
+        input.shift_id,
+        effectiveReconTenant,
+        shiftWindow.clock_in,
+        cashPayments,
+        cashPayouts,
+        withRefundAmount,
+      ),
+    ];
+    if (shouldCloseShift) {
+      batchStmts.push(buildCloseShiftStmt(includeStatusColumn), assertCashSettlementWrite(db));
     }
+    await db.batch(batchStmts);
+    if (shouldCloseShift) didCloseShiftInBatch = true;
   };
 
   try {
@@ -813,17 +813,18 @@ export async function reconcileShiftCash(
         );
       const missingStatusCol =
         shouldCloseShift && /no such column:\s*status|has no column named\s+status/i.test(firstMsg);
-      if (missingHandoverCols || missingStatusCol) {
+      const missingRefundAmountCol = /no such column:\s*(?:[a-z_]+\.)?refund_amount/i.test(firstMsg);
+      if (missingHandoverCols || missingStatusCol || missingRefundAmountCol) {
         try {
-          await runCommit(!missingHandoverCols, !missingStatusCol);
+          await runCommit(!missingHandoverCols, !missingStatusCol, !missingRefundAmountCol);
         } catch (secondErr) {
           const secondMsg = String(secondErr);
-          if (
-            !missingStatusCol &&
-            shouldCloseShift &&
-            /no such column:\s*status|has no column named\s+status/i.test(secondMsg)
-          ) {
-            await runCommit(false, false);
+          const missingRetryStatus =
+            !missingStatusCol && shouldCloseShift && /no such column:\s*status|has no column named\s+status/i.test(secondMsg);
+          const missingRetryRefund =
+            !missingRefundAmountCol && /no such column:\s*(?:[a-z_]+\.)?refund_amount/i.test(secondMsg);
+          if (missingRetryStatus || missingRetryRefund) {
+            await runCommit(false, !missingStatusCol && !missingRetryStatus, !missingRefundAmountCol && !missingRetryRefund);
           } else {
             throw secondErr;
           }
@@ -840,30 +841,10 @@ export async function reconcileShiftCash(
     if (/UNIQUE|constraint/i.test(String(err))) {
       throw new ShiftContractError(`Shift ${input.shift_id} has already been reconciled`, 409);
     }
-    if (shiftWindow.staff_id && /no such table|no such column|has no column named/i.test(String(err))) {
+    if (/no such table|no such column|has no column named/i.test(String(err))) {
       throw new ShiftContractError('Cash reconciliation schema upgrade required before handover', 503);
     }
-    if (!shiftWindow.staff_id && effectiveReconTenant === 'default' && /no such column|has no column named/i.test(String(err))) {
-      try {
-        await db.prepare(`INSERT INTO shift_reconciliations (
-            id, shift_id, staff_id, opening_float, expected_cash, actual_cash,
-            variance, variance_status, denominations, cash_payment_total,
-            cash_payout_total, notes, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-          .bind(
-            reconciliation.id, input.shift_id, reconciliation.staff_id, authoritativeOpeningFloat,
-            expectedCash, actualCash, variance, varianceStatus, storedDenominationsJson,
-            cashPayments, cashPayouts, reconciliation.notes, reconciliation.created_at
-          ).run();
-      } catch (legacyErr) {
-        if (/UNIQUE|constraint/i.test(String(legacyErr))) {
-          throw new ShiftContractError(`Shift ${input.shift_id} has already been reconciled`, 409);
-        }
-        throw legacyErr;
-      }
-    } else {
-      throw err;
-    }
+    throw err;
   }
 
   const deleteReconciliation = async () => {

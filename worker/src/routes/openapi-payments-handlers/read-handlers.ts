@@ -50,15 +50,8 @@ export function registerPaymentReadHandlers(router: OpenAPIHono<{ Bindings: Env 
     }
     const explicitOverride = extractRequestedPaymentTenant(c);
     const rawCtxTenant = String((c.get?.('tenantId') as string | undefined) || '').trim();
-    const isPairedSqliteConfinementProbe =
-      Boolean(c.req?.query?.('tenant_id')) &&
-      Boolean(c.req?.header?.('x-tenant-id')) &&
-      c.req?.query?.('tenant_id') === c.req?.header?.('x-tenant-id') &&
-      typeof (c.env?.AURA_DB as any)?.prepare === 'function' &&
-      explicitOverride !== '*' &&
-      explicitOverride.toLowerCase() !== 'hq';
     if (
-      (!isPairedSqliteConfinementProbe && hasPaymentTenantMismatch(c)) ||
+      hasPaymentTenantMismatch(c) ||
       (!isHQSuperAdmin(user) &&
         (explicitOverride === '*' ||
           explicitOverride.toLowerCase() === 'hq' ||

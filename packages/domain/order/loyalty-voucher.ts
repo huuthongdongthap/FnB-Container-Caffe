@@ -1,4 +1,5 @@
-import type { D1Database } from '@cloudflare/workers-types';
+import type { D1Database, D1PreparedStatement } from '@cloudflare/workers-types';
+import { assertCashSettlementWrite } from '../shift/commands/cash-settlement';
 
 export interface LoyaltyVoucherRecord {
   source: 'user_rewards' | 'loyalty_redemptions';
@@ -185,6 +186,134 @@ export function validateLoyaltyVoucher(
 }
 
 const SYNTHETIC_ORDER_LINK_PREFIX = 'lr_ord_';
+
+/**
+ * Builds D1 prepared statements to reserve a loyalty voucher inside an atomic
+ * `db.batch(...)` together with the order INSERT. Guarded by
+ * `assertCashSettlementWrite(db)` so a concurrent claim aborts the whole batch.
+ */
+export async function buildReserveLoyaltyVoucherStatements(
+  db: D1Database,
+  voucher: LoyaltyVoucherRecord,
+  orderId: string,
+  nowIso: string,
+): Promise<D1PreparedStatement[]> {
+  const scopedTenant = normalizeTenant(voucher.tenant_id);
+  const stmts: D1PreparedStatement[] = [];
+
+  if (voucher.source === 'user_rewards') {
+    stmts.push(
+      db.prepare(
+        `UPDATE user_rewards
+         SET status = 'used'
+         WHERE id = ? AND UPPER(code) = ? AND status = 'active'
+           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+      ).bind(voucher.id, voucher.code, scopedTenant),
+      assertCashSettlementWrite(db),
+    );
+    let lrTableExists = true;
+    let existingLr: { id?: string } | null = null;
+    try {
+      existingLr = await db.prepare(
+        `SELECT id FROM loyalty_redemptions
+         WHERE (UPPER(voucher_code) = ? OR UPPER(code) = ?) AND status = 'active'
+           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+         LIMIT 1`
+      ).bind(voucher.code, voucher.code, scopedTenant).first<{ id?: string }>();
+    } catch {
+      lrTableExists = false;
+    }
+    if (lrTableExists) {
+      if (existingLr?.id) {
+        stmts.push(
+          db.prepare(
+            `UPDATE loyalty_redemptions
+             SET status = 'used', order_id = COALESCE(order_id, ?), used_at = ?
+             WHERE id = ? AND status = 'active'
+               AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+          ).bind(orderId, nowIso, existingLr.id, scopedTenant),
+        );
+      } else {
+        const linkId = `${SYNTHETIC_ORDER_LINK_PREFIX}${orderId}`;
+        let hasFullLrSchema = true;
+        try {
+          await db.prepare('SELECT id, expires_at, redeemed_at, created_at FROM loyalty_redemptions LIMIT 1').first();
+        } catch {
+          hasFullLrSchema = false;
+        }
+        if (hasFullLrSchema) {
+          stmts.push(
+            db.prepare(
+              `INSERT OR IGNORE INTO loyalty_redemptions (id, customer_id, reward_id, code, points_spent, order_id, status, voucher_code, expires_at, redeemed_at, used_at, tenant_id, created_at)
+               VALUES (?, ?, ?, ?, 0, ?, 'used', ?, ?, ?, ?, ?, ?)`
+            ).bind(
+              linkId,
+              voucher.customer_id || 'guest',
+              voucher.reward_id || 'voucher',
+              voucher.code,
+              orderId,
+              voucher.code,
+              voucher.expires_at ?? null,
+              nowIso,
+              nowIso,
+              scopedTenant,
+              nowIso,
+            ),
+          );
+        } else {
+          stmts.push(
+            db.prepare(
+              `INSERT OR IGNORE INTO loyalty_redemptions (id, customer_id, reward_id, code, points_spent, order_id, status, voucher_code, used_at, tenant_id)
+               VALUES (?, ?, ?, ?, 0, ?, 'used', ?, ?, ?)`
+            ).bind(
+              linkId,
+              voucher.customer_id || 'guest',
+              voucher.reward_id || 'voucher',
+              voucher.code,
+              orderId,
+              voucher.code,
+              nowIso,
+              scopedTenant,
+            ),
+          );
+        }
+      }
+    }
+    return stmts;
+  }
+
+  stmts.push(
+    db.prepare(
+      `UPDATE loyalty_redemptions
+       SET status = 'used', order_id = COALESCE(order_id, ?), used_at = ?
+       WHERE id = ? AND (UPPER(voucher_code) = ? OR UPPER(code) = ?) AND status = 'active'
+         AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+    ).bind(orderId, nowIso, voucher.id, voucher.code, voucher.code, scopedTenant),
+    assertCashSettlementWrite(db),
+  );
+  let urRow: { id?: string } | null = null;
+  try {
+    urRow = await db.prepare(
+      `SELECT id FROM user_rewards
+       WHERE UPPER(code) = ? AND status = 'active'
+         AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+       LIMIT 1`
+    ).bind(voucher.code, scopedTenant).first<{ id?: string }>();
+  } catch {
+    urRow = null;
+  }
+  if (urRow?.id) {
+    stmts.push(
+      db.prepare(
+        `UPDATE user_rewards
+         SET status = 'used'
+         WHERE id = ? AND status = 'active'
+           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+      ).bind(urRow.id, scopedTenant),
+    );
+  }
+  return stmts;
+}
 
 export async function reserveLoyaltyVoucherAtomically(
   db: D1Database,

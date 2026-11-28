@@ -369,7 +369,7 @@ export async function payInvoice(c: Context<{ Bindings: Env }>) {
     let payosUpdateRes: { meta?: { changes?: number } } | undefined;
     try {
       payosUpdateRes = await db.prepare(
-        "UPDATE subscription_invoices SET status = 'processing', payment_method = 'payos', payment_ref = ?, updated_at = ? WHERE id = ? AND COALESCE(LOWER(TRIM(status)), 'pending') NOT IN ('paid', 'manual', 'cancelled', 'canceled', 'processing') AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') IN (?, ?, 'default'))"
+        "UPDATE subscription_invoices SET status = 'processing', payment_method = 'payos', payment_ref = ?, updated_at = ? WHERE id = ? AND COALESCE(LOWER(TRIM(status)), 'pending') NOT IN ('paid', 'manual', 'cancelled', 'canceled', 'processing') AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') IN (?, ?))"
       ).bind(paymentRef, updatedAt, invoiceId, tenantId, tenantId, parentSubTenant).run();
     } catch (err) {
       if (tenantId !== 'default' && tenantId !== '*') {
@@ -410,7 +410,7 @@ export async function payInvoice(c: Context<{ Bindings: Env }>) {
     let res: { meta?: { changes?: number } } | undefined;
     try {
       res = await db.prepare(
-        "UPDATE subscription_invoices SET status = 'processing', payment_method = 'nowpayments', payment_ref = ?, updated_at = ? WHERE id = ? AND COALESCE(LOWER(TRIM(status)), 'pending') NOT IN ('paid', 'manual', 'cancelled', 'canceled', 'processing') AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') IN (?, ?, 'default'))"
+        "UPDATE subscription_invoices SET status = 'processing', payment_method = 'nowpayments', payment_ref = ?, updated_at = ? WHERE id = ? AND COALESCE(LOWER(TRIM(status)), 'pending') NOT IN ('paid', 'manual', 'cancelled', 'canceled', 'processing') AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') IN (?, ?))"
       ).bind(npResult.paymentRef, updatedAt, invoiceId, tenantId, tenantId, parentSubTenant).run();
     } catch (err) {
       if (tenantId !== 'default' && tenantId !== '*') {
@@ -443,24 +443,11 @@ export async function payInvoice(c: Context<{ Bindings: Env }>) {
       requestedMethod === 'manual' ? 403 : 503,
     );
   }
+  const normalizedParentStatus = String(parentSub?.status || '').trim().toLowerCase();
+  if (normalizedParentStatus === 'cancelled' || normalizedParentStatus === 'canceled') {
+    return c.json({ success: false, error: 'Cannot settle invoice for cancelled subscription' }, 409);
+  }
   const paidAt = nowStr();
-  let manualRes: { meta?: { changes?: number } } | undefined;
-  try {
-    manualRes = await db.prepare(
-      "UPDATE subscription_invoices SET status = 'manual', payment_method = ?, payment_ref = ?, paid_at = ?, updated_at = ? WHERE id = ? AND COALESCE(LOWER(TRIM(status)), 'pending') NOT IN ('paid', 'manual', 'cancelled', 'canceled', 'processing') AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') IN (?, ?, 'default'))"
-    ).bind(body.payment_method || 'bank_transfer', body.payment_ref || '', paidAt, paidAt, invoiceId, tenantId, tenantId, parentSubTenant).run();
-  } catch (err) {
-    if (tenantId !== 'default' && tenantId !== '*') {
-      return c.json({ success: false, error: 'Tenant-scoped invoice payment update failed', detail: (err as Error).message }, 500);
-    }
-    manualRes = await db.prepare(
-      "UPDATE subscription_invoices SET status = 'manual', payment_method = ?, payment_ref = ?, paid_at = ?, updated_at = ? WHERE id = ? AND COALESCE(LOWER(TRIM(status)), 'pending') NOT IN ('paid', 'manual', 'cancelled', 'canceled', 'processing')"
-    ).bind(body.payment_method || 'bank_transfer', body.payment_ref || '', paidAt, paidAt, invoiceId).run();
-  }
-  if (manualRes?.meta && manualRes.meta.changes === 0) {
-    return c.json({ success: false, error: 'Invoice state changed concurrently' }, 409);
-  }
-
   const parentCycle = String(parentSub?.billing_cycle || '').trim().toLowerCase();
   const cycleMonths =
     parentCycle === 'quarterly'
@@ -497,48 +484,100 @@ export async function payInvoice(c: Context<{ Bindings: Env }>) {
     ? String(parentSub!.current_period_end).trim().slice(0, 10)
     : addMonths(basePeriodStart, cycleMonths);
   const updatedSubAt = nowStr();
-  const wasPendingActivation = ['pending_payment', 'pending'].includes(
-    String(parentSub?.status || '').trim().toLowerCase()
-  );
+  const wasPendingActivation = ['pending_payment', 'pending'].includes(normalizedParentStatus);
+  const wasPastDueRecovery = normalizedParentStatus === 'past_due';
 
-  if (tenantId && tenantId !== '*') {
-    await db.prepare(
+  const buildManualInvoiceStmt = (scoped: boolean) =>
+    scoped
+      ? db.prepare(
+          "UPDATE subscription_invoices SET status = 'manual', payment_method = ?, payment_ref = ?, paid_at = ?, updated_at = ? WHERE id = ? AND COALESCE(LOWER(TRIM(status)), 'pending') NOT IN ('paid', 'manual', 'cancelled', 'canceled', 'processing') AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') IN (?, ?))"
+        ).bind(body.payment_method || 'bank_transfer', body.payment_ref || '', paidAt, paidAt, invoiceId, tenantId, tenantId, parentSubTenant)
+      : db.prepare(
+          "UPDATE subscription_invoices SET status = 'manual', payment_method = ?, payment_ref = ?, paid_at = ?, updated_at = ? WHERE id = ? AND COALESCE(LOWER(TRIM(status)), 'pending') NOT IN ('paid', 'manual', 'cancelled', 'canceled', 'processing')"
+        ).bind(body.payment_method || 'bank_transfer', body.payment_ref || '', paidAt, paidAt, invoiceId);
+
+  const buildSubRenewStmt = (scoped: boolean, requirePriorChange: boolean) => {
+    const priorClause = requirePriorChange ? ' AND changes() = 1' : '';
+    const notCancelledClause = " AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled')";
+    const statusExpr = "CASE WHEN LOWER(TRIM(COALESCE(status, ''))) IN ('pending_payment', 'pending', 'past_due') THEN 'active' ELSE status END";
+    if (scoped && tenantId && tenantId !== '*') {
+      return db.prepare(
+        `UPDATE subscriptions SET current_period_start = COALESCE(?, current_period_start),
+         current_period_end = COALESCE(?, current_period_end),
+         next_billing_date = COALESCE(?, next_billing_date),
+         status = ${statusExpr},
+         updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?${notCancelledClause}${priorClause}`
+      ).bind(basePeriodStart, nextPeriodEnd, nextPeriodEnd, updatedSubAt, invoice.subscription_id, parentSubTenant);
+    }
+    if (!scoped && (!tenantId || tenantId === '*') && cycleMonths === 1 && !isInitialInvoice) {
+      return db.prepare(
+        `UPDATE subscriptions SET current_period_start = current_period_end,
+         current_period_end = date(current_period_end, '+1 month'),
+         next_billing_date = date(current_period_end, '+1 month'),
+         status = ${statusExpr},
+         updated_at = ? WHERE id = ?${notCancelledClause}${priorClause}`
+      ).bind(updatedSubAt, invoice.subscription_id);
+    }
+    return db.prepare(
       `UPDATE subscriptions SET current_period_start = COALESCE(?, current_period_start),
        current_period_end = COALESCE(?, current_period_end),
        next_billing_date = COALESCE(?, next_billing_date),
-       status = CASE WHEN status IN ('pending_payment', 'pending') THEN 'active' ELSE status END,
-       updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
-    ).bind(basePeriodStart, nextPeriodEnd, nextPeriodEnd, updatedSubAt, invoice.subscription_id, parentSubTenant).run().catch(() => {
-      if (tenantId === 'default' || parentSubTenant === 'default') {
-        return db.prepare(
-          `UPDATE subscriptions SET current_period_start = COALESCE(?, current_period_start),
-           current_period_end = COALESCE(?, current_period_end),
-           next_billing_date = COALESCE(?, next_billing_date),
-           status = CASE WHEN status IN ('pending_payment', 'pending') THEN 'active' ELSE status END,
-           updated_at = ? WHERE id = ?`
-        ).bind(basePeriodStart, nextPeriodEnd, nextPeriodEnd, updatedSubAt, invoice.subscription_id).run();
+       status = ${statusExpr},
+       updated_at = ? WHERE id = ?${notCancelledClause}${priorClause}`
+    ).bind(basePeriodStart, nextPeriodEnd, nextPeriodEnd, updatedSubAt, invoice.subscription_id);
+  };
+
+  let manualRes: { meta?: { changes?: number } } | undefined;
+  let subRenewRes: { meta?: { changes?: number } } | undefined;
+  if (typeof db.batch === 'function') {
+    try {
+      const batchResults = await db.batch([
+        buildManualInvoiceStmt(true),
+        buildSubRenewStmt(Boolean(tenantId && tenantId !== '*'), true),
+      ]);
+      manualRes = batchResults?.[0] as { meta?: { changes?: number } } | undefined;
+      subRenewRes = batchResults?.[1] as { meta?: { changes?: number } } | undefined;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if ((tenantId !== 'default' && tenantId !== '*') || !/no such column:\s*tenant_id/i.test(msg)) {
+        return c.json({ success: false, error: 'Tenant-scoped invoice payment update failed', detail: msg }, 500);
       }
-      return undefined;
-    });
-  } else if (cycleMonths === 1 && !isInitialInvoice) {
-    await db.prepare(
-      `UPDATE subscriptions SET current_period_start = current_period_end,
-       current_period_end = date(current_period_end, '+1 month'),
-       next_billing_date = date(current_period_end, '+1 month'),
-       status = CASE WHEN status IN ('pending_payment', 'pending') THEN 'active' ELSE status END,
-       updated_at = ? WHERE id = ?`
-    ).bind(updatedSubAt, invoice.subscription_id).run();
+      const batchResults = await db.batch([
+        buildManualInvoiceStmt(false),
+        buildSubRenewStmt(false, true),
+      ]);
+      manualRes = batchResults?.[0] as { meta?: { changes?: number } } | undefined;
+      subRenewRes = batchResults?.[1] as { meta?: { changes?: number } } | undefined;
+    }
+    if (manualRes?.meta && manualRes.meta.changes === 0) {
+      return c.json({ success: false, error: 'Invoice state changed concurrently' }, 409);
+    }
   } else {
-    await db.prepare(
-      `UPDATE subscriptions SET current_period_start = COALESCE(?, current_period_start),
-       current_period_end = COALESCE(?, current_period_end),
-       next_billing_date = COALESCE(?, next_billing_date),
-       status = CASE WHEN status IN ('pending_payment', 'pending') THEN 'active' ELSE status END,
-       updated_at = ? WHERE id = ?`
-    ).bind(basePeriodStart, nextPeriodEnd, nextPeriodEnd, updatedSubAt, invoice.subscription_id).run();
+    try {
+      manualRes = await buildManualInvoiceStmt(true).run();
+    } catch (err) {
+      if (tenantId !== 'default' && tenantId !== '*') {
+        return c.json({ success: false, error: 'Tenant-scoped invoice payment update failed', detail: (err as Error).message }, 500);
+      }
+      manualRes = await buildManualInvoiceStmt(false).run();
+    }
+    if (manualRes?.meta && manualRes.meta.changes === 0) {
+      return c.json({ success: false, error: 'Invoice state changed concurrently' }, 409);
+    }
+
+    if (tenantId && tenantId !== '*') {
+      subRenewRes = await buildSubRenewStmt(true, false).run().catch(() => {
+        if (tenantId === 'default' || parentSubTenant === 'default') {
+          return buildSubRenewStmt(false, false).run();
+        }
+        return undefined;
+      }) as { meta?: { changes?: number } } | undefined;
+    } else {
+      subRenewRes = await buildSubRenewStmt(false, false).run() as { meta?: { changes?: number } } | undefined;
+    }
   }
 
-  if (wasPendingActivation) {
+  if (wasPendingActivation || wasPastDueRecovery || Number(subRenewRes?.meta?.changes ?? 0) === 1) {
     await updateMRRSnapshot(db, parentSubTenant).catch(() => {});
   }
 
@@ -600,6 +639,66 @@ export async function generateInvoices(c: Context<{ Bindings: Env }>) {
     const invoiceNumber = `INV-${sub.container_number || sub.id.slice(-4).toUpperCase()}-${anchorStart.replace(/-/g, '')}`;
     const createdAt = nowStr();
 
+    if (typeof db.batch === 'function') {
+      const claimSubScoped = db.prepare(
+        `UPDATE subscriptions
+         SET next_billing_date = ?, updated_at = ?
+         WHERE id = ?
+           AND LOWER(TRIM(COALESCE(status, ''))) = 'active'
+           AND COALESCE(SUBSTR(TRIM(next_billing_date), 1, 10), '') = ?
+           AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)`
+      ).bind(periodEnd, createdAt, sub.id, anchorStart, subTenantId, subTenantId);
+      const insertInvScoped = db.prepare(
+        `INSERT INTO subscription_invoices (id, subscription_id, amount_vnd, status, period_start, period_end, invoice_number, tenant_id, created_at)
+         SELECT ?, ?, ?, 'pending', ?, ?, ?, ?, ?
+         WHERE changes() = 1`
+      ).bind(
+        invoiceId, sub.id, sub.amount_vnd, anchorStart, periodEnd,
+        invoiceNumber, subTenantId, createdAt
+      );
+      try {
+        const res = await db.batch([claimSubScoped, insertInvScoped]);
+        const subChanges = Number((res?.[0] as { meta?: { changes?: number } } | undefined)?.meta?.changes ?? 0);
+        const invChanges = Number((res?.[1] as { meta?: { changes?: number } } | undefined)?.meta?.changes ?? 0);
+        if (subChanges === 1 && invChanges === 1) {
+          generated++;
+        }
+        continue;
+      } catch (batchErr) {
+        const msg = batchErr instanceof Error ? batchErr.message : String(batchErr);
+        if ((subTenantId !== 'default' && subTenantId !== '*') || !/no such column:\s*tenant_id/i.test(msg)) {
+          continue;
+        }
+        try {
+          const res = await db.batch([
+            db.prepare(
+              `UPDATE subscriptions
+               SET next_billing_date = ?, updated_at = ?
+               WHERE id = ?
+                 AND LOWER(TRIM(COALESCE(status, ''))) = 'active'
+                 AND COALESCE(SUBSTR(TRIM(next_billing_date), 1, 10), '') = ?`
+            ).bind(periodEnd, createdAt, sub.id, anchorStart),
+            db.prepare(
+              `INSERT INTO subscription_invoices (id, subscription_id, amount_vnd, status, period_start, period_end, invoice_number, created_at)
+               SELECT ?, ?, ?, 'pending', ?, ?, ?, ?
+               WHERE changes() = 1`
+            ).bind(
+              invoiceId, sub.id, sub.amount_vnd, anchorStart, periodEnd,
+              invoiceNumber, createdAt
+            ),
+          ]);
+          const subChanges = Number((res?.[0] as { meta?: { changes?: number } } | undefined)?.meta?.changes ?? 0);
+          const invChanges = Number((res?.[1] as { meta?: { changes?: number } } | undefined)?.meta?.changes ?? 0);
+          if (subChanges === 1 && invChanges === 1) {
+            generated++;
+          }
+        } catch {
+          // Skip on batch error without partial writes
+        }
+        continue;
+      }
+    }
+
     try {
       await db.prepare(
         `INSERT INTO subscription_invoices (id, subscription_id, amount_vnd, status, period_start, period_end, invoice_number, tenant_id, created_at)
@@ -623,13 +722,22 @@ export async function generateInvoices(c: Context<{ Bindings: Env }>) {
 
     try {
       await db.prepare(
-        'UPDATE subscriptions SET next_billing_date = ?, updated_at = ? WHERE id = ? AND (? = \'*\' OR COALESCE(NULLIF(TRIM(tenant_id), \'\'), \'default\') = ?)'
-      ).bind(periodEnd, createdAt, sub.id, subTenantId, subTenantId).run();
+        `UPDATE subscriptions
+         SET next_billing_date = ?, updated_at = ?
+         WHERE id = ?
+           AND LOWER(TRIM(COALESCE(status, ''))) = 'active'
+           AND COALESCE(SUBSTR(TRIM(next_billing_date), 1, 10), '') = ?
+           AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)`
+      ).bind(periodEnd, createdAt, sub.id, anchorStart, subTenantId, subTenantId).run();
     } catch {
       if (subTenantId === 'default' || tenantId === '*') {
         await db.prepare(
-          'UPDATE subscriptions SET next_billing_date = ?, updated_at = ? WHERE id = ?'
-        ).bind(periodEnd, createdAt, sub.id).run().catch(() => null);
+          `UPDATE subscriptions
+           SET next_billing_date = ?, updated_at = ?
+           WHERE id = ?
+             AND LOWER(TRIM(COALESCE(status, ''))) = 'active'
+             AND COALESCE(SUBSTR(TRIM(next_billing_date), 1, 10), '') = ?`
+        ).bind(periodEnd, createdAt, sub.id, anchorStart).run().catch(() => null);
       }
     }
 

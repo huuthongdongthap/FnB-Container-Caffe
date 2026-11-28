@@ -10000,11 +10000,12 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
               tenant_id: 'default',
             };
           }
-          if (/SELECT clock_in, clock_out, tenant_id FROM staff_shifts WHERE id = \?/i.test(sql)) {
+          if (/SELECT clock_in, clock_out(?:, opening_cash, staff_id)?, tenant_id FROM staff_shifts WHERE (?:CAST\(id AS TEXT\)|id) = \?/i.test(sql)) {
             if (args[0] === 'shift_fran_aa3') {
               return {
                 clock_in: '2026-11-02T08:00:00.000Z',
                 clock_out: '2026-11-02T12:00:00.000Z',
+                opening_cash: 500000,
                 tenant_id: 'tenant_sadec_02',
               };
             }
@@ -10190,11 +10191,17 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
 
       const mockDb = {
         prepare: vi.fn((sql: string) => makeStmt(sql, [])),
-        batch: vi.fn(async (stmts: Array<{ sql: string; args: unknown[] }>) => {
+        batch: vi.fn(async (stmts: Array<{ sql: string; args: unknown[]; run?: () => Promise<unknown> }>) => {
+          const results = [];
           for (const s of stmts) {
-            executedSqls.push({ sql: s.sql, args: s.args });
+            if (typeof s.run === 'function') {
+              results.push(await s.run());
+            } else {
+              executedSqls.push({ sql: s.sql, args: s.args });
+              results.push({ success: true, meta: { changes: 1 } });
+            }
           }
-          return stmts.map(() => ({ success: true, meta: { changes: 1 } }));
+          return results;
         }),
       };
 
@@ -14009,6 +14016,18 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                   return { id: 'tbl_sadec_1', table_number: 1, capacity: 4, status: 'Available', is_active: 1, tenant_id: 'sadec', operating_unit_id: 'sadec' } as unknown as T;
                 }
                 if (/FROM orders WHERE id = \?/i.test(sql)) {
+                  if (String(args[0] ?? '') === 'ord_parent_sadec_1') {
+                    return {
+                      id: 'ord_parent_sadec_1',
+                      table_id: 'tbl_sadec_1',
+                      status: 'pending',
+                      payment_status: 'unpaid',
+                      total: 86400,
+                      discount: 0,
+                      items: JSON.stringify([{ id: 'prod_sadec_1', product_id: 'prod_sadec_1', name: 'Cà Phê Sa Đéc', price: 40000, quantity: 2 }]),
+                      tenant_id: 'sadec',
+                    } as unknown as T;
+                  }
                   return { id: 'ord_crm_sadec_1', customer_id: 'cust_crm_sadec_1', tenant_id: 'sadec' } as unknown as T;
                 }
                 if (/FROM customers WHERE id = \?/i.test(sql)) {
@@ -14117,6 +14136,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             table_id: 'tbl_sadec_1',
+            parent_order_id: 'ord_parent_sadec_1',
             orders: [
               {
                 customer_name: 'Khách Bàn 1A',
@@ -18606,11 +18626,19 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
               return {
                 async first() {
                   reconSqlCalls.push({ sql, args });
-                  if (/FROM staff_shifts WHERE id = \?/i.test(sql)) {
+                  if (/FROM staff_shifts WHERE (?:CAST\(id AS TEXT\)|id) = \?/i.test(sql)) {
                     return {
                       clock_in: '2026-11-04T01:00:00.000Z',
                       clock_out: '2026-11-04T09:00:00.000Z',
+                      opening_cash: 200000,
                       tenant_id: 'sadec',
+                    };
+                  }
+                  if (/FROM users WHERE id = \?/i.test(sql)) {
+                    return {
+                      tenant_id: 'hq',
+                      role: 'owner',
+                      is_active: 1,
                     };
                   }
                   if (/FROM shift_reconciliations WHERE shift_id = \? AND COALESCE/i.test(sql)) {
@@ -18638,6 +18666,9 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
               };
             },
           };
+        },
+        async batch(stmts: Array<{ run: () => Promise<unknown> }>) {
+          return Promise.all(stmts.map((stmt) => stmt.run()));
         },
       };
 
@@ -20367,7 +20398,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                       tenant_id: 'sadec',
                       status: 'open',
                       clock_in: '2026-11-05T07:00:00.000Z',
-                      clock_out: '2026-11-05T15:00:00.000Z',
+                      clock_out: null,
                       opening_cash: 500000,
                       cash_sales: 150000,
                       online_sales: 0,
@@ -22571,8 +22602,8 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         price_currency: 'vnd',
       });
       expect(ipnRes).toMatchObject({ ok: true, status: 200 });
-      const subUpdateCall = ipnSqlCalls.find((c) => /UPDATE subscriptions SET status = 'active'/i.test(c.sql));
-      expect(subUpdateCall?.args[5]).toBe('sadec');
+      const subUpdateCall = ipnSqlCalls.find((c) => /UPDATE subscriptions SET /i.test(c.sql));
+      expect(subUpdateCall?.args[8]).toBe('sadec');
     });
   });
 

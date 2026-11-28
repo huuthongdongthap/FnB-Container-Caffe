@@ -103,7 +103,7 @@ export function registerReconciliationHandlers(app: Hono<{ Bindings: Env }>) {
           `SELECT r.shift_id, r.staff_id, r.reconciled_by, r.opening_float, r.cash_payment_total, r.cash_payout_total,
                   r.expected_cash, r.actual_cash, r.variance, r.variance_status, r.denominations,
                   r.remitted_cash, r.closing_float, r.handover_to_staff_id, r.online_sales_total,
-                  r.created_at, ss.date as shift_business_date, ss.clock_in as shift_clock_in
+                  r.created_at, ss.date as shift_business_date, ss.clock_in as shift_clock_in, ss.clock_out as shift_clock_out
            FROM shift_reconciliations r
            LEFT JOIN staff_shifts ss
              ON CAST(ss.id AS TEXT) = r.shift_id
@@ -147,10 +147,20 @@ export function registerReconciliationHandlers(app: Hono<{ Bindings: Env }>) {
       }
     }
 
-    type HydratedShift = ReconciliationRow & { _sortKey: string };
+    const parseIsoMs = (raw: unknown): number => {
+      if (typeof raw !== 'string') return Number.NaN;
+      const trimmed = raw.trim();
+      if (!trimmed) return Number.NaN;
+      const normalized = trimmed.includes('T')
+        ? (/[zZ]|[+-]\d{2}:?\d{2}$/.test(trimmed) ? trimmed : `${trimmed}Z`)
+        : `${trimmed.replace(' ', 'T')}Z`;
+      return Date.parse(normalized);
+    };
+
+    type HydratedShift = ReconciliationRow & { _sortKey: string; _startMs: number; _endMs: number };
     const hydratedShifts: HydratedShift[] = shiftRows.map((r) => {
       const createdRaw = String(r.created_at || '');
-      const parsedMs = Date.parse(createdRaw.includes('T') ? createdRaw : `${createdRaw.replace(' ', 'T')}Z`);
+      const parsedMs = parseIsoMs(createdRaw);
       const fallbackIctDate = Number.isFinite(parsedMs)
         ? new Date(parsedMs + ICT_OFFSET_MS).toISOString().slice(0, 10)
         : createdRaw.slice(0, 10);
@@ -205,6 +215,8 @@ export function registerReconciliationHandlers(app: Hono<{ Bindings: Env }>) {
       const staffId = typeof r.staff_id === 'string' ? r.staff_id : '';
       const reconciledBy = typeof r.reconciled_by === 'string' && r.reconciled_by ? r.reconciled_by : staffId;
       const sortClock = String(r.shift_clock_in || createdRaw || '');
+      const startMs = parseIsoMs(r.shift_clock_in);
+      const endMs = parseIsoMs(r.shift_clock_out || createdRaw);
 
       return {
         shift_id: String(r.shift_id || ''),
@@ -229,64 +241,101 @@ export function registerReconciliationHandlers(app: Hono<{ Bindings: Env }>) {
         status: String(r.variance_status || 'balanced'),
         denominated: hasDenominations,
         _sortKey: sortClock,
+        _startMs: startMs,
+        _endMs: endMs,
       };
     });
 
-    const shifts: ReconciliationRow[] = hydratedShifts.map(({ _sortKey: _ignored, ...rest }) => rest);
+    const shifts: ReconciliationRow[] = hydratedShifts.map(
+      ({ _sortKey: _ignoredSort, _startMs: _ignoredStart, _endMs: _ignoredEnd, ...rest }) => rest
+    );
 
-    // Group shifts per business date in chronological order so carried-over opening_float
-    // across sequential shifts on the same day is never summed multiple times.
-    const shiftsByDay = new Map<string, HydratedShift[]>();
-    for (const s of hydratedShifts) {
-      const list = shiftsByDay.get(s.date) || [];
-      list.push(s);
-      shiftsByDay.set(s.date, list);
-    }
+    // Aggregate shifts in chronological drawer-chain order so carried-over floats across linked
+    // handovers are deducted once while parallel drawers and fresh float injections are preserved.
+    const allChrono = hydratedShifts
+      .slice()
+      .sort((a, b) =>
+        a._sortKey.localeCompare(b._sortKey) ||
+        a.date.localeCompare(b.date) ||
+        a.shift_id.localeCompare(b.shift_id)
+      );
 
-    let cashExpected = 0;
-    let cashActual = 0;
-    let cashVariance = 0;
+    type OpenDrawerChain = {
+      availableClosing: number;
+      handoverToStaffId: string | null;
+      staffId: string;
+      date: string;
+      endMs: number;
+    };
+    const openChains: OpenDrawerChain[] = [];
+
     let totalOpeningFloat = 0;
+    let totalNetDelta = 0;
+    let cashVariance = 0;
     let totalCashPayments = 0;
     let totalCashPayouts = 0;
     let totalRemittedCash = 0;
-    let finalClosingFloat = 0;
 
-    const sortedDays = [...shiftsByDay.keys()].sort();
-    for (const dayKey of sortedDays) {
-      const dayList = (shiftsByDay.get(dayKey) || []).slice().sort((a, b) => a._sortKey.localeCompare(b._sortKey));
-      if (dayList.length === 0) continue;
-      const dayOpening = dayList[0].opening_float;
-      const dayNetDelta = dayList.reduce((acc, s) => acc + (s.expected_cash - s.opening_float), 0);
-      const dayVar = dayList.reduce(
-        (acc, s) => acc + (s.variance !== null ? s.variance : (s.actual_cash ?? s.expected_cash) - s.expected_cash),
-        0
-      );
-      const dayRemitted = dayList.reduce((acc, s) => acc + s.remitted_cash, 0);
-      const dayExpected = dayOpening + dayNetDelta;
-      const dayActual = dayExpected + dayVar;
+    for (const s of allChrono) {
+      let carriedIn = 0;
 
-      if (totalOpeningFloat === 0 && dayKey === sortedDays[0]) {
-        totalOpeningFloat = dayOpening;
+      if (s.opening_float > 0) {
+        // 1. Explicit handover chain: previous shift named this operator as handover recipient.
+        for (let i = openChains.length - 1; i >= 0; i--) {
+          const chain = openChains[i];
+          if (
+            chain.availableClosing > 0 &&
+            chain.handoverToStaffId &&
+            (chain.handoverToStaffId === s.staff_id || chain.handoverToStaffId === s.reconciled_by)
+          ) {
+            carriedIn = Math.min(chain.availableClosing, s.opening_float);
+            chain.availableClosing -= carriedIn;
+            break;
+          }
+        }
+
+        // 2. Implicit sequential continuity: an earlier non-overlapping drawer closed with the
+        //    exact opening_float carried into this shift (without an explicit handover recipient).
+        if (carriedIn === 0) {
+          for (let i = openChains.length - 1; i >= 0; i--) {
+            const chain = openChains[i];
+            if (chain.handoverToStaffId || chain.availableClosing <= 0 || chain.availableClosing !== s.opening_float) {
+              continue;
+            }
+            const isSequential =
+              Number.isFinite(chain.endMs) && Number.isFinite(s._startMs)
+                ? chain.endMs <= s._startMs
+                : chain.date < s.date || (Boolean(s.staff_id) && chain.staffId === s.staff_id);
+            if (!isSequential) continue;
+            carriedIn = s.opening_float;
+            chain.availableClosing = 0;
+            break;
+          }
+        }
       }
-      totalCashPayments += dayList.reduce((acc, s) => acc + s.cash_payments, 0);
-      totalCashPayouts += dayList.reduce((acc, s) => acc + s.cash_payouts, 0);
-      totalRemittedCash += dayRemitted;
-      cashExpected += dayExpected;
-      cashActual += dayActual;
-      cashVariance += dayVar;
-      finalClosingFloat = Math.max(0, dayActual - dayRemitted);
+
+      const freshOpeningFloat = Math.max(0, s.opening_float - carriedIn);
+      const shiftVar = s.variance !== null ? s.variance : (s.actual_cash ?? s.expected_cash) - s.expected_cash;
+
+      totalOpeningFloat += freshOpeningFloat;
+      totalNetDelta += s.expected_cash - s.opening_float;
+      cashVariance += shiftVar;
+      totalCashPayments += s.cash_payments;
+      totalCashPayouts += s.cash_payouts;
+      totalRemittedCash += s.remitted_cash;
+
+      openChains.push({
+        availableClosing: Math.max(0, s.closing_float),
+        handoverToStaffId: s.handover_to_staff_id,
+        staffId: s.staff_id ?? '',
+        date: s.date,
+        endMs: s._endMs,
+      });
     }
-    // Note: across multi-day ranges where day D+1 carries forward day D's closing_float,
-    // use the range's first day opening_float + net cash movements across all shifts in the range:
-    if (sortedDays.length > 1 && hydratedShifts.length > 0) {
-      const allChrono = hydratedShifts.slice().sort((a, b) => a._sortKey.localeCompare(b._sortKey));
-      totalOpeningFloat = allChrono[0].opening_float;
-      const rangeNetDelta = allChrono.reduce((acc, s) => acc + (s.expected_cash - s.opening_float), 0);
-      cashExpected = totalOpeningFloat + rangeNetDelta;
-      cashActual = cashExpected + cashVariance;
-      finalClosingFloat = Math.max(0, cashActual - totalRemittedCash);
-    }
+
+    const cashExpected = totalOpeningFloat + totalNetDelta;
+    const cashActual = cashExpected + cashVariance;
+    const finalClosingFloat = Math.max(0, cashActual - totalRemittedCash);
 
     const orderDateSettlementPredicate =
       "(((cod_paid_at IS NULL OR TRIM(cod_paid_at) = '') AND DATE(datetime(created_at, '+7 hours')) BETWEEN ? AND ?) OR (cod_paid_at IS NOT NULL AND TRIM(cod_paid_at) != '' AND DATE(datetime(cod_paid_at, '+7 hours')) BETWEEN ?1 AND ?2))";

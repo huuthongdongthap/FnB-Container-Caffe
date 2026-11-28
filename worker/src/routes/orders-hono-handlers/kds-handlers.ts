@@ -21,6 +21,7 @@ import {
   sanitizeKdsOrderNotes,
 } from '@aura/domain-kitchen';
 import { type OrderRecord, type OrderItem, type KdsOrder } from './types';
+import { hasIssuedEInvoice } from '../openapi-orders-handlers/order-cancel-handlers';
 
 function verifyKdsOrderTenant(
   c: Context<{ Bindings: Env }>,
@@ -510,10 +511,10 @@ export async function handleMarkCodPaid(c: Context<{ Bindings: Env }>) {
   if (!result.idempotent && settledAmount > 0) {
     try {
       const metrics = createMetricsCollector(db);
-      const metricPromise = Promise.all([
-        metrics.recordMetric('payment_success', settledAmount, { provider: 'cod', order_id: id, tenant_id: effectiveEventTenant }),
-        metrics.recordMetric('revenue', settledAmount, { provider: 'cod', tenant_id: effectiveEventTenant }),
-      ]).catch(() => {});
+      // Revenue metric is recorded inside collectCodPayment; record payment_success only once here.
+      const metricPromise = metrics
+        .recordMetric('payment_success', settledAmount, { provider: 'cod', order_id: id, tenant_id: effectiveEventTenant })
+        .catch(() => {});
       try {
         if (c.executionCtx) c.executionCtx.waitUntil(metricPromise);
         else await metricPromise;
@@ -753,6 +754,16 @@ export async function handleRecallKdsOrder(c: Context<{ Bindings: Env }>) {
   if (String(orderRow.payment_status ?? '').trim().toLowerCase() === 'refunded') {
     return c.json({ success: false, error: 'Cannot recall a refunded order' }, 409);
   }
+  if (currentStatus === 'served' && (await hasIssuedEInvoice(db, id))) {
+    return c.json(
+      {
+        success: false,
+        code: 'EINVOICE_ADJUSTMENT_REQUIRED',
+        error: 'Cannot recall a served order after e-invoice issuance; issue an adjustment e-invoice instead',
+      },
+      409,
+    );
+  }
 
   const body = (await c.req.json().catch(() => ({}))) as { target_status?: string };
   const requestedTarget = String(body?.target_status ?? '').trim().toLowerCase();
@@ -815,11 +826,46 @@ export async function handleRecallKdsOrder(c: Context<{ Bindings: Env }>) {
   }
 
   if (targetStatus === 'preparing') {
+    const stationPrefix = `${id}:`;
     await db
-      .prepare('UPDATE order_item_stations SET ready_at = NULL WHERE order_item_id LIKE ?')
-      .bind(`${id}:%`)
+      .prepare(
+        `UPDATE order_item_stations
+         SET ready_at = NULL
+         WHERE (
+           order_item_id IN (
+             SELECT oi.id FROM order_items oi
+             INNER JOIN orders o ON o.id = oi.order_id
+             WHERE oi.order_id = ?
+               AND COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = ?
+           )
+           OR (
+             SUBSTR(order_item_id, 1, ?) = ?
+             AND EXISTS (
+               SELECT 1 FROM orders o
+               WHERE o.id = ?
+                 AND COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = ?
+             )
+           )
+         )`,
+      )
+      .bind(id, effectiveTenant, stationPrefix.length, stationPrefix, id, effectiveTenant)
       .run()
-      .catch(() => {});
+      .catch(() =>
+        db
+          .prepare(
+            `UPDATE order_item_stations
+             SET ready_at = NULL
+             WHERE SUBSTR(order_item_id, 1, ?) = ?
+               AND EXISTS (
+                 SELECT 1 FROM orders o
+                 WHERE o.id = ?
+                   AND COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = ?
+               )`,
+          )
+          .bind(stationPrefix.length, stationPrefix, id, effectiveTenant)
+          .run()
+          .catch(() => {}),
+      );
   }
 
   if (c.env.AUTH_KV) {
