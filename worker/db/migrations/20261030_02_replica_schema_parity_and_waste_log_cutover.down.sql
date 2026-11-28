@@ -5,7 +5,6 @@
 
 DROP INDEX IF EXISTS idx_waste_log_date;
 DROP INDEX IF EXISTS idx_waste_log_item;
-DROP TABLE IF EXISTS waste_log;
 
 DELETE FROM saas_pricing WHERE id IN ('saas_starter', 'saas_growth', 'saas_enterprise');
 DELETE FROM subscription_plans WHERE id IN ('plan_container_10ft', 'plan_container_20ft', 'plan_container_40ft');
@@ -22,6 +21,9 @@ ALTER TABLE inventory_items DROP COLUMN reorder_point;
 DROP TABLE IF EXISTS kds_stations;
 
 ALTER TABLE ti_order_bridge DROP COLUMN tenant_id;
+DROP INDEX IF EXISTS idx_payments_tenant_order;
+DROP INDEX IF EXISTS idx_payments_provider_ref_uniq;
+DROP INDEX IF EXISTS idx_payments_tenant_order_status;
 ALTER TABLE payments DROP COLUMN tenant_id;
 ALTER TABLE happy_hour_windows DROP COLUMN tenant_id;
 ALTER TABLE ha_device_states DROP COLUMN tenant_id;
@@ -63,6 +65,7 @@ ALTER TABLE users DROP COLUMN username;
 ALTER TABLE notification_audit_log DROP COLUMN latency_ms;
 
 ALTER TABLE staff_shifts DROP COLUMN shift_type;
+DROP INDEX IF EXISTS idx_shifts_staff;
 ALTER TABLE staff_shifts DROP COLUMN staff_email;
 ALTER TABLE staff_shifts DROP COLUMN is_active;
 
@@ -74,6 +77,7 @@ ALTER TABLE referrals DROP COLUMN referee_id;
 ALTER TABLE referral_codes DROP COLUMN tenant_id;
 ALTER TABLE referral_codes DROP COLUMN max_uses;
 
+DROP INDEX IF EXISTS idx_promotion_usages_idempotency_uniq;
 ALTER TABLE promotion_usages DROP COLUMN tenant_id;
 ALTER TABLE rewards DROP COLUMN min_order;
 ALTER TABLE cashback_transactions DROP COLUMN tenant_id;

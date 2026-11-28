@@ -42,7 +42,33 @@ ALTER TABLE user_rewards DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_trusted_devices_tenant_id;
 ALTER TABLE trusted_devices DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_tier_configs_tenant_id;
-ALTER TABLE tier_configs DROP COLUMN tenant_id;
+-- SQLite cannot drop a column that participates in a PRIMARY KEY or UNIQUE constraint,
+-- and its implicit autoindexes cannot be dropped directly, so rebuild the table instead.
+DROP TABLE IF EXISTS _rb_tier_configs;
+CREATE TABLE IF NOT EXISTS _rb_tier_configs (
+  tier TEXT NOT NULL,
+  tier_name TEXT,
+  min_points INTEGER NOT NULL DEFAULT 0,
+  cashback_rate REAL NOT NULL DEFAULT 0.02,
+  multiplier REAL NOT NULL DEFAULT 1.0,
+  point_multiplier REAL NOT NULL DEFAULT 1.0,
+  points_multiplier REAL NOT NULL DEFAULT 1.0,
+  birthday_discount INTEGER DEFAULT 0,
+  benefits TEXT DEFAULT '[]',
+  perks TEXT DEFAULT '[]',
+  color TEXT DEFAULT '#CD7F32',
+  display_name_vi TEXT,
+  min_spent_vnd INTEGER NOT NULL DEFAULT 0,
+  max_spent_vnd INTEGER,
+  expiry_days INTEGER DEFAULT 90,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now')),
+  PRIMARY KEY (tier)
+);
+INSERT INTO _rb_tier_configs (tier, tier_name, min_points, cashback_rate, multiplier, point_multiplier, points_multiplier, birthday_discount, benefits, perks, color, display_name_vi, min_spent_vnd, max_spent_vnd, expiry_days, sort_order, created_at, updated_at) SELECT tier, tier_name, min_points, cashback_rate, multiplier, point_multiplier, points_multiplier, birthday_discount, benefits, perks, color, display_name_vi, min_spent_vnd, max_spent_vnd, expiry_days, sort_order, created_at, updated_at FROM tier_configs;
+DROP TABLE IF EXISTS tier_configs;
+ALTER TABLE _rb_tier_configs RENAME TO tier_configs;
 DROP INDEX IF EXISTS idx_ti_menu_cache_tenant_id;
 ALTER TABLE ti_menu_cache DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_table_sessions_tenant_id;
@@ -53,14 +79,58 @@ ALTER TABLE suppliers DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_subscriptions_tenant_id;
 ALTER TABLE subscriptions DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_subscription_plans_tenant_id;
-ALTER TABLE subscription_plans DROP COLUMN tenant_id;
+-- SQLite cannot drop a column that participates in a PRIMARY KEY or UNIQUE constraint,
+-- and its implicit autoindexes cannot be dropped directly, so rebuild the table instead.
+DROP TABLE IF EXISTS _rb_subscription_plans;
+CREATE TABLE IF NOT EXISTS _rb_subscription_plans (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  description TEXT DEFAULT '',
+  container_size TEXT NOT NULL DEFAULT 'standard',
+  monthly_price_vnd INTEGER NOT NULL,
+  deposit_vnd INTEGER DEFAULT 0,
+  features TEXT DEFAULT '[]',
+  max_occupants INTEGER DEFAULT 1,
+  is_popular INTEGER DEFAULT 0,
+  is_active INTEGER DEFAULT 1,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now')),
+  UNIQUE(slug)
+);
+INSERT INTO _rb_subscription_plans (id, name, slug, description, container_size, monthly_price_vnd, deposit_vnd, features, max_occupants, is_popular, is_active, sort_order, created_at, updated_at) SELECT id, name, slug, description, container_size, monthly_price_vnd, deposit_vnd, features, max_occupants, is_popular, is_active, sort_order, created_at, updated_at FROM subscription_plans;
+DROP TABLE IF EXISTS subscription_plans;
+ALTER TABLE _rb_subscription_plans RENAME TO subscription_plans;
 DROP INDEX IF EXISTS idx_subscription_invoices_tenant_id;
-ALTER TABLE subscription_invoices DROP COLUMN tenant_id;
+-- SQLite cannot drop a column that participates in a PRIMARY KEY or UNIQUE constraint,
+-- and its implicit autoindexes cannot be dropped directly, so rebuild the table instead.
+DROP TABLE IF EXISTS _rb_subscription_invoices;
+CREATE TABLE IF NOT EXISTS _rb_subscription_invoices (
+  id TEXT PRIMARY KEY,
+  subscription_id TEXT NOT NULL REFERENCES subscriptions(id),
+  amount_vnd INTEGER NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'VND',
+  status TEXT NOT NULL DEFAULT 'pending',
+  period_start TEXT NOT NULL,
+  period_end TEXT NOT NULL,
+  invoice_number TEXT,
+  paid_at TEXT,
+  payment_method TEXT,
+  payment_ref TEXT,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now')),
+  UNIQUE(invoice_number)
+);
+INSERT INTO _rb_subscription_invoices (id, subscription_id, amount_vnd, currency, status, period_start, period_end, invoice_number, paid_at, payment_method, payment_ref, created_at, updated_at) SELECT id, subscription_id, amount_vnd, currency, status, period_start, period_end, invoice_number, paid_at, payment_method, payment_ref, created_at, updated_at FROM subscription_invoices;
+DROP TABLE IF EXISTS subscription_invoices;
+ALTER TABLE _rb_subscription_invoices RENAME TO subscription_invoices;
 DROP INDEX IF EXISTS idx_stock_movements_tenant_id;
 DROP INDEX IF EXISTS idx_staff_login_identities_tenant_id;
 ALTER TABLE staff_login_identities DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_staff_devices_tenant_id;
 DROP INDEX IF EXISTS idx_shift_reconciliations_tenant_id;
+DROP INDEX IF EXISTS idx_reconciliation_tenant_shift_unique;
 ALTER TABLE shift_reconciliations DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_sessions_tenant_id;
 DROP INDEX IF EXISTS idx_rewards_tenant_id;
@@ -76,7 +146,38 @@ ALTER TABLE recipe_ingredients DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_push_subscriptions_tenant_id;
 ALTER TABLE push_subscriptions DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_purchase_orders_tenant_id;
-ALTER TABLE purchase_orders DROP COLUMN tenant_id;
+-- SQLite cannot drop a column that participates in a PRIMARY KEY or UNIQUE constraint,
+-- and its implicit autoindexes cannot be dropped directly, so rebuild the table instead.
+DROP TABLE IF EXISTS _rb_purchase_orders;
+CREATE TABLE IF NOT EXISTS _rb_purchase_orders (
+  id TEXT PRIMARY KEY,
+  po_number TEXT NOT NULL,
+  supplier_id TEXT NOT NULL,
+  order_date TEXT NOT NULL,
+  expected_delivery_date TEXT,
+  status TEXT NOT NULL DEFAULT 'draft',
+  subtotal REAL NOT NULL DEFAULT 0,
+  tax REAL NOT NULL DEFAULT 0,
+  shipping REAL NOT NULL DEFAULT 0,
+  total REAL NOT NULL DEFAULT 0,
+  notes TEXT,
+  created_by TEXT,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now')),
+  expected_date TEXT,
+  total_amount REAL DEFAULT 0,
+  received_date TEXT,
+  total_cost REAL DEFAULT 0,
+  expected_delivery TEXT,
+  received_at TEXT,
+  approved_by TEXT,
+  received_by TEXT,
+  FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE RESTRICT,
+  UNIQUE(po_number)
+);
+INSERT INTO _rb_purchase_orders (id, po_number, supplier_id, order_date, expected_delivery_date, status, subtotal, tax, shipping, total, notes, created_by, created_at, updated_at, expected_date, total_amount, received_date, total_cost, expected_delivery, received_at, approved_by, received_by) SELECT id, po_number, supplier_id, order_date, expected_delivery_date, status, subtotal, tax, shipping, total, notes, created_by, created_at, updated_at, expected_date, total_amount, received_date, total_cost, expected_delivery, received_at, approved_by, received_by FROM purchase_orders;
+DROP TABLE IF EXISTS purchase_orders;
+ALTER TABLE _rb_purchase_orders RENAME TO purchase_orders;
 DROP INDEX IF EXISTS idx_purchase_order_items_tenant_id;
 ALTER TABLE purchase_order_items DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_products_tenant_id;
@@ -109,7 +210,29 @@ DROP INDEX IF EXISTS idx_loyalty_transactions_tenant_id;
 DROP INDEX IF EXISTS idx_loyalty_tiers_tenant_id;
 ALTER TABLE loyalty_tiers DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_loyalty_tier_configs_tenant_id;
-ALTER TABLE loyalty_tier_configs DROP COLUMN tenant_id;
+-- SQLite cannot drop a column that participates in a PRIMARY KEY or UNIQUE constraint,
+-- and its implicit autoindexes cannot be dropped directly, so rebuild the table instead.
+DROP TABLE IF EXISTS _rb_loyalty_tier_configs;
+CREATE TABLE IF NOT EXISTS _rb_loyalty_tier_configs (
+  tier TEXT NOT NULL,
+  name TEXT NOT NULL,
+  min_points INTEGER NOT NULL DEFAULT 0,
+  max_points INTEGER,
+  point_multiplier REAL NOT NULL DEFAULT 1.0,
+  points_multiplier REAL NOT NULL DEFAULT 1.0,
+  discount_percent REAL DEFAULT 0,
+  birthday_bonus INTEGER DEFAULT 500,
+  free_shipping INTEGER DEFAULT 0,
+  priority_support INTEGER DEFAULT 0,
+  benefits TEXT DEFAULT '[]',
+  color TEXT,
+  icon TEXT,
+  updated_at TEXT DEFAULT (datetime('now')),
+  PRIMARY KEY (tier)
+);
+INSERT INTO _rb_loyalty_tier_configs (tier, name, min_points, max_points, point_multiplier, points_multiplier, discount_percent, birthday_bonus, free_shipping, priority_support, benefits, color, icon, updated_at) SELECT tier, name, min_points, max_points, point_multiplier, points_multiplier, discount_percent, birthday_bonus, free_shipping, priority_support, benefits, color, icon, updated_at FROM loyalty_tier_configs;
+DROP TABLE IF EXISTS loyalty_tier_configs;
+ALTER TABLE _rb_loyalty_tier_configs RENAME TO loyalty_tier_configs;
 DROP INDEX IF EXISTS idx_loyalty_rewards_tenant_id;
 ALTER TABLE loyalty_rewards DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_loyalty_redemptions_tenant_id;
@@ -123,7 +246,29 @@ DROP INDEX IF EXISTS idx_inventory_transactions_tenant_id;
 DROP INDEX IF EXISTS idx_inventory_snapshots_tenant_id;
 ALTER TABLE inventory_snapshots DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_ingredients_tenant_id;
-ALTER TABLE ingredients DROP COLUMN tenant_id;
+-- SQLite cannot drop a column that participates in a PRIMARY KEY or UNIQUE constraint,
+-- and its implicit autoindexes cannot be dropped directly, so rebuild the table instead.
+DROP TABLE IF EXISTS _rb_ingredients;
+CREATE TABLE IF NOT EXISTS _rb_ingredients (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  sku TEXT,
+  category TEXT DEFAULT 'raw_materials',
+  unit TEXT NOT NULL DEFAULT 'pcs',
+  cost_per_unit REAL DEFAULT 0,
+  current_stock REAL NOT NULL DEFAULT 0,
+  min_stock REAL NOT NULL DEFAULT 0,
+  max_stock REAL DEFAULT 1000,
+  is_active INTEGER DEFAULT 1,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now')),
+  supplier_id TEXT,
+  last_restocked_at TEXT,
+  UNIQUE(sku)
+);
+INSERT INTO _rb_ingredients (id, name, sku, category, unit, cost_per_unit, current_stock, min_stock, max_stock, is_active, created_at, updated_at, supplier_id, last_restocked_at) SELECT id, name, sku, category, unit, cost_per_unit, current_stock, min_stock, max_stock, is_active, created_at, updated_at, supplier_id, last_restocked_at FROM ingredients;
+DROP TABLE IF EXISTS ingredients;
+ALTER TABLE _rb_ingredients RENAME TO ingredients;
 DROP INDEX IF EXISTS idx_ha_automation_log_tenant_id;
 ALTER TABLE ha_automation_log DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_frigate_events_tenant_id;

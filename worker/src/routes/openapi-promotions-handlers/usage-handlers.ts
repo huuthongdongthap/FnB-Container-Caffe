@@ -324,22 +324,24 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       } catch {
         try {
           await db.prepare(
-            `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`
-          ).bind(`audit_${crypto.randomUUID()}`, userId, 'promotion_use', 'promotion', body.promotionId, auditMeta, now).run();
+            `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, tenant_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          ).bind(userId, userId, 'promotion_use', 'promotion', body.promotionId, auditMeta, writeTenant, now).run();
         } catch {
-          await db.prepare(
-            `INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).bind(userId, userId, userId, 'promotion_use', 'promotion', body.promotionId, 'promotion', body.promotionId, auditMeta, auditMeta, now).run().catch(() => {});
+          try {
+            await db.prepare(
+              `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`
+            ).bind(`audit_${crypto.randomUUID()}`, userId, 'promotion_use', 'promotion', body.promotionId, auditMeta, now).run();
+          } catch {
+            await db.prepare(
+              `INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ).bind(userId, userId, userId, 'promotion_use', 'promotion', body.promotionId, 'promotion', body.promotionId, auditMeta, auditMeta, now).run().catch(() => {});
+          }
         }
       }
     }
-    await db
-      .prepare('UPDATE audit_logs SET tenant_id = ? WHERE (entity_id = ? OR resource_id = ?) AND action = ? AND created_at = ?')
-      .bind(writeTenant, body.promotionId, body.promotionId, 'promotion_use', now)
-      .run()
-      .catch(() => {});
 
     const updatedPromotion = (await db.prepare('SELECT * FROM promotions WHERE id = ?').bind(body.promotionId).first()) as any;
 

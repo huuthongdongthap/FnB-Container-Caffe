@@ -589,21 +589,25 @@ export function registerMovementHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         } catch {
           try {
             await db.prepare(
-              `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)`
-            ).bind(`audit_${crypto.randomUUID()}`, user.id, 'stock_movement_create', 'stock_movement', id, metaStr, now).run();
+              `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, tenant_id, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+            ).bind(user.id, user.id, 'stock_movement_create', 'stock_movement', id, metaStr, auditTenant, now).run();
           } catch {
             try {
               await db.prepare(
-                `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
-              ).bind(user.id, user.id, 'stock_movement_create', 'stock_movement', id, metaStr, now).run().catch(() => {});
+                `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)`
+              ).bind(`audit_${crypto.randomUUID()}`, user.id, 'stock_movement_create', 'stock_movement', id, metaStr, now).run();
             } catch {
-              // Ignore audit log error
+              try {
+                await db.prepare(
+                  `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+                ).bind(user.id, user.id, 'stock_movement_create', 'stock_movement', id, metaStr, now).run().catch(() => {});
+              } catch {
+                // Ignore audit log error
+              }
             }
           }
-          await db.prepare(
-            "UPDATE audit_logs SET tenant_id = ? WHERE (entity_id = ? OR resource_id = ?) AND action = 'stock_movement_create' AND created_at = ?"
-          ).bind(auditTenant, id, id, now).run().catch(() => {});
         }
       }
     }

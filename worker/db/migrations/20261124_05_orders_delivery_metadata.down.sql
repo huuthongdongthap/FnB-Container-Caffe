@@ -5,4 +5,5 @@
 
 ALTER TABLE orders DROP COLUMN failure_reason;
 ALTER TABLE orders DROP COLUMN shipper_name;
+DROP INDEX IF EXISTS idx_orders_tenant_shipper_status;
 ALTER TABLE orders DROP COLUMN assigned_shipper_id;

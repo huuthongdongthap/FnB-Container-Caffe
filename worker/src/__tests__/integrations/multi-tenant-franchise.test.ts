@@ -13377,11 +13377,13 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(
         authAuditSqls.some(
           (q) =>
-            q.sql.includes('UPDATE audit_logs SET tenant_id = ?') &&
-            q.args[0] === 'sadec' &&
-            q.args[1] === 'usr_sadec_1'
+            q.sql.includes('INSERT INTO audit_logs') &&
+            q.sql.includes('tenant_id') &&
+            q.args.includes('sadec') &&
+            q.args.includes('usr_sadec_1')
         )
       ).toBe(true);
+      expect(authAuditSqls.some((q) => q.sql.includes('UPDATE audit_logs'))).toBe(false);
 
       const kvUsers = new Map<string, string>();
       const regSqls: Array<{ sql: string; args: unknown[] }> = [];
@@ -13625,19 +13627,22 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(
         auditCalls.some(
           (c) =>
-            c.sql.includes('UPDATE audit_logs SET tenant_id = ?') &&
-            c.args[0] === 'sadec' &&
-            c.args[3] === 'revoke_device'
+            c.sql.includes('INSERT INTO audit_logs') &&
+            c.sql.includes('tenant_id') &&
+            c.args.includes('sadec') &&
+            c.args.includes('revoke_device')
         )
       ).toBe(true);
       expect(
         auditCalls.some(
           (c) =>
-            c.sql.includes('UPDATE audit_logs SET tenant_id = ?') &&
-            c.args[0] === 'sadec' &&
-            c.args[3] === 'revoke_all_devices'
+            c.sql.includes('INSERT INTO audit_logs') &&
+            c.sql.includes('tenant_id') &&
+            c.args.includes('sadec') &&
+            c.args.includes('revoke_all_devices')
         )
       ).toBe(true);
+      expect(auditCalls.some((c) => c.sql.includes('UPDATE audit_logs'))).toBe(false);
 
       // 2. AO3: Legacy resetPassword customer cust_auth_ver + D1 users update + tenantId JWT claim
       const kvMap = new Map<string, string>();
@@ -15018,11 +15023,15 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(
         aq1Execs.some(
           (q) =>
-            q.sql.includes('UPDATE audit_logs SET tenant_id = ?') &&
-            q.args[0] === 'sadec' &&
-            q.args[3] === 'category_create'
+            q.sql.includes('INSERT INTO audit_logs') &&
+            q.sql.includes('tenant_id') &&
+            q.args.includes('sadec') &&
+            q.args.includes('category_create')
         )
       ).toBe(true);
+      expect(
+        aq1Execs.some((q) => q.sql.includes('UPDATE audit_logs') && q.args.includes('category_create'))
+      ).toBe(false);
 
       const prodApp = new OpenAPIHono<any>();
       prodApp.use('*', async (c, next) => {
@@ -15050,11 +15059,15 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(
         aq1Execs.some(
           (q) =>
-            q.sql.includes('UPDATE audit_logs SET tenant_id = ?') &&
-            q.args[0] === 'sadec' &&
-            q.args[3] === 'product_create'
+            q.sql.includes('INSERT INTO audit_logs') &&
+            q.sql.includes('tenant_id') &&
+            q.args.includes('sadec') &&
+            q.args.includes('product_create')
         )
       ).toBe(true);
+      expect(
+        aq1Execs.some((q) => q.sql.includes('UPDATE audit_logs') && q.args.includes('product_create'))
+      ).toBe(false);
 
       // HQ calling POST /api/promotions/use inherits promotion.tenant_id ('sadec')
       const promoUseApp = new OpenAPIHono<any>();
@@ -15090,11 +15103,15 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(
         aq1Execs.some(
           (q) =>
-            q.sql.includes('UPDATE audit_logs SET tenant_id = ?') &&
-            q.args[0] === 'sadec' &&
-            q.args[3] === 'promotion_use'
+            q.sql.includes('INSERT INTO audit_logs') &&
+            q.sql.includes('tenant_id') &&
+            q.args.includes('sadec') &&
+            q.args.includes('promotion_use')
         )
       ).toBe(true);
+      expect(
+        aq1Execs.some((q) => q.sql.includes('UPDATE audit_logs') && q.args.includes('promotion_use'))
+      ).toBe(false);
 
       // OpenAPI GET /api/loyalty/tiers falls back to 'default' rows when store has no custom rows and hides 'other_store'
       const tierApp = new OpenAPIHono<any>();
@@ -15256,7 +15273,18 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
           return {
             bind(...args: unknown[]) {
               return {
+                async first() {
+                  if (sql.includes('SELECT COUNT(*) as total FROM audit_logs') && sql.includes('COALESCE(NULLIF(TRIM(tenant_id)')) {
+                    const targetTenant = String(args[1]);
+                    const total = auditRows.filter((row) => (String(row.tenant_id ?? '').trim() || 'default') === targetTenant).length;
+                    return { total };
+                  }
+                  return { total: auditRows.length };
+                },
                 async run() {
+                  if (sql.includes('DELETE FROM audit_logs') || sql.includes('UPDATE audit_logs')) {
+                    throw new Error('audit_logs is immutable');
+                  }
                   if (sql.includes('INSERT INTO audit_logs') && sql.includes('operating_unit_id, tenant_id')) {
                     auditRows.push({
                       id: args[0],
@@ -15271,17 +15299,6 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                       created_at: '2020-01-01T00:00:00.000Z',
                     });
                     return { success: true, meta: { changes: 1 } };
-                  }
-                  if (sql.includes('DELETE FROM audit_logs') && sql.includes('COALESCE(NULLIF(TRIM(tenant_id)')) {
-                    const targetTenant = String(args[1]);
-                    const before = auditRows.length;
-                    for (let i = auditRows.length - 1; i >= 0; i--) {
-                      const rowTenant = String(auditRows[i].tenant_id ?? '').trim() || 'default';
-                      if (rowTenant === targetTenant) {
-                        auditRows.splice(i, 1);
-                      }
-                    }
-                    return { success: true, meta: { changes: before - auditRows.length } };
                   }
                   return { success: true, meta: { changes: 0 } };
                 },
@@ -15323,9 +15340,11 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(auditRows[1].tenant_id).toBe('store-a');
 
       const pruned = await logger.prune(90, 'store-b');
-      expect(pruned.deleted).toBe(1);
-      expect(auditRows).toHaveLength(1);
-      expect(auditRows[0].tenant_id).toBe('store-a');
+      expect(pruned.deleted).toBe(0);
+      expect(pruned.immutable).toBe(true);
+      expect(pruned.retained).toBe(1);
+      expect(auditRows).toHaveLength(2);
+      expect(auditRows.map((row) => row.tenant_id)).toEqual(['store-b', 'store-a']);
     });
 
     it('AR2: filterAuditRowsByTenant extracts camelCase tenantId and nested metadata.tenantId from canonical audit records', async () => {
@@ -15384,23 +15403,14 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       const actor = auditActor(fakeCtx);
       expect(actor.tenantId).toBe('store-b');
 
-      const stampedUpdates: Array<{ tenantId: string; entityId: string; action: string }> = [];
-      const legacy7ColDb = {
+      const executedAuditSqls: Array<{ sql: string; args: unknown[] }> = [];
+      const canonicalAuditDb = {
         prepare(sql: string) {
           return {
             bind(...args: unknown[]) {
               return {
                 async run() {
-                  if (sql.includes('INSERT INTO audit_logs') && sql.includes('tenant_id')) {
-                    throw new Error('no such column: tenant_id in legacy insert matcher');
-                  }
-                  if (sql.startsWith('UPDATE audit_logs SET tenant_id = ?')) {
-                    stampedUpdates.push({
-                      tenantId: String(args[0]),
-                      entityId: String(args[1]),
-                      action: String(args[3]),
-                    });
-                  }
+                  executedAuditSqls.push({ sql, args });
                   return { success: true, meta: { changes: 1 } };
                 },
               };
@@ -15410,7 +15420,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       };
 
       await writeTableAuditLog(
-        legacy7ColDb,
+        canonicalAuditDb,
         'hq-1',
         'table_zone_update',
         'table_zone',
@@ -15420,9 +15430,16 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         'store-b'
       );
 
-      expect(stampedUpdates).toEqual([
-        { tenantId: 'store-b', entityId: 'zone-b-1', action: 'table_zone_update' },
-      ]);
+      expect(
+        executedAuditSqls.some(
+          (q) =>
+            q.sql.includes('INSERT INTO audit_logs') &&
+            q.sql.includes('tenant_id') &&
+            q.args.includes('store-b') &&
+            q.args.includes('table_zone_update')
+        )
+      ).toBe(true);
+      expect(executedAuditSqls.some((q) => q.sql.includes('UPDATE audit_logs'))).toBe(false);
     });
   });
 
@@ -16058,8 +16075,9 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(supUpdateAudit?.tenant_id).toBe('sadec');
       expect(JSON.parse(String(supUpdateAudit?.metadata)).tenant_id).toBe('sadec');
 
-      // AS3: claimGuestOrder on a legacy 7-column audit_logs table stamps tenant_id in metadata and runs UPDATE audit_logs SET tenant_id = ?
+      // claimGuestOrder inserts tenant_id directly into immutable audit_logs (never runs UPDATE audit_logs)
       const claimAuditRows: Array<Record<string, any>> = [];
+      let claimAttemptedAuditUpdate = false;
       const mockClaimDb = {
         prepare(sql: string) {
           return {
@@ -16079,26 +16097,19 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                   return null;
                 },
                 async run() {
-                  if (sql.includes('INSERT INTO audit_logs') && sql.includes('tenant_id')) {
-                    throw new Error('7-column legacy audit_logs schema');
+                  if (sql.includes('UPDATE audit_logs')) {
+                    claimAttemptedAuditUpdate = true;
+                    throw new Error('audit_logs records are immutable and cannot be updated');
                   }
-                  if (sql.includes('INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)')) {
+                  if (sql.includes('INSERT INTO audit_logs') && sql.includes('tenant_id')) {
                     claimAuditRows.push({
                       id: args[0],
                       action: args[2],
                       entity_id: args[4],
                       metadata: args[5],
-                      created_at: args[6],
-                      tenant_id: null,
+                      tenant_id: args[6],
+                      created_at: args[7],
                     });
-                    return { success: true, meta: { changes: 1 } };
-                  }
-                  if (sql.includes("UPDATE audit_logs SET tenant_id = ?") && sql.includes("action = 'order_claimed'")) {
-                    for (const row of claimAuditRows) {
-                      if (row.entity_id === args[1] && row.created_at === args[3]) {
-                        row.tenant_id = args[0];
-                      }
-                    }
                     return { success: true, meta: { changes: 1 } };
                   }
                   return { success: true, meta: { changes: 1 } };
@@ -16116,6 +16127,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         tenantId: 'sadec',
       });
       expect(claimRes.success).toBe(true);
+      expect(claimAttemptedAuditUpdate).toBe(false);
       expect(claimAuditRows).toHaveLength(1);
       expect(claimAuditRows[0]?.tenant_id).toBe('sadec');
       expect(JSON.parse(String(claimAuditRows[0]?.metadata)).tenant_id).toBe('sadec');

@@ -742,24 +742,30 @@ export async function claimGuestOrder(input: ClaimGuestOrderInput): Promise<Clai
     } catch {
       try {
         await db.prepare(
-          'INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+          'INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, tenant_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
         ).bind(
-          `audit_${Date.now()}`, actor.id, 'order_claimed', 'order', orderId,
-          auditMeta, now
+          actor.id, actor.id, 'order_claimed', 'order', orderId,
+          auditMeta, auditTenant, now
         ).run();
       } catch {
         try {
           await db.prepare(
-            'INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
           ).bind(
-            actor.id, actor.id, actor.id, 'order_claimed', 'order', orderId, 'order', orderId,
-            auditMeta, auditMeta, now
+            `audit_${Date.now()}`, actor.id, 'order_claimed', 'order', orderId,
+            auditMeta, now
           ).run();
-        } catch { /* best-effort non-blocking audit */ }
+        } catch {
+          try {
+            await db.prepare(
+              'INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            ).bind(
+              actor.id, actor.id, actor.id, 'order_claimed', 'order', orderId, 'order', orderId,
+              auditMeta, auditMeta, now
+            ).run();
+          } catch { /* best-effort non-blocking audit */ }
+        }
       }
-      await db.prepare(
-        "UPDATE audit_logs SET tenant_id = ? WHERE (entity_id = ? OR resource_id = ?) AND action = 'order_claimed' AND created_at = ?"
-      ).bind(auditTenant, orderId, orderId, now).run().catch(() => {});
     }
   }
 

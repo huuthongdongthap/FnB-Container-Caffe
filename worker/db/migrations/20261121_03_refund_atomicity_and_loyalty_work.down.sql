@@ -1,0 +1,7 @@
+-- Rollback for 20261121_03_refund_atomicity_and_loyalty_work.sql
+-- Reverses only the objects this migration introduced. Shared objects stay owned by the
+-- migration that created them. Every drop is guarded, so a partial or repeated rollback
+-- is safe.
+-- This migration only backfills or reseeds data and creates no schema of its own, so
+-- there is nothing to reverse here. Restore from a D1 Time Travel bookmark if the
+-- seeded rows must be reverted.

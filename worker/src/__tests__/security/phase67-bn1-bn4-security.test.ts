@@ -1073,8 +1073,15 @@ describe('Phase 67 Security Regression Suite (BN1..BN4)', () => {
       const defaultLogs = await logger.query({});
       expect(defaultLogs.every((l) => (l.tenant_id || 'default') === 'default')).toBe(true);
 
-      // Prune without tenantId only prunes 'default' tenant logs, preserving 'store-b'
-      await logger.prune(30);
+      // audit_logs is immutable: prune() must not delete rows and reports tenant-scoped retained count
+      const pruneSummary = await logger.prune(30);
+      expect(pruneSummary.deleted).toBe(0);
+      expect(pruneSummary.immutable).toBe(true);
+      expect(pruneSummary.retained).toBe(1);
+      const remainingDefault = sqlite
+        .prepare("SELECT id FROM audit_logs WHERE id = 'old-default'")
+        .get() as { id: string } | undefined;
+      expect(remainingDefault?.id).toBe('old-default');
       const remainingStoreB = sqlite
         .prepare("SELECT id FROM audit_logs WHERE id = 'old-store-b'")
         .get() as { id: string } | undefined;

@@ -435,7 +435,7 @@ describe('Staff Tips Ledger, OpenAPI Staff Management, Mobile Device Auth & Mobi
       expect(insertedUserTenant).toBe('store-a');
     });
 
-    it('scopes fallback UPDATE audit_logs by auditId in writeStaffAuditLog and blocks unscoped fallback for non-default tenants', async () => {
+    it('writes audit_logs immutably without post-insert UPDATE in writeStaffAuditLog and blocks tenantless fallback for non-default tenants', async () => {
       const executedStatements: Array<{ sql: string; args: unknown[] }> = [];
 
       const db = {
@@ -493,12 +493,12 @@ describe('Staff Tips Ledger, OpenAPI Staff Management, Mobile Device Auth & Mobi
       expect(patchRes.status).toBe(200);
 
       const fallbackAuditInsert = executedStatements.find(s => s.sql.includes('INSERT INTO audit_logs'));
-      const fallbackAuditUpdate = executedStatements.find(s => s.sql.includes('UPDATE audit_logs SET tenant_id = ? WHERE id = ?'));
+      const anyAuditUpdate = executedStatements.find(s => s.sql.includes('UPDATE audit_logs'));
       expect(fallbackAuditInsert).toBeDefined();
-      expect(fallbackAuditUpdate).toBeDefined();
+      expect(anyAuditUpdate).toBeUndefined();
       const generatedAuditId = fallbackAuditInsert!.args[0];
       expect(typeof generatedAuditId).toBe('string');
-      expect(fallbackAuditUpdate!.args).toEqual(['default', generatedAuditId]);
+      expect(String(fallbackAuditInsert!.args[5] ?? '')).toContain('"tenant_id":"default"');
     });
   });
 

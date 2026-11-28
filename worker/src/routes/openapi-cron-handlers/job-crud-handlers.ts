@@ -83,28 +83,32 @@ async function writeCronJobAuditLog(
     } catch {
       try {
         await db.prepare(
-          `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
-        ).bind(`audit_${crypto.randomUUID()}`, userId, action, 'cron_job', entityId, metadata, now).run();
+          `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, tenant_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(userId, userId, action, 'cron_job', entityId, metadata, effectiveTenant, now).run();
       } catch {
         try {
           await db.prepare(
-            `INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).bind(userId, userId, userId, action, 'cron_job', entityId, 'cron_job', entityId, metadata, metadata, now).run();
+            `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          ).bind(`audit_${crypto.randomUUID()}`, userId, action, 'cron_job', entityId, metadata, now).run();
         } catch {
           try {
             await db.prepare(
-              `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
-            ).bind(userId, userId, action, 'cron_job', entityId, metadata, now).run().catch(() => {});
+              `INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ).bind(userId, userId, userId, action, 'cron_job', entityId, 'cron_job', entityId, metadata, metadata, now).run();
           } catch {
-            // Ignore audit log error
+            try {
+              await db.prepare(
+                `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+              ).bind(userId, userId, action, 'cron_job', entityId, metadata, now).run().catch(() => {});
+            } catch {
+              // Ignore audit log error
+            }
           }
         }
       }
-      await db.prepare(
-        'UPDATE audit_logs SET tenant_id = ? WHERE (entity_id = ? OR resource_id = ?) AND action = ? AND created_at = ?'
-      ).bind(effectiveTenant, entityId, entityId, action, now).run().catch(() => {});
     }
   }
 }
