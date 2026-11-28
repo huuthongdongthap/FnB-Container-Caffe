@@ -14,6 +14,10 @@ import { resolvePilotStore } from '../lib/pilot-store';
 import { optionalAuth } from '../middleware/auth';
 import { getTenantId as getCanonicalTenantId, matchesTenantRow } from '../lib/db';
 import { isHQSuperAdmin } from '../middleware/tenant';
+import {
+  normalizePromotionDiscountType,
+  normalizePromotionDiscountValue,
+} from './promotions-handlers/promotion-schema-normalize';
 import type { Env } from '../types/env';
 import { createLogger } from '../utils/logger.js';
 
@@ -94,8 +98,14 @@ function getTenantId(c: any): string {
     }
     return normalized;
   }
-  // Public signage endpoints (and non-staff customer tokens) resolve tenant from the deployment-bound pilot store only.
-  // Never trust X-Tenant-ID or query params from unauthenticated or customer requests.
+  // Guests resolve from the middleware-verified Host (custom domain / platform
+  // subdomain / /s/:slug) first, then the deployment-bound pilot store.
+  // Spoofable query params and X-Tenant-ID are never trusted for public reads:
+  // if the Host resolved to a tenant, responses are cached per Host anyway.
+  const hostTenant = typeof c.get === 'function' ? String(c.get('hostTenantId') ?? '').trim() : '';
+  if (hostTenant && hostTenant !== '*' && hostTenant.toLowerCase() !== 'hq') {
+    return hostTenant;
+  }
   try {
     const resolved = resolvePilotStore(c.env);
     return resolved && resolved.toLowerCase() !== 'hq' && resolved !== '*' ? resolved : 'default';
@@ -156,14 +166,9 @@ function isPromoWithinUsageLimits(row: Record<string, unknown>, isLegacySeedMock
 }
 
 function normalizeSignagePromo(row: Record<string, unknown>): SignagePromo {
-  const rawType = String(row.discount_type ?? row.type ?? '').trim().toLowerCase();
-  const isFixedAmount =
-    rawType === 'fixed' ||
-    rawType === 'fixed_amount' ||
-    rawType === 'amount' ||
-    rawType === 'vnd';
-  const rawVal = Number(row.discount_value ?? row.value ?? row.percent ?? 0);
-  const rawPercent = Number(row.percent ?? row.discount_value ?? row.value ?? 0);
+  const rawType = String(row.discount_type ?? row.type ?? '').trim();
+  const isFixedAmount = normalizePromotionDiscountType(row) === 'fixed';
+  const rawVal = normalizePromotionDiscountValue(row);
   const expiresAt = (row.expires_at ?? row.valid_to ?? row.end_date ?? null) as string | null;
 
   if (isFixedAmount) {
@@ -181,7 +186,7 @@ function normalizeSignagePromo(row: Record<string, unknown>): SignagePromo {
   return {
     code: String(row.code ?? ''),
     ...(rawType ? { discountType: 'percentage' as const, amountVnd: null } : {}),
-    percent: rawPercent,
+    percent: rawVal,
     max_discount: Number(row.max_discount ?? row.max_discount_value ?? 0),
     min_order: Number(row.min_order ?? row.min_order_value ?? 0),
     expires_at: expiresAt as unknown as string,
@@ -342,7 +347,7 @@ signageRouter.get('/menu', async(c) => {
       .sort((a, b) => a.sort_order - b.sort_order);
 
     const hasAuthContext = Boolean(c.get('user' as never) || c.req.header('Authorization') || c.req.header('authorization'));
-    c.header('Vary', 'Authorization, X-Tenant-ID');
+    c.header('Vary', 'Host, Authorization, X-Tenant-ID');
     c.header('Cache-Control', hasAuthContext ? 'private, no-store' : 'public, max-age=300');
     return c.json({ success: true, data });
   } catch (e: unknown) {
@@ -398,6 +403,8 @@ signageRouter.get('/promos', async(c) => {
         const stmt = db.prepare(
           `SELECT
              code,
+             type,
+             discount_value,
              COALESCE(percent, discount_value, value, 0) AS percent,
              COALESCE(max_discount, max_discount_value, 0) AS max_discount,
              COALESCE(min_order, min_order_value, 0) AS min_order,
@@ -543,7 +550,7 @@ signageRouter.get('/promos', async(c) => {
       .map(normalizeSignagePromo);
 
     const hasAuthContext = Boolean(c.get('user' as never) || c.req.header('Authorization') || c.req.header('authorization'));
-    c.header('Vary', 'Authorization, X-Tenant-ID');
+    c.header('Vary', 'Host, Authorization, X-Tenant-ID');
     c.header('Cache-Control', hasAuthContext ? 'private, no-store' : 'public, max-age=300');
     return c.json({ success: true, data: filtered });
   } catch (e: unknown) {

@@ -106,6 +106,14 @@ describe('Issue #265 customer frontend & UX regressions', () => {
       },
     });
     const apiSpy = vi.spyOn(apiClient, 'apiFetch').mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === '/api/customers/me/phone-otp') {
+        return {
+          success: true,
+          requiresOtp: true,
+          deliveryChannel: 'sms',
+          message: 'Mã xác thực OTP đã được gửi đến số điện thoại mới.',
+        } as never;
+      }
       if (path === '/api/customers/me' && init?.method === 'PATCH') {
         return {
           success: true,
@@ -163,16 +171,101 @@ describe('Issue #265 customer frontend & UX regressions', () => {
     fireEvent.change(screen.getByLabelText(/Số điện thoại/i), { target: { value: '0909998888' } });
     fireEvent.submit(screen.getByTestId('account-edit-profile-form'));
 
+    // A phone change must be verified before the profile write is sent.
+    await waitFor(() => {
+      const otpCall = apiSpy.mock.calls.find(([url]) => url === '/api/customers/me/phone-otp');
+      expect(otpCall).toBeTruthy();
+    });
+    expect(
+      apiSpy.mock.calls.find(([url, opts]) => url === '/api/customers/me' && opts?.method === 'PATCH'),
+    ).toBeUndefined();
+
+    fireEvent.change(await screen.findByLabelText(/Mã OTP xác thực số điện thoại mới/i), {
+      target: { value: '123456' },
+    });
+    fireEvent.submit(screen.getByTestId('account-edit-profile-form'));
+
     await waitFor(() => {
       const patchCall = apiSpy.mock.calls.find(
         ([url, opts]) => url === '/api/customers/me' && opts?.method === 'PATCH',
       );
       expect(patchCall).toBeTruthy();
+      expect(JSON.parse(String(patchCall?.[1]?.body))).toMatchObject({
+        name: 'Minh Updated',
+        phone: '0909998888',
+        otp: '123456',
+      });
     });
     const brokenAuthPatch = apiSpy.mock.calls.find(
       ([url, opts]) => url === '/api/auth/me' && opts?.method === 'PATCH',
     );
     expect(brokenAuthPatch).toBeUndefined();
+  });
+
+  it('renders profile save failures as an alert instead of a success message', async () => {
+    useAuthStore.setState({
+      user: { id: 'cust-1', name: 'Minh Nguyen', email: 'minh@example.com', role: 'customer', phone: '0901234567' },
+    });
+    vi.spyOn(apiClient, 'apiFetch').mockImplementation(async (path: string, init?: RequestInit) => {
+      if (path === '/api/customers/me/phone-otp') {
+        return {
+          success: true,
+          requiresOtp: true,
+          deliveryChannel: 'sms',
+          message: 'Mã xác thực OTP đã được gửi đến số điện thoại mới.',
+        } as never;
+      }
+      if (path === '/api/customers/me' && init?.method === 'PATCH') {
+        throw new apiClient.ApiClientError({
+          status: 403,
+          message: 'Mã OTP không đúng hoặc đã hết hạn.',
+          code: 'PHONE_OTP_REQUIRED',
+        });
+      }
+      if (path === '/api/customers/me') {
+        return {
+          success: true,
+          data: {
+            id: 'cust-1',
+            name: 'Minh Nguyen',
+            phone: '0901234567',
+            email: 'minh@example.com',
+            loyalty_tier: 'silver',
+            loyalty_points: 120,
+            lifetime_points: 120,
+            cashback_balance: 0,
+            total_spent: 0,
+            total_earned: 0,
+            visit_count: 1,
+            created_at: '2026-01-01T00:00:00Z',
+          },
+        } as never;
+      }
+      if (path.startsWith('/api/orders')) return { success: true, data: { orders: [] } } as never;
+      return { success: true, data: {} } as never;
+    });
+
+    render(
+      <MemoryRouter>
+        <AccountPage />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /Chỉnh sửa hồ sơ/i }));
+    fireEvent.change(screen.getByLabelText(/Họ và tên/i), { target: { value: 'Minh Updated' } });
+    fireEvent.change(screen.getByLabelText(/Số điện thoại/i), { target: { value: '0909998888' } });
+    fireEvent.submit(screen.getByTestId('account-edit-profile-form'));
+
+    await screen.findByLabelText(/Mã OTP xác thực số điện thoại mới/i);
+    fireEvent.change(screen.getByLabelText(/Mã OTP xác thực số điện thoại mới/i), {
+      target: { value: '000000' },
+    });
+    fireEvent.submit(screen.getByTestId('account-edit-profile-form'));
+
+    const alert = await screen.findByText(/Mã OTP không đúng/);
+    expect(alert.className).toContain('rose');
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(screen.queryByText(/Đã cập nhật hồ sơ thành công/)).toBeNull();
   });
 
   it('preserves real productId instead of item.name when retrying a failed checkout order', async () => {

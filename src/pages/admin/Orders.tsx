@@ -16,9 +16,10 @@ import {
 } from '@/hooks/stores/admin/use-admin-orders-store';
 import type { AdminOrder } from '@/hooks/use-admin';
 import { formatTableWithPrefix } from '@/hooks/kds-order';
-import { AUTH_TOKEN_KEY, useAuthStore } from '@/hooks/stores/use-auth-store';
+import { useAuthStore } from '@/hooks/stores/use-auth-store';
 import { ManualOrderRefund } from '@/components/admin/manual-order-refund';
 import { API_BASE, apiFetch, ApiClientError } from '@/lib/api-client';
+import { isAllowedPaymentUrl } from '@/lib/safe-redirect';
 import { ThermalReceipt, type ThermalReceiptData } from '@/components/receipt/ThermalReceipt';
 
 /* ─── Status & Transition Logic ──────────────────────────────────────── */
@@ -543,27 +544,28 @@ export default function AdminOrdersPage() {
     let ws: WebSocket | null = null;
     if (actorUser && typeof WebSocket === 'function' && typeof window !== 'undefined') {
       try {
-        const token = typeof localStorage !== 'undefined' ? localStorage.getItem(AUTH_TOKEN_KEY) : null;
-        if (token) {
-          const baseOrigin = API_BASE || window.location.origin;
-          const wsOrigin = baseOrigin.replace(/^http/i, 'ws');
-          const channel =
-            actorTenantId && actorTenantId !== 'default' && actorTenantId !== '*'
-              ? `${actorTenantId}:orders`
-              : 'orders';
-          ws = new WebSocket(`${wsOrigin}/api/realtime/${encodeURIComponent(channel)}?token=${encodeURIComponent(token)}`);
-          ws.onmessage = (evt) => {
-            try {
-              const msg = JSON.parse(String(evt.data)) as { type?: string };
-              if (msg?.type === 'order_update') {
-                scheduleRefresh();
-              }
-            } catch {
-              // ignore non-JSON frames
+        const baseOrigin = API_BASE || window.location.origin;
+        const wsOrigin = baseOrigin.replace(/^http/i, 'ws');
+        const channel =
+          actorTenantId && actorTenantId !== 'default' && actorTenantId !== '*'
+            ? `${actorTenantId}:orders`
+            : 'orders';
+        // Credentials must never travel in the URL: query strings land in browser
+        // history, proxy logs and the Referer header. The handshake authenticates
+        // with the HttpOnly session cookie the worker already set; polling below is
+        // the fallback whenever that cookie is unavailable.
+        ws = new WebSocket(`${wsOrigin}/api/realtime/${encodeURIComponent(channel)}`);
+        ws.onmessage = (evt) => {
+          try {
+            const msg = JSON.parse(String(evt.data)) as { type?: string };
+            if (msg?.type === 'order_update') {
+              scheduleRefresh();
             }
-          };
-          ws.onerror = () => {};
-        }
+          } catch {
+            // ignore non-JSON frames
+          }
+        };
+        ws.onerror = () => {};
       } catch {
         ws = null;
       }
@@ -681,7 +683,7 @@ export default function AdminOrdersPage() {
       if (rawUrl) {
         try {
           const parsed = new URL(rawUrl, window.location.origin);
-          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          if (isAllowedPaymentUrl(parsed.toString(), window.location.origin)) {
             url = parsed.toString();
           }
         } catch {
@@ -1621,7 +1623,7 @@ export default function AdminOrdersPage() {
               )}
             </div>
 
-            {qrCheckoutUrl && (
+            {isAllowedPaymentUrl(qrCheckoutUrl) && (
               <a
                 href={qrCheckoutUrl}
                 target="_blank"

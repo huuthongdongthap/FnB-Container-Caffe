@@ -21,6 +21,7 @@ import { useCheckout, useProcessPayOS } from '@/hooks/use-checkout';
 import { useOfflineSync } from '@/hooks/use-offline-sync';
 import { useAuthStore } from '@/hooks/stores/use-auth-store';
 import { apiFetch, ApiClientError } from '@/lib/api-client';
+import { isAllowedPaymentUrl } from '@/lib/safe-redirect';
 import { CheckCircle2, AlertCircle, X, ExternalLink, RefreshCw, Banknote } from 'lucide-react';
 import type { PaymentMethod } from '@/lib/validators';
 import { brandConfig } from '@/config/brand-types';
@@ -89,7 +90,7 @@ function sanitizePaymentUrl(rawUrl: string | undefined | null): string | null {
   try {
     const base = typeof window !== 'undefined' ? window.location.origin : 'https://auracafe.vn';
     const parsed = new URL(rawUrl.trim(), base);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    if (!isAllowedPaymentUrl(parsed.toString(), base)) {
       return null;
     }
     return parsed.toString();
@@ -1183,14 +1184,16 @@ export default function AdminPOSPage() {
                 : 'Mở App Ngân hàng hoặc Zalo để quét chuyển khoản nhanh.'}
             </p>
 
-            <a
-              href={paymentUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center gap-2 mt-0.5 px-4 py-2 rounded-full bg-[#6B9FB8] text-white text-sm font-bold hover:opacity-90 transition-opacity"
-            >
-              <ExternalLink className="w-4 h-4" /> Mở trang thanh toán
-            </a>
+            {isAllowedPaymentUrl(paymentUrl) && (
+              <a
+                href={paymentUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-2 mt-0.5 px-4 py-2 rounded-full bg-[#6B9FB8] text-white text-sm font-bold hover:opacity-90 transition-opacity"
+              >
+                <ExternalLink className="w-4 h-4" /> Mở trang thanh toán
+              </a>
+            )}
             {lastCompletedReceipt && (
               <button
                 type="button"

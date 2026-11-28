@@ -269,7 +269,6 @@ export function registerZoneCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     if (!tenantCheck.ok) return tenantCheck.response;
     const db = getDatabase(c);
     const rawTenantId = tenantCheck.tenantId;
-    const writeTenant = rawTenantId === '*' ? 'default' : rawTenantId;
     const body = c.req.valid('json');
     const user = c.get('user');
     if (user?.role && !['owner', 'admin', 'manager', 'supervisor'].includes(user.role)) {
@@ -281,6 +280,28 @@ export function registerZoneCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
 
     if (body.locationId !== undefined && !(await isAllowedLocationForTenant(db, body.locationId, rawTenantId))) {
       return c.json({ success: false, error: 'Invalid location for tenant' }, 403);
+    }
+
+    let writeTenant = rawTenantId;
+    if (writeTenant === '*' || writeTenant.toLowerCase() === 'hq') {
+      const candidateLoc = typeof body.locationId === 'string' ? body.locationId.trim() : '';
+      if (candidateLoc && candidateLoc !== '*' && candidateLoc.toLowerCase() !== 'hq') {
+        try {
+          const locRow = await db
+            .prepare('SELECT tenant_id FROM locations WHERE id = ?')
+            .bind(candidateLoc)
+            .first<{ tenant_id?: string | null }>();
+          const locTenant = typeof locRow?.tenant_id === 'string' ? locRow.tenant_id.trim() : '';
+          writeTenant = locTenant && locTenant !== '*' && locTenant.toLowerCase() !== 'hq' ? locTenant : candidateLoc;
+        } catch {
+          writeTenant = candidateLoc;
+        }
+      } else {
+        return c.json(
+          { success: false, error: 'Explicit tenantId or locationId is required when creating a table zone' },
+          400
+        );
+      }
     }
 
     const locationId = rawTenantId !== '*' && rawTenantId !== 'default' ? (body.locationId || rawTenantId) : (body.locationId || writeTenant);
@@ -302,69 +323,70 @@ export function registerZoneCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       return c.json({ success: false, error: 'Zone slug already exists in this location' }, 409);
     }
 
-    let insertFailed = false;
-    let insertedWithTenant = false;
-    if (writeTenant) {
-      try {
-        await db.prepare(
-          `INSERT INTO table_zones (id, slug, name, description, sort_order, is_active, location_id, metadata, tenant_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(
-          id,
-          body.slug,
-          body.name,
-          body.description || null,
-          sortOrder,
-          body.isActive !== false ? 1 : 0,
-          locationId,
-          JSON.stringify(body.metadata || {}),
-          writeTenant,
-          now,
-          now
-        ).run();
-        insertedWithTenant = true;
-      } catch (err) {
-        insertedWithTenant = false;
-        if (writeTenant !== 'default') {
-          insertFailed = true;
-          throw err;
+    let inserted = false;
+    try {
+      await db.prepare(
+        `INSERT INTO table_zones (id, slug, name, description, sort_order, is_active, location_id, metadata, tenant_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        id,
+        body.slug,
+        body.name,
+        body.description || null,
+        sortOrder,
+        body.isActive !== false ? 1 : 0,
+        locationId,
+        JSON.stringify(body.metadata || {}),
+        writeTenant,
+        now,
+        now
+      ).run();
+      inserted = true;
+    } catch (err) {
+      const msg = String(err);
+      if (/UNIQUE constraint failed/i.test(msg)) {
+        return c.json({ success: false, error: 'Zone slug already exists in this location' }, 409);
+      }
+      if (writeTenant === 'default' && /no such column:.*tenant_id/i.test(msg)) {
+        try {
+          await db.prepare(
+            `INSERT INTO table_zones (id, slug, name, description, sort_order, is_active, location_id, metadata, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).bind(
+            id,
+            body.slug,
+            body.name,
+            body.description || null,
+            sortOrder,
+            body.isActive !== false ? 1 : 0,
+            locationId,
+            JSON.stringify(body.metadata || {}),
+            now,
+            now
+          ).run();
+          inserted = true;
+        } catch (fallbackErr) {
+          if (/UNIQUE constraint failed/i.test(String(fallbackErr))) {
+            return c.json({ success: false, error: 'Zone slug already exists in this location' }, 409);
+          }
+          return c.json({ success: false, error: 'Failed to create table zone' }, 500);
         }
+      } else {
+        return c.json({ success: false, error: 'Failed to create table zone' }, 500);
       }
     }
-    if (!insertedWithTenant && writeTenant === 'default') {
-      try {
-        await db.prepare(
-          `INSERT INTO table_zones (id, slug, name, description, sort_order, is_active, location_id, metadata, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(
-          id,
-          body.slug,
-          body.name,
-          body.description || null,
-          sortOrder,
-          body.isActive !== false ? 1 : 0,
-          locationId,
-          JSON.stringify(body.metadata || {}),
-          now,
-          now
-        ).run();
-      } catch {
-        insertFailed = true;
-      }
-    } else if (!insertedWithTenant) {
-      insertFailed = true;
+    if (!inserted) {
+      return c.json({ success: false, error: 'Failed to create table zone' }, 500);
     }
 
     // Audit log
     await writeTableAuditLog(db, user.id, 'table_zone_create', 'table_zone', id, JSON.stringify(body), now, writeTenant);
 
     let created: any = null;
-    if (!insertFailed) {
-      try {
-        created = await db.prepare('SELECT * FROM table_zones WHERE id = ?').bind(id).first();
-      } catch {
-        created = null;
-      }
+    try {
+      created = await db.prepare('SELECT * FROM table_zones WHERE id = ?').bind(id).first();
+    } catch {
+      created = null;
     }
     if (!created) {
       created = {
@@ -372,10 +394,11 @@ export function registerZoneCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         slug: body.slug,
         name: body.name,
         description: body.description || null,
-        sort_order: body.sortOrder || 0,
+        sort_order: sortOrder,
         is_active: body.isActive !== false ? 1 : 0,
-        location_id: body.locationId || null,
+        location_id: locationId,
         metadata: JSON.stringify(body.metadata || {}),
+        tenant_id: writeTenant,
         created_at: now,
         updated_at: now,
       };

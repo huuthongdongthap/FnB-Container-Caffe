@@ -35,7 +35,7 @@ import { leadsRouter } from './routes/leads';
 
 // ── OpenAPI & Docs ──
 import { openApiApp } from './lib/openapi';
-import { openApiTablesRouter } from './routes/openapi-tables';
+import { openApiTableZonesRouter } from './routes/openapi-tables';
 import { openApiAuthRouter } from './routes/openapi-auth';
 import { openApiPaymentsRouter } from './routes/openapi-payments';
 import { openApiStaffRouter } from './routes/openapi-staff';
@@ -190,7 +190,8 @@ registerFeatureRoutes(app);
 registerIntegrationRoutes(app);
 
 // ── OpenAPI Sub-Routers & Docs ──
-app.route('/', openApiTablesRouter);
+// Mount only non-overlapping zone + bulk-status routes so domain tablesRouter owns /api/tables CRUD.
+app.route('/', openApiTableZonesRouter);
 app.route('/', openApiAuthRouter);
 app.route('/', openApiPaymentsRouter);
 app.route('/', openApiStaffRouter);

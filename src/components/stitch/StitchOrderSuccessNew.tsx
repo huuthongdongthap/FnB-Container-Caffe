@@ -65,8 +65,7 @@ export function StitchOrderSuccessNew({
   isRetryingPayment = false,
 }: Readonly<StitchOrderSuccessNewProps>) {
   const { t } = useTranslation();
-  const isVietnamese = locale === 'vi' || locale.startsWith('vi');
-  const effectiveCurrency = currency ?? (isVietnamese ? 'VND' : 'USD');
+  const effectiveCurrency = currency ?? 'VND';
   const fmt = (amount: number) =>
     formatPrice(amount, locale, effectiveCurrency);
 

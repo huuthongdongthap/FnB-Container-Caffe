@@ -1,2 +1,2 @@
-export { openApiTablesRouter } from './routes';
+export { openApiTablesRouter, openApiTableZonesRouter } from './routes';
 export { openApiTablesRouter as default } from './routes';

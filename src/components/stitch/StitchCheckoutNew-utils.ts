@@ -5,9 +5,10 @@ export const formatPrice = (amount: number, localeStr: string): string => {
   const isVietnamese = localeStr === 'vi' || localeStr.startsWith('vi');
   return new Intl.NumberFormat(isVietnamese ? 'vi-VN' : 'en-US', {
     style: 'currency',
-    currency: isVietnamese ? 'VND' : 'USD',
-    minimumFractionDigits: isVietnamese ? 0 : 2,
-  }).format(amount);
+    currency: 'VND',
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  }).format(Math.round(amount));
 };
 
 export const glassPanelBg =

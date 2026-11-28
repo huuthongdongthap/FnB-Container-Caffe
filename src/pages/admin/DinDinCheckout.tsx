@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { HelmetHead } from '@/components/seo/HelmetHead';
 import { apiFetch } from '@/lib/api-client';
+import { isAllowedPaymentUrl } from '@/lib/safe-redirect';
 import { ThermalReceipt, type ThermalReceiptData } from '@/components/receipt/ThermalReceipt';
 
 interface CheckoutItemLine {
@@ -200,7 +201,7 @@ export default function DinDinCheckout() {
                             Xác nhận đã thu
                           </button>
                         )}
-                      {entry.paymentUrl && (
+                      {isAllowedPaymentUrl(entry.paymentUrl) && (
                         <a
                           href={entry.paymentUrl}
                           target="_blank"

@@ -41,9 +41,9 @@ export function HeroEarningsCard({ rewardAmount }: { rewardAmount: number }) {
         {/* Reward amount */}
         <div className="relative mt-4 px-8 py-6">
           <span
-            className={`${DISPLAY_FONT} text-[72px] leading-none italic tracking-tight text-[var(--aura-chrome-light,#efbd8a)] drop-shadow-2xl sm:text-[100px] md:text-[120px]`}
+            className={`${DISPLAY_FONT} text-[56px] leading-none italic tracking-tight text-[var(--aura-chrome-light,#efbd8a)] drop-shadow-2xl sm:text-[80px] md:text-[96px]`}
           >
-            ${rewardAmount.toFixed(2)}
+            {new Intl.NumberFormat('vi-VN').format(Math.round(rewardAmount))}₫
           </span>
           <p className={`mt-3 ${BODY_FONT} text-xs font-semibold uppercase tracking-[0.2em] text-[var(--aura-text-secondary)]`}>
             {t('stitch.referral.heroPerReferral')}

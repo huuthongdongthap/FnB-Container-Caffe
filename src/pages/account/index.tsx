@@ -14,7 +14,7 @@ import { useTranslation } from 'react-i18next';
 import { useAccount } from '@/hooks/use-account';
 import { useAuthStore } from '@/hooks/stores/use-auth-store';
 import { useLoyaltyStore } from '@/hooks/stores/use-loyalty-store';
-import { apiFetch } from '@/lib/api-client';
+import { apiFetch, ApiClientError } from '@/lib/api-client';
 import { StitchAccountDashNew } from '@/components/stitch';
 import type { DashAccountProfile, DashLoyaltyData, DashOrderItem } from '@/components/stitch';
 import { MyVouchersSection } from '@/components/loyalty/MyVouchersSection';
@@ -53,6 +53,11 @@ export default function AccountPage() {
   const [editPhone, setEditPhone] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileSaveMsg, setProfileSaveMsg] = useState<string | null>(null);
+  const [profileSaveError, setProfileSaveError] = useState<string | null>(null);
+  const [phoneOtpStep, setPhoneOtpStep] = useState<'idle' | 'awaiting_otp'>('idle');
+  const [phoneOtp, setPhoneOtp] = useState('');
+  const [phoneOtpMsg, setPhoneOtpMsg] = useState<string | null>(null);
+  const [requestingPhoneOtp, setRequestingPhoneOtp] = useState(false);
   const {
     myVouchers,
     tierLadder,
@@ -62,6 +67,100 @@ export default function AccountPage() {
     fetchLoyalty,
   } = useLoyaltyStore();
   const { t } = useTranslation('account');
+
+  const resetProfileEditState = () => {
+    setProfileSaveMsg(null);
+    setProfileSaveError(null);
+    setPhoneOtpStep('idle');
+    setPhoneOtp('');
+    setPhoneOtpMsg(null);
+  };
+
+  const requestPhoneChangeOtp = async (phone: string) => {
+    setRequestingPhoneOtp(true);
+    setProfileSaveError(null);
+    setProfileSaveMsg(null);
+    try {
+      const res = await apiFetch<{ success?: boolean; message?: string; requiresOtp?: boolean; deliveryChannel?: string }>(
+        '/api/customers/me/phone-otp',
+        { method: 'POST', body: JSON.stringify({ phone }) },
+      );
+      if (res?.requiresOtp === false) {
+        // Same number as the current profile: no verification needed.
+        setPhoneOtpStep('idle');
+        setPhoneOtpMsg(null);
+        return true;
+      }
+      setPhoneOtpStep('awaiting_otp');
+      setPhoneOtpMsg(
+        res?.deliveryChannel === 'sms'
+          ? res?.message || 'Mã OTP đã được gửi tới số điện thoại mới.'
+          : 'Mã OTP đã được tạo. Vui lòng liên hệ quầy để nhận mã xác thực.',
+      );
+      return false;
+    } catch (err) {
+      setProfileSaveError(err instanceof Error ? err.message : 'Không thể gửi mã OTP');
+      return false;
+    } finally {
+      setRequestingPhoneOtp(false);
+    }
+  };
+
+  const saveProfile = async () => {
+    const nextName = editName.trim();
+    const nextPhone = editPhone.trim() || undefined;
+    const currentPhone = (profile?.phone || user?.phone || '').trim();
+    const phoneChanged = nextPhone !== undefined && nextPhone !== currentPhone;
+
+    if (phoneChanged && phoneOtpStep !== 'awaiting_otp') {
+      await requestPhoneChangeOtp(nextPhone);
+      return;
+    }
+    if (phoneChanged && !phoneOtp.trim()) {
+      setProfileSaveError('Vui lòng nhập mã OTP xác thực số điện thoại mới.');
+      return;
+    }
+
+    setSavingProfile(true);
+    setProfileSaveError(null);
+    setProfileSaveMsg(null);
+    try {
+      await apiFetch('/api/customers/me', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: nextName,
+          phone: nextPhone,
+          ...(phoneChanged ? { otp: phoneOtp.trim() } : {}),
+        }),
+      });
+      const currentUser = useAuthStore.getState().user;
+      if (currentUser) {
+        useAuthStore.setState({
+          user: {
+            ...currentUser,
+            name: nextName || currentUser.name,
+            ...(nextPhone !== undefined ? { phone: nextPhone } : {}),
+          },
+        });
+      }
+      await refetchProfile();
+      setPhoneOtpStep('idle');
+      setPhoneOtp('');
+      setPhoneOtpMsg(null);
+      setProfileSaveMsg('Đã cập nhật hồ sơ thành công.');
+      setEditingProfile(false);
+    } catch (err) {
+      if (err instanceof ApiClientError && err.code === 'PHONE_OTP_REQUIRED') {
+        setPhoneOtpStep('awaiting_otp');
+        setPhoneOtpMsg('Nhập mã OTP đã gửi tới số điện thoại mới để hoàn tất thay đổi.');
+        setProfileSaveError(err.message || 'Cần xác thực OTP cho số điện thoại mới.');
+      } else {
+        setProfileSaveError(err instanceof Error ? err.message : 'Không thể cập nhật hồ sơ');
+      }
+    } finally {
+      setSavingProfile(false);
+    }
+  };
 
   useEffect(() => {
     if (user) {
@@ -195,7 +294,7 @@ export default function AccountPage() {
                   onClick={() => {
                     setEditName(profile.name || user.name || '');
                     setEditPhone(profile.phone || user.phone || '');
-                    setProfileSaveMsg(null);
+                    resetProfileEditState();
                     setEditingProfile((v) => !v);
                   }}
                   className="px-4 py-2 rounded-xl border border-white/15 hover:border-white/30 text-xs font-semibold text-[#F5EFE6] transition-colors"
@@ -207,7 +306,7 @@ export default function AccountPage() {
                   data-testid="account-logout-btn"
                   onClick={async () => {
                     await logout();
-                    navigate('/login');
+                    navigate('/account');
                   }}
                   className="px-4 py-2 rounded-xl border border-rose-500/40 bg-rose-500/15 hover:bg-rose-500/25 text-xs font-semibold text-rose-200 transition-colors"
                 >
@@ -222,36 +321,7 @@ export default function AccountPage() {
                 className="pt-3 border-t border-white/10 space-y-3"
                 onSubmit={async (e) => {
                   e.preventDefault();
-                  setSavingProfile(true);
-                  setProfileSaveMsg(null);
-                  try {
-                    const nextName = editName.trim();
-                    const nextPhone = editPhone.trim() || undefined;
-                    await apiFetch('/api/customers/me', {
-                      method: 'PATCH',
-                      body: JSON.stringify({
-                        name: nextName,
-                        phone: nextPhone,
-                      }),
-                    });
-                    const currentUser = useAuthStore.getState().user;
-                    if (currentUser) {
-                      useAuthStore.setState({
-                        user: {
-                          ...currentUser,
-                          name: nextName || currentUser.name,
-                          ...(nextPhone !== undefined ? { phone: nextPhone } : {}),
-                        },
-                      });
-                    }
-                    await refetchProfile();
-                    setProfileSaveMsg('Đã cập nhật hồ sơ thành công.');
-                    setEditingProfile(false);
-                  } catch (err) {
-                    setProfileSaveMsg(err instanceof Error ? err.message : 'Không thể cập nhật hồ sơ');
-                  } finally {
-                    setSavingProfile(false);
-                  }
+                  await saveProfile();
                 }}
               >
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -276,24 +346,81 @@ export default function AccountPage() {
                       id="account-edit-phone"
                       type="tel"
                       value={editPhone}
-                      onChange={(e) => setEditPhone(e.target.value)}
+                      onChange={(e) => {
+                        setEditPhone(e.target.value);
+                        setPhoneOtpStep('idle');
+                        setPhoneOtp('');
+                        setPhoneOtpMsg(null);
+                      }}
                       className="w-full rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#C69C6D]"
                     />
                   </div>
                 </div>
-                <button
-                  type="submit"
-                  disabled={savingProfile}
-                  className="px-4 py-2 rounded-xl bg-[#C69C6D] text-[#0A1A2E] text-xs font-bold uppercase tracking-wider disabled:opacity-50"
-                >
-                  {savingProfile ? 'Đang lưu...' : 'Lưu thay đổi'}
-                </button>
+
+                {phoneOtpMsg && (
+                  <p
+                    data-testid="account-phone-otp-guidance"
+                    className="text-xs text-amber-200 bg-amber-500/10 border border-amber-400/30 rounded-lg px-3 py-2"
+                    role="status"
+                  >
+                    {phoneOtpMsg}
+                  </p>
+                )}
+
+                {phoneOtpStep === 'awaiting_otp' && (
+                  <div>
+                    <label htmlFor="account-edit-phone-otp" className="block text-xs text-[#A89F91] mb-1">
+                      Mã OTP xác thực số điện thoại mới
+                    </label>
+                    <input
+                      id="account-edit-phone-otp"
+                      type="text"
+                      inputMode="numeric"
+                      value={phoneOtp}
+                      onChange={(e) => setPhoneOtp(e.target.value)}
+                      placeholder="Nhập mã OTP"
+                      className="w-full rounded-xl border border-white/15 bg-black/30 px-3 py-2 text-sm text-[#F5EFE6] focus:outline-none focus:border-[#C69C6D]"
+                    />
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={savingProfile || requestingPhoneOtp}
+                    className="px-4 py-2 rounded-xl bg-[#C69C6D] text-[#0A1A2E] text-xs font-bold uppercase tracking-wider disabled:opacity-50"
+                  >
+                    {requestingPhoneOtp
+                      ? 'Đang gửi OTP...'
+                      : savingProfile
+                        ? 'Đang lưu...'
+                        : phoneOtpStep === 'awaiting_otp'
+                          ? 'Xác nhận & lưu'
+                          : 'Lưu thay đổi'}
+                  </button>
+                  {phoneOtpStep === 'awaiting_otp' && (
+                    <button
+                      type="button"
+                      disabled={requestingPhoneOtp}
+                      onClick={() => void requestPhoneChangeOtp(editPhone.trim())}
+                      className="px-3 py-2 rounded-xl border border-white/15 text-xs font-semibold text-[#F5EFE6] disabled:opacity-50"
+                    >
+                      Gửi lại OTP
+                    </button>
+                  )}
+                </div>
               </form>
             )}
 
             {profileSaveMsg && (
               <p className="text-xs text-emerald-300" role="status">
                 {profileSaveMsg}
+              </p>
+            )}
+
+            {profileSaveError && (
+              <p className="text-xs text-rose-300" role="alert">
+                {profileSaveError}
               </p>
             )}
           </div>

@@ -165,8 +165,16 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
 
   // External Service Proxies & Webhooks
   app.route('/api/reviews', reviewsRouter);
-  app.all('/api/contact', (c) => contactRouter.fetch(c.req.raw, c.env));
-  app.all('/api/contact/*', (c) => contactRouter.fetch(c.req.raw, c.env));
+  app.all('/api/contact', (c) =>
+    contactRouter.fetch(c.req.raw, c.env as unknown as Record<string, unknown>, {
+      hostTenantId: c.get('hostTenantId' as never) as string | undefined,
+    })
+  );
+  app.all('/api/contact/*', (c) =>
+    contactRouter.fetch(c.req.raw, c.env as unknown as Record<string, unknown>, {
+      hostTenantId: c.get('hostTenantId' as never) as string | undefined,
+    })
+  );
   app.route('/api/recruitment', recruitmentRouter);
   app.route('/api/webhooks/cal-booking', calBookingWebhookRouter);
   app.route('/api/cal-booking-webhook', calBookingWebhookRouter);

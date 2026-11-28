@@ -28,10 +28,7 @@ tableSessionsRouter.use('*', async (c, next) => {
     await next();
     return;
   }
-  if (c.req.header('Authorization') || c.env?.ENVIRONMENT === 'production') {
-    return requireAuth([...STAFF_SESSION_ROLES])(c, next);
-  }
-  await next();
+  return requireAuth([...STAFF_SESSION_ROLES])(c, next);
 });
 
 registerTransferHandler(tableSessionsRouter);

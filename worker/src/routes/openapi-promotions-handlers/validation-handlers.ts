@@ -4,6 +4,13 @@ import { PromotionRoutes } from '../../schemas/promotions';
 import { getDatabase } from '../../lib/db';
 import { matchesTenantRow } from '../../middleware/tenant';
 import { PROMO_READ_ROLES, resolveOpenApiPromoReadTenantId, verifyOpenApiPromoTenant } from './helpers';
+import {
+  firstNonZeroNumber,
+  normalizePromotionDiscountType,
+  normalizePromotionDiscountValue,
+  normalizePromotionUsageCount,
+  normalizePromotionUsageLimit,
+} from '../promotions-handlers/promotion-schema-normalize';
 
 async function checkTenantHasCatalogProducts(db: any, tenantId: string): Promise<boolean> {
   if (tenantId !== '*') {
@@ -96,12 +103,14 @@ export function registerValidationHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
     const validFrom = promotion.valid_from ? new Date(promotion.valid_from) : null;
     const validToRaw = promotion.valid_to ?? promotion.expires_at ?? null;
     const validTo = validToRaw ? new Date(validToRaw) : null;
-    const maxUses = promotion.max_uses ?? promotion.usage_limit ?? null;
-    const currentUses = Number(promotion.current_uses ?? promotion.used_count ?? promotion.usage_count ?? 0);
-    const minOrderValue = promotion.min_order_value ?? promotion.min_order ?? null;
-    const maxDiscountValue = promotion.max_discount_value ?? promotion.max_discount ?? null;
-    const discountType = promotion.discount_type === 'percent' ? 'percentage' : (promotion.discount_type ?? 'percentage');
-    const discountRate = Number(promotion.discount_value ?? promotion.percent ?? 0);
+    const maxUsesRaw = normalizePromotionUsageLimit(promotion);
+    const maxUses = maxUsesRaw > 0 ? maxUsesRaw : null;
+    const currentUses = normalizePromotionUsageCount(promotion);
+    const minOrderValue = firstNonZeroNumber(promotion.min_order_value, promotion.min_order) || null;
+    const maxDiscountValue = firstNonZeroNumber(promotion.max_discount_value, promotion.max_discount) || null;
+    const isFixedDiscount = normalizePromotionDiscountType(promotion) === 'fixed';
+    const discountType = isFixedDiscount ? 'fixed_amount' : 'percentage';
+    const discountRate = normalizePromotionDiscountValue(promotion);
 
     if (validFrom && validFrom > now) {
       return c.json({ success: false, error: 'Promotion not yet valid' }, 400);
@@ -211,10 +220,10 @@ export function registerValidationHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
         : subtotal;
 
     let discount = 0;
-    if (discountType === 'percentage' || discountType === 'percent') {
-      discount = Math.round((eligibleSubtotal * discountRate) / 100);
-    } else if (discountType === 'fixed') {
+    if (isFixedDiscount) {
       discount = discountRate;
+    } else {
+      discount = Math.round((eligibleSubtotal * discountRate) / 100);
     }
 
     if (maxDiscountValue && discount > maxDiscountValue) {

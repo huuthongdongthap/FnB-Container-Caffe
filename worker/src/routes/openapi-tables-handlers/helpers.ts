@@ -86,8 +86,16 @@ export function resolveOpenApiTablesTenant(
   if (mode === 'read') {
     return { ok: true, tenantId: resolvePublicTenantId(c) };
   }
-  const resolved = getTenantId(c) || 'default';
-  return { ok: true, tenantId: resolved === '*' || resolved.toLowerCase() === 'hq' ? 'default' : resolved };
+  const resolved = (getTenantId(c) || '').trim();
+  if (!resolved || resolved === '*' || resolved.toLowerCase() === 'hq') {
+    return {
+      ok: false,
+      response: typeof c.json === 'function'
+        ? c.json({ success: false, error: 'Forbidden: explicit tenant required for write', code: 'FORBIDDEN' }, 403)
+        : new Response(JSON.stringify({ success: false, error: 'Forbidden: explicit tenant required for write', code: 'FORBIDDEN' }), { status: 403 }),
+    };
+  }
+  return { ok: true, tenantId: resolved };
 }
 
 export function hasOpenApiTablesTenantMismatch(c: any): boolean {

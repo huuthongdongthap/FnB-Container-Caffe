@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { OrderBroadcaster } from '../../do/OrderBroadcaster';
 import { parseOrderBroadcast } from '../../do/order-broadcast-event';
 import {
@@ -240,7 +241,8 @@ describe('dispatchOrderBroadcast — workerd DurableObjectStub proxy compatibili
   });
 
   it('deploy-cloudflare.sh appends worker-local bin to PATH without shadowing earlier entries', () => {
-    const script = readFileSync(resolve(__dirname, '../../../../deploy-cloudflare.sh'), 'utf8');
+    const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
+    const script = readFileSync(resolve(repoRoot, 'deploy-cloudflare.sh'), 'utf8');
     expect(script).toContain('export PATH="${PATH}:${SCRIPT_DIR}/${WORKER_DIR}/node_modules/.bin"');
   });
 });

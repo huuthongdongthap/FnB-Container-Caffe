@@ -1,4 +1,4 @@
-import { invalidateClientSession, sessionErrorRequiresLogin } from './client-session';
+import { invalidateClientSession, readClientSession, sessionErrorRequiresLogin, storedValue } from './client-session';
 import { logger } from './logger';
 
 export const API_BASE = import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? '' : 'https://aura-space-worker.sadec-marketing-hub.workers.dev');
@@ -163,7 +163,22 @@ export async function apiFetch<T = unknown>(
     });
     const presentedToken = headers.Authorization?.replace(/^Bearer /, '');
     const publicAuthAction = /\/(?:auth|mobile)\/(?:login|register|bootstrap-owner|reset-password|forgot-password|verify-email)(?:[?]|$)/.test(path);
-    if (presentedToken && !publicAuthAction && sessionErrorRequiresLogin(res.status, body.code)) invalidateClientSession(presentedToken, message);
+    if (!publicAuthAction && sessionErrorRequiresLogin(res.status, body.code)) {
+      if (presentedToken) {
+        invalidateClientSession(presentedToken, message);
+      } else {
+        const hasTokenlessStoredUser =
+          !readClientSession().token &&
+          Boolean(
+            storedValue<unknown>('aura_auth_user', null) ||
+              storedValue<unknown>('aura_user_data', null) ||
+              storedValue<unknown>('mobile_user', null),
+          );
+        if (hasTokenlessStoredUser) {
+          invalidateClientSession(null, message);
+        }
+      }
+    }
     reportError(apiError, path, fetchOptions.method ?? 'GET', silent);
     throw apiError;
   }

@@ -15,6 +15,7 @@ export function RegisterForm() {
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [notice, setNotice] = useState<string | null>(null);
 
   const { register, loading, error, clearError } = useAuthStore();
   const navigate = useNavigate();
@@ -36,11 +37,13 @@ export function RegisterForm() {
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     clearError();
+    setNotice(null);
     if (!validate()) return;
-    await register(name.trim(), email.trim(), phone.trim(), password);
-    // register() calls fetchMe() internally — navigate if user is set
-    if (useAuthStore.getState().user) {
-      navigate('/admin/dashboard');
+    const outcome = await register(name.trim(), email.trim(), phone.trim(), password);
+    if (outcome.authenticated) {
+      navigate('/account');
+    } else if (outcome.message) {
+      setNotice(outcome.message);
     }
   }
 
@@ -51,6 +54,12 @@ export function RegisterForm() {
       {error && (
         <div className="rounded-md bg-red-500/10 border border-red-500/30 p-3 text-sm text-red-300" role="alert">
           {error}
+        </div>
+      )}
+
+      {notice && (
+        <div className="rounded-md bg-emerald-500/10 border border-emerald-400/30 p-3 text-sm text-emerald-200" role="status">
+          {notice}
         </div>
       )}
 

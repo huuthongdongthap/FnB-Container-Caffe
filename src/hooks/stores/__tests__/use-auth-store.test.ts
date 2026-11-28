@@ -58,14 +58,34 @@ describe('useAuthStore', () => {
   });
 
   /* ── register ── */
-  it('register(): calls fetchMe after successful POST', async () => {
+  it('register(): does not authenticate when the API returns no token', async () => {
     const fakeUser = { id: '2', name: 'New', email: 'new@b.com', role: 'customer' };
-    mockFetch(200, { user: fakeUser });
+    mockFetch(201, {
+      success: true,
+      message: 'Đăng ký thành công. Vui lòng kiểm tra email để xác thực.',
+      user: fakeUser,
+    });
 
-    await useAuthStore.getState().register('New', 'new@b.com', '0901234567', 'password');
+    const outcome = await useAuthStore.getState().register('New', 'new@b.com', '0901234567', 'password');
+
+    const s = useAuthStore.getState();
+    expect(s.user).toBeNull();
+    expect(localStorage.getItem('aura_auth_token')).toBeNull();
+    expect(localStorage.getItem('aura_auth_user')).toBeNull();
+    expect(outcome.authenticated).toBe(false);
+    expect(outcome.message).toContain('kiểm tra email');
+  });
+
+  it('register(): authenticates when the API returns a token', async () => {
+    const fakeUser = { id: '2', name: 'New', email: 'new@b.com', role: 'customer' };
+    mockFetch(201, { success: true, user: fakeUser, token: 'jwt-new' });
+
+    const outcome = await useAuthStore.getState().register('New', 'new@b.com', '0901234567', 'password');
 
     const s = useAuthStore.getState();
     expect(s.user).toEqual(fakeUser);
+    expect(localStorage.getItem('aura_auth_token')).toBe('jwt-new');
+    expect(outcome.authenticated).toBe(true);
   });
 
   it('register(): sets error on 409 duplicate email', async () => {

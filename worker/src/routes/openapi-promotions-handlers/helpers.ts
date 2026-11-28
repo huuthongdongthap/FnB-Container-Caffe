@@ -1,4 +1,11 @@
 import { getTenantId, isHQSuperAdmin, matchesTenantRow, resolvePublicTenantId } from '../../middleware/tenant';
+import {
+  firstNonZeroNumber,
+  normalizePromotionDiscountType,
+  normalizePromotionDiscountValue,
+  normalizePromotionUsageCount,
+  normalizePromotionUsageLimit,
+} from '../promotions-handlers/promotion-schema-normalize';
 
 export const PROMO_WRITE_ROLES = ['owner', 'manager', 'admin'];
 export const PROMO_READ_ROLES = ['owner', 'manager', 'supervisor', 'admin', 'staff', 'cashier', 'waiter'];
@@ -204,18 +211,23 @@ export async function writePromotionAuditLog(
 }
 
 export function mapPromotionRow(p: any) {
-  const rawDiscountType = p.discount_type === 'percent' ? 'percentage' : (p.discount_type ?? 'percentage');
-  const discountValue = Number(p.discount_value ?? p.percent ?? 0);
+  const normalizedType = normalizePromotionDiscountType(p);
+  const rawDiscountType =
+    p.discount_type === 'percent'
+      ? 'percentage'
+      : (p.discount_type ?? (normalizedType === 'fixed' ? 'fixed_amount' : 'percentage'));
+  const discountValue = normalizePromotionDiscountValue(p);
+  const maxUses = normalizePromotionUsageLimit(p);
   return {
     ...p,
     type: p.type ?? rawDiscountType,
     discountValue,
     discountType: rawDiscountType,
-    maxUses: p.max_uses ?? p.usage_limit ?? null,
-    currentUses: p.current_uses ?? p.used_count ?? p.usage_count ?? 0,
-    minOrderValue: p.min_order_value ?? p.min_order ?? null,
-    maxDiscountValue: p.max_discount_value ?? p.max_discount ?? null,
-    validFrom: p.valid_from ?? null,
+    maxUses: maxUses > 0 ? maxUses : null,
+    currentUses: normalizePromotionUsageCount(p),
+    minOrderValue: firstNonZeroNumber(p.min_order_value, p.min_order) || null,
+    maxDiscountValue: firstNonZeroNumber(p.max_discount_value, p.max_discount) || null,
+    validFrom: p.valid_from ?? p.starts_at ?? null,
     validTo: p.valid_to ?? p.expires_at ?? null,
     isActive: p.is_active,
     applicableItems: p.applicable_items ? JSON.parse(p.applicable_items) : null,

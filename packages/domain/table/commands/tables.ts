@@ -26,6 +26,13 @@ const TABLE_MUTATION_ROLES = new Set([
   'cashier',
 ]);
 
+const TABLE_DELETE_ROLES = new Set(['owner', 'admin', 'manager']);
+
+const ACTIVE_TABLE_SESSION_STATUS_SQL =
+  "('active', 'ordering', 'occupied', 'seated', 'paying', 'paid')";
+const RELEASABLE_TABLE_SESSION_STATUS_SQL =
+  "('active', 'ordering', 'occupied', 'seated')";
+
 function resolveTableRouteTenantId(c: any): string {
   const user = c.get?.('user') as { role?: string; tenantId?: string; tenant_id?: string } | undefined;
   const reqTenant = (
@@ -117,35 +124,40 @@ function verifyTableRouteTenant(
   return { ok: true, tenantId: isHqAdmin ? resolvedTenant : userTenant };
 }
 
-const tableMutationAuth: import('hono').MiddlewareHandler<{ Bindings: Env }> = async (c, next) => {
-  const existingUser = c.get('user') as { id?: string; role?: string; tenantId?: string } | undefined;
-  if (existingUser) {
-    if (!existingUser.role || !TABLE_MUTATION_ROLES.has(existingUser.role)) {
-      return c.json({ success: false, error: 'Không đủ quyền truy cập' }, 403);
+function createTableAuth(allowedRoles: Set<string>): import('hono').MiddlewareHandler<{ Bindings: Env }> {
+  return async (c, next) => {
+    const existingUser = c.get('user') as { id?: string; role?: string; tenantId?: string } | undefined;
+    if (existingUser) {
+      if (!existingUser.role || !allowedRoles.has(existingUser.role)) {
+        return c.json({ success: false, error: 'Không đủ quyền truy cập' }, 403);
+      }
+      const tenantCheck = verifyTableRouteTenant(c, 'write');
+      if (!tenantCheck.ok) {
+        return c.json({ success: false, error: 'Cross-tenant table mutation denied' }, 403);
+      }
+      await next();
+      return;
+    }
+    let passedAuth = false;
+    const authResponse = await requireAuth([...allowedRoles])(c, async () => {
+      passedAuth = true;
+    });
+    if (!passedAuth) {
+      if (!c.req.header('Authorization') && !c.env?.JWT_SECRET) {
+        return c.json({ success: false, error: 'Insufficient permissions for table mutation' }, 403);
+      }
+      return authResponse;
     }
     const tenantCheck = verifyTableRouteTenant(c, 'write');
     if (!tenantCheck.ok) {
       return c.json({ success: false, error: 'Cross-tenant table mutation denied' }, 403);
     }
     await next();
-    return;
-  }
-  let passedAuth = false;
-  const authResponse = await requireAuth([...TABLE_MUTATION_ROLES])(c, async () => {
-    passedAuth = true;
-  });
-  if (!passedAuth) {
-    if (!c.req.header('Authorization') && !c.env?.JWT_SECRET) {
-      return c.json({ success: false, error: 'Insufficient permissions for table mutation' }, 403);
-    }
-    return authResponse;
-  }
-  const tenantCheck = verifyTableRouteTenant(c, 'write');
-  if (!tenantCheck.ok) {
-    return c.json({ success: false, error: 'Cross-tenant table mutation denied' }, 403);
-  }
-  await next();
-};
+  };
+}
+
+const tableMutationAuth = createTableAuth(TABLE_MUTATION_ROLES);
+const tableAdminAuth = createTableAuth(TABLE_DELETE_ROLES);
 
 // GET /api/tables?zone=&status=
 tablesRouter.get('/', optionalAuth(), async (c) => {
@@ -300,10 +312,59 @@ tablesRouter.get('/:id', optionalAuth(), async (c, next) => {
   return c.json({ success: true, data: row });
 });
 
+async function hasActiveSessionOnTable(
+  db: Env['AURA_DB'],
+  tableId: string,
+  tenantId: string,
+  currentSessionId?: string | null
+): Promise<boolean> {
+  const cleanCurrent = typeof currentSessionId === 'string' && currentSessionId.trim() ? currentSessionId.trim() : '';
+  const idMatchClause = cleanCurrent ? '(table_id = ? OR id = ?)' : 'table_id = ?';
+  const idBinds = cleanCurrent ? [tableId, cleanCurrent] : [tableId];
+  const scopedTenant = tenantId === '*' ? 'default' : tenantId;
+  const baseWhere = `${idMatchClause} AND LOWER(COALESCE(status, 'active')) IN ${ACTIVE_TABLE_SESSION_STATUS_SQL}`;
+  try {
+    let row: { count?: number } | null = null;
+    if (tenantId && tenantId !== '*') {
+      try {
+        row = await db
+          .prepare(
+            `SELECT COUNT(*) as count FROM table_sessions
+             WHERE ${baseWhere}
+               AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+          )
+          .bind(...idBinds, scopedTenant)
+          .first<{ count?: number }>();
+      } catch (err) {
+        const msg = String(err);
+        if (/no such table:.*table_sessions/i.test(msg)) return false;
+        if (scopedTenant === 'default' && /no such column:.*tenant_id/i.test(msg)) {
+          row = await db
+            .prepare(`SELECT COUNT(*) as count FROM table_sessions WHERE ${baseWhere}`)
+            .bind(...idBinds)
+            .first<{ count?: number }>();
+        } else {
+          return true;
+        }
+      }
+    } else {
+      row = await db
+        .prepare(`SELECT COUNT(*) as count FROM table_sessions WHERE ${baseWhere}`)
+        .bind(...idBinds)
+        .first<{ count?: number }>();
+    }
+    return Number(row?.count ?? 0) > 0;
+  } catch (err) {
+    if (/no such table:.*table_sessions/i.test(String(err))) return false;
+    return true;
+  }
+}
+
 async function hasUnpaidActiveOrderOnTable(
   db: Env['AURA_DB'],
   tableId: string,
-  tenantId: string
+  tenantId: string,
+  tableMeta?: { current_session_id?: string | null; table_number?: string | number | null }
 ): Promise<boolean> {
   const isOrderRowUnpaid = (row: Record<string, unknown> | null | undefined): boolean => {
     if (!row || typeof row !== 'object') return false;
@@ -317,46 +378,133 @@ async function hasUnpaidActiveOrderOnTable(
     const payStatus = String(row.payment_status ?? 'unpaid').trim().toLowerCase();
     return !['paid', 'completed', 'refunded', 'cancelled', 'canceled', 'failed', 'expired'].includes(payStatus);
   };
-  const activeUnpaidWhere =
-    "table_id = ? AND LOWER(TRIM(COALESCE(status, 'pending'))) NOT IN ('completed', 'cancelled', 'canceled', 'rejected', 'failed', 'expired', 'refunded') AND LOWER(TRIM(COALESCE(payment_status, 'unpaid'))) NOT IN ('paid', 'completed', 'refunded', 'cancelled', 'canceled', 'failed', 'expired')";
+  const unpaidStatusClause =
+    "LOWER(TRIM(COALESCE(status, 'pending'))) NOT IN ('completed', 'cancelled', 'canceled', 'rejected', 'failed', 'expired', 'refunded') AND LOWER(TRIM(COALESCE(payment_status, 'unpaid'))) NOT IN ('paid', 'completed', 'refunded', 'cancelled', 'canceled', 'failed', 'expired')";
   const scopedTenant = tenantId === '*' ? 'default' : tenantId;
-  try {
-    let res: { results?: Array<Record<string, unknown>> } | null = null;
-    if (tenantId && tenantId !== '*') {
-      try {
-        res = await db
-          .prepare(
-            `SELECT id, status, payment_status FROM orders
-             WHERE ${activeUnpaidWhere}
-               AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
-             LIMIT 1`
-          )
-          .bind(tableId, scopedTenant)
-          .all<Record<string, unknown>>();
-      } catch (err) {
-        const msg = String(err);
-        if (/no such table:.*orders/i.test(msg)) return false;
-        if (scopedTenant === 'default' && /no such column:.*tenant_id/i.test(msg)) {
+
+  const queryUnpaidByPredicate = async (
+    predicateSql: string,
+    predicateBinds: unknown[],
+    optionalColPattern?: RegExp
+  ): Promise<boolean> => {
+    const whereSql = `${predicateSql} AND ${unpaidStatusClause}`;
+    try {
+      let res: { results?: Array<Record<string, unknown>> } | null = null;
+      if (tenantId && tenantId !== '*') {
+        try {
           res = await db
-            .prepare(`SELECT id, status, payment_status FROM orders WHERE ${activeUnpaidWhere} LIMIT 1`)
-            .bind(tableId)
+            .prepare(
+              `SELECT id, status, payment_status FROM orders
+               WHERE ${whereSql}
+                 AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+               LIMIT 1`
+            )
+            .bind(...predicateBinds, scopedTenant)
             .all<Record<string, unknown>>();
-        } else {
-          // Fail closed on unexpected DB errors so unpaid active orders cannot be orphaned.
-          return true;
+        } catch (err) {
+          const msg = String(err);
+          if (/no such table:.*orders/i.test(msg)) return false;
+          if (optionalColPattern && optionalColPattern.test(msg)) return false;
+          if (scopedTenant === 'default' && /no such column:.*tenant_id/i.test(msg)) {
+            res = await db
+              .prepare(`SELECT id, status, payment_status FROM orders WHERE ${whereSql} LIMIT 1`)
+              .bind(...predicateBinds)
+              .all<Record<string, unknown>>();
+          } else {
+            // Fail closed on unexpected DB errors so unpaid active orders cannot be orphaned.
+            return true;
+          }
         }
+      } else {
+        res = await db
+          .prepare(`SELECT id, status, payment_status FROM orders WHERE ${whereSql} LIMIT 1`)
+          .bind(...predicateBinds)
+          .all<Record<string, unknown>>();
       }
-    } else {
-      res = await db
-        .prepare(`SELECT id, status, payment_status FROM orders WHERE ${activeUnpaidWhere} LIMIT 1`)
-        .bind(tableId)
-        .all<Record<string, unknown>>();
+      return (res?.results || []).some(isOrderRowUnpaid);
+    } catch (err) {
+      const msg = String(err);
+      if (/no such table:.*orders/i.test(msg)) return false;
+      if (optionalColPattern && optionalColPattern.test(msg)) return false;
+      return true;
     }
-    return (res?.results || []).some(isOrderRowUnpaid);
-  } catch (err) {
-    if (/no such table:.*orders/i.test(String(err))) return false;
+  };
+
+  if (await queryUnpaidByPredicate('table_id = ?', [tableId])) {
     return true;
   }
+
+  // Also check unpaid active orders linked via active table_sessions.id or cafe_tables.current_session_id
+  const sessionIds = new Set<string>();
+  if (typeof tableMeta?.current_session_id === 'string' && tableMeta.current_session_id.trim()) {
+    sessionIds.add(tableMeta.current_session_id.trim());
+  }
+  try {
+    const sessQuery =
+      tenantId && tenantId !== '*'
+        ? db
+            .prepare(
+              `SELECT id FROM table_sessions
+               WHERE table_id = ?
+                 AND LOWER(COALESCE(status, 'active')) IN ${ACTIVE_TABLE_SESSION_STATUS_SQL}
+                 AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+            )
+            .bind(tableId, scopedTenant)
+        : db
+            .prepare(
+              `SELECT id FROM table_sessions
+               WHERE table_id = ?
+                 AND LOWER(COALESCE(status, 'active')) IN ${ACTIVE_TABLE_SESSION_STATUS_SQL}`
+            )
+            .bind(tableId);
+    const sessRes = await sessQuery.all<{ id?: string }>();
+    for (const r of sessRes.results || []) {
+      if (typeof r?.id === 'string' && r.id.trim()) {
+        sessionIds.add(r.id.trim());
+      }
+    }
+  } catch {
+    // table_sessions may be absent in minimal test schemas
+  }
+  if (sessionIds.size > 0) {
+    const ids = [...sessionIds];
+    const placeholders = ids.map(() => '?').join(', ');
+    if (
+      await queryUnpaidByPredicate(
+        `session_id IN (${placeholders})`,
+        ids,
+        /no such column:.*session_id/i
+      )
+    ) {
+      return true;
+    }
+  }
+
+  // Also check unpaid active orders linked via table_number (when table_id was not populated)
+  const rawTableNum =
+    tableMeta?.table_number !== undefined && tableMeta?.table_number !== null
+      ? String(tableMeta.table_number).trim()
+      : '';
+  if (rawTableNum) {
+    const tableNumCandidates = new Set<string>([rawTableNum]);
+    const numericVal = Number(rawTableNum);
+    if (Number.isInteger(numericVal) && String(numericVal) !== rawTableNum) {
+      tableNumCandidates.add(String(numericVal));
+    }
+    const candidates = [...tableNumCandidates];
+    const placeholders = candidates.map(() => '?').join(', ');
+    if (
+      await queryUnpaidByPredicate(
+        `table_number IS NOT NULL AND TRIM(CAST(table_number AS TEXT)) IN (${placeholders})`,
+        candidates,
+        /no such column:.*table_number/i
+      )
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 // PATCH helper — read current row then update status, returning the row pre-update.
@@ -385,7 +533,13 @@ async function updateTable(db: Env['AURA_DB'], id: string, status: string, tenan
     : (table.tenant_id && String(table.tenant_id).trim() && String(table.tenant_id).trim() !== '*' && String(table.tenant_id).trim().toLowerCase() !== 'hq'
         ? String(table.tenant_id).trim()
         : '*');
-  if ((normalizedTarget === 'Available' || normalizedTarget === 'Reserved') && (await hasUnpaidActiveOrderOnTable(db, id, effectiveTableTenant))) {
+  if (
+    (normalizedTarget === 'Available' || normalizedTarget === 'Reserved') &&
+    (await hasUnpaidActiveOrderOnTable(db, id, effectiveTableTenant, {
+      current_session_id: (table as unknown as Record<string, unknown>).current_session_id as string | null | undefined,
+      table_number: (table as unknown as Record<string, unknown>).table_number as string | number | null | undefined,
+    }))
+  ) {
     return 'UNPAID_ORDER';
   }
   const targetTableName = useLegacyTable ? 'tables' : 'cafe_tables';
@@ -425,34 +579,54 @@ async function updateTable(db: Env['AURA_DB'], id: string, status: string, tenan
   if (normalizedTarget === 'Occupied' && !useLegacyTable) {
     const sessTenant = effectiveTableTenant !== '*' ? effectiveTableTenant : 'default';
     try {
-      const existingSess = await db
-        .prepare("SELECT id FROM table_sessions WHERE table_id = ? AND LOWER(COALESCE(status, '')) IN ('active', 'ordering', 'occupied', 'seated') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1")
-        .bind(id, sessTenant)
-        .first<{ id?: string }>()
-        .catch(() => null);
-      let sessId = existingSess?.id ? String(existingSess.id) : '';
-      let sessionReady = Boolean(sessId);
-      if (!sessId) {
-        const rand = new Uint8Array(3);
-        crypto.getRandomValues(rand);
-        sessId = `ts_${Date.now()}_${Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('')}`;
-        const nowIso = new Date().toISOString();
-        const inserted = await db
-          .prepare("INSERT INTO table_sessions (id, table_id, status, tenant_id, started_at, created_at, updated_at) VALUES (?, ?, 'active', ?, ?, ?, ?)")
-          .bind(sessId, id, sessTenant, nowIso, nowIso, nowIso)
-          .run()
-          .then(() => true)
-          .catch(() =>
-            db
-              .prepare("INSERT INTO table_sessions (id, table_id, status, tenant_id) VALUES (?, ?, 'active', ?)")
-              .bind(sessId, id, sessTenant)
-              .run()
-              .then(() => true)
-              .catch(() => false)
-          );
-        sessionReady = inserted;
+      const rand = new Uint8Array(3);
+      crypto.getRandomValues(rand);
+      const candidateSessId = `ts_${Date.now()}_${Array.from(rand, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+      const nowIso = new Date().toISOString();
+      const notExistsGuard = `NOT EXISTS (
+        SELECT 1 FROM table_sessions s
+        WHERE s.table_id = ?
+          AND LOWER(COALESCE(s.status, 'active')) IN ${ACTIVE_TABLE_SESSION_STATUS_SQL}
+          AND COALESCE(NULLIF(TRIM(s.tenant_id), ''), 'default') = ?
+      )`;
+      // Atomically claim an active table session only if none exists (including paying/paid).
+      const insertResult = await db
+        .prepare(
+          `INSERT INTO table_sessions (id, table_id, status, tenant_id, started_at, created_at, updated_at)
+           SELECT ?, ?, 'active', ?, ?, ?, ?
+           WHERE ${notExistsGuard}`
+        )
+        .bind(candidateSessId, id, sessTenant, nowIso, nowIso, nowIso, id, sessTenant)
+        .run()
+        .catch(() =>
+          db
+            .prepare(
+              `INSERT INTO table_sessions (id, table_id, status, tenant_id)
+               SELECT ?, ?, 'active', ?
+               WHERE ${notExistsGuard}`
+            )
+            .bind(candidateSessId, id, sessTenant, id, sessTenant)
+            .run()
+            .catch(() => null)
+        );
+      let sessId = '';
+      if (insertResult && Number(insertResult.meta?.changes ?? 0) > 0) {
+        sessId = candidateSessId;
+      } else {
+        const existingSess = await db
+          .prepare(
+            `SELECT id FROM table_sessions
+             WHERE table_id = ?
+               AND LOWER(COALESCE(status, 'active')) IN ${ACTIVE_TABLE_SESSION_STATUS_SQL}
+               AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+             LIMIT 1`
+          )
+          .bind(id, sessTenant)
+          .first<{ id?: string }>()
+          .catch(() => null);
+        sessId = existingSess?.id ? String(existingSess.id) : '';
       }
-      if (sessionReady && sessId) {
+      if (sessId) {
         if (effectiveTableTenant !== '*') {
           const tblTenantClause = effectiveTableTenant === 'default'
             ? "AND (tenant_id IS NULL OR TRIM(tenant_id) = '' OR tenant_id = ?)"
@@ -496,30 +670,30 @@ async function updateTable(db: Env['AURA_DB'], id: string, status: string, tenan
     try {
       if (effectiveTableTenant !== '*') {
         await db
-          .prepare("UPDATE table_sessions SET status = 'closed', closed_at = ?, updated_at = ? WHERE table_id = ? AND status IN ('active', 'occupied', 'seated', 'ordering') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
+          .prepare(`UPDATE table_sessions SET status = 'closed', closed_at = ?, updated_at = ? WHERE table_id = ? AND LOWER(COALESCE(status, '')) IN ${RELEASABLE_TABLE_SESSION_STATUS_SQL} AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`)
           .bind(now, now, id, effectiveTableTenant)
           .run()
           .catch(() =>
             db
-              .prepare("UPDATE table_sessions SET status = 'closed', closed_at = ? WHERE table_id = ? AND status IN ('active', 'occupied', 'seated', 'ordering') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
+              .prepare(`UPDATE table_sessions SET status = 'closed', closed_at = ? WHERE table_id = ? AND LOWER(COALESCE(status, '')) IN ${RELEASABLE_TABLE_SESSION_STATUS_SQL} AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`)
               .bind(now, id, effectiveTableTenant)
               .run()
           )
           .catch(() =>
             db
-              .prepare("UPDATE table_sessions SET status = 'completed', ended_at = ? WHERE table_id = ? AND status IN ('active', 'occupied', 'seated', 'ordering', 'paying', 'paid') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
+              .prepare(`UPDATE table_sessions SET status = 'completed', ended_at = ? WHERE table_id = ? AND LOWER(COALESCE(status, '')) IN ${RELEASABLE_TABLE_SESSION_STATUS_SQL} AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`)
               .bind(now, id, effectiveTableTenant)
               .run()
           )
           .catch(() => {
             if (effectiveTableTenant === 'default') {
               return db
-                .prepare("UPDATE table_sessions SET status = 'closed', closed_at = ? WHERE table_id = ? AND status IN ('active', 'occupied', 'seated', 'ordering')")
+                .prepare(`UPDATE table_sessions SET status = 'closed', closed_at = ? WHERE table_id = ? AND LOWER(COALESCE(status, '')) IN ${RELEASABLE_TABLE_SESSION_STATUS_SQL}`)
                 .bind(now, id)
                 .run()
                 .catch(() =>
                   db
-                    .prepare("UPDATE table_sessions SET status = 'completed', ended_at = ? WHERE table_id = ? AND status IN ('active', 'occupied', 'seated', 'ordering', 'paying', 'paid')")
+                    .prepare(`UPDATE table_sessions SET status = 'completed', ended_at = ? WHERE table_id = ? AND LOWER(COALESCE(status, '')) IN ${RELEASABLE_TABLE_SESSION_STATUS_SQL}`)
                     .bind(now, id)
                     .run()
                 );
@@ -527,18 +701,18 @@ async function updateTable(db: Env['AURA_DB'], id: string, status: string, tenan
           });
       } else {
         await db
-          .prepare("UPDATE table_sessions SET status = 'closed', closed_at = ?, updated_at = ? WHERE table_id = ? AND status IN ('active', 'occupied', 'seated', 'ordering')")
+          .prepare(`UPDATE table_sessions SET status = 'closed', closed_at = ?, updated_at = ? WHERE table_id = ? AND LOWER(COALESCE(status, '')) IN ${RELEASABLE_TABLE_SESSION_STATUS_SQL}`)
           .bind(now, now, id)
           .run()
           .catch(() =>
             db
-              .prepare("UPDATE table_sessions SET status = 'closed', closed_at = ? WHERE table_id = ? AND status IN ('active', 'occupied', 'seated', 'ordering')")
+              .prepare(`UPDATE table_sessions SET status = 'closed', closed_at = ? WHERE table_id = ? AND LOWER(COALESCE(status, '')) IN ${RELEASABLE_TABLE_SESSION_STATUS_SQL}`)
               .bind(now, id)
               .run()
           )
           .catch(() =>
             db
-              .prepare("UPDATE table_sessions SET status = 'completed', ended_at = ? WHERE table_id = ? AND status IN ('active', 'occupied', 'seated', 'ordering', 'paying', 'paid')")
+              .prepare(`UPDATE table_sessions SET status = 'completed', ended_at = ? WHERE table_id = ? AND LOWER(COALESCE(status, '')) IN ${RELEASABLE_TABLE_SESSION_STATUS_SQL}`)
               .bind(now, id)
               .run()
           );
@@ -830,8 +1004,8 @@ tablesRouter.patch('/:id', tableMutationAuth, audit('table_status_change'), asyn
   });
 });
 
-// DELETE /api/tables/:id — delete table (staff/manager-only)
-tablesRouter.delete('/:id', tableMutationAuth, audit('table_delete'), async (c) => {
+// DELETE /api/tables/:id — delete table (owner/admin/manager-only)
+tablesRouter.delete('/:id', tableAdminAuth, audit('table_delete'), async (c) => {
   const db = c.env.AURA_DB;
   const id = c.req.param('id');
   const tenantId = resolveTableRouteTenantId(c).trim() || 'default';
@@ -839,12 +1013,37 @@ tablesRouter.delete('/:id', tableMutationAuth, audit('table_delete'), async (c) 
   if (!existing || !matchesTenantRow(existing as unknown as Record<string, unknown>, tenantId)) {
     return c.json({ success: false, error: 'Table not found' }, 404);
   }
+  const existingRecord = existing as unknown as Record<string, unknown>;
   const effectiveTableTenant = tenantId !== '*' && tenantId.toLowerCase() !== 'hq'
     ? tenantId
-    : ('tenant_id' in existing && typeof (existing as unknown as Record<string, unknown>).tenant_id === 'string' && String((existing as unknown as Record<string, unknown>).tenant_id).trim() && String((existing as unknown as Record<string, unknown>).tenant_id).trim() !== '*' && String((existing as unknown as Record<string, unknown>).tenant_id).trim().toLowerCase() !== 'hq'
-        ? String((existing as unknown as Record<string, unknown>).tenant_id).trim()
+    : ('tenant_id' in existing && typeof existingRecord.tenant_id === 'string' && existingRecord.tenant_id.trim() && existingRecord.tenant_id.trim() !== '*' && existingRecord.tenant_id.trim().toLowerCase() !== 'hq'
+        ? existingRecord.tenant_id.trim()
         : '*');
-  if (await hasUnpaidActiveOrderOnTable(db, id, effectiveTableTenant)) {
+  if (normalizeTableStatus(existing.status) === 'Occupied') {
+    return c.json(
+      { success: false, error: 'Cannot delete an occupied table' },
+      409
+    );
+  }
+  if (
+    await hasActiveSessionOnTable(
+      db,
+      id,
+      effectiveTableTenant,
+      existingRecord.current_session_id as string | null | undefined
+    )
+  ) {
+    return c.json(
+      { success: false, error: 'Cannot delete table with an active session' },
+      409
+    );
+  }
+  if (
+    await hasUnpaidActiveOrderOnTable(db, id, effectiveTableTenant, {
+      current_session_id: existingRecord.current_session_id as string | null | undefined,
+      table_number: existingRecord.table_number as string | number | null | undefined,
+    })
+  ) {
     return c.json(
       { success: false, error: 'Cannot delete table while an active unpaid order exists on this table' },
       409

@@ -4,7 +4,11 @@ import type { Env } from '../../types/env';
 import { PromotionRoutes } from '../../schemas/promotions';
 import { getDatabase } from '../../lib/db';
 import { getTenantId, matchesTenantRow } from '../../middleware/tenant';
-import { PROMO_READ_ROLES, verifyOpenApiPromoTenant } from './helpers';
+import { PROMO_READ_ROLES, mapPromotionRow, verifyOpenApiPromoTenant } from './helpers';
+import {
+  normalizePromotionDiscountType,
+  normalizePromotionDiscountValue,
+} from '../promotions-handlers/promotion-schema-normalize';
 
 const PROMO_ADMIN_ROLES = ['owner', 'manager', 'supervisor', 'admin'];
 
@@ -38,7 +42,8 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     }
 
     const nowDate = new Date(now);
-    const validFrom = promotion.valid_from ? new Date(promotion.valid_from) : null;
+    const validFromRaw = promotion.valid_from ?? promotion.starts_at ?? null;
+    const validFrom = validFromRaw ? new Date(validFromRaw) : null;
     const validToRaw = promotion.valid_to ?? promotion.expires_at ?? null;
     const validTo = validToRaw ? new Date(validToRaw) : null;
     if (validFrom && validFrom > nowDate) {
@@ -173,16 +178,16 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       return c.json({ success: false, error: 'Order does not meet promotion minimum value' }, 400);
     }
 
-    const rawDiscountType = String(promotion.discount_type ?? promotion.type ?? '').toLowerCase();
-    const promoDiscountVal = Number(promotion.discount_value ?? promotion.value ?? promotion.percent ?? 0);
+    const isFixedDiscount = normalizePromotionDiscountType(promotion) === 'fixed';
+    const promoDiscountVal = normalizePromotionDiscountValue(promotion);
     const maxDiscountCap = Number(
       promotion.max_discount_value ?? promotion.max_discount_amount ?? promotion.max_discount ?? 0
     );
     if (promoDiscountVal > 0) {
       let maxAllowedDiscount = Infinity;
-      if (rawDiscountType === 'fixed' || rawDiscountType === 'fixed_amount' || rawDiscountType === 'amount') {
+      if (isFixedDiscount) {
         maxAllowedDiscount = promoDiscountVal;
-      } else if (rawDiscountType === 'percentage' || rawDiscountType === 'percent') {
+      } else {
         if (hasOrderAmount && orderBaseAmount >= 0) {
           maxAllowedDiscount = Math.round((orderBaseAmount * promoDiscountVal) / 100);
         } else if (maxDiscountCap > 0) {
@@ -344,29 +349,15 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     }
 
     const updatedPromotion = (await db.prepare('SELECT * FROM promotions WHERE id = ?').bind(body.promotionId).first()) as any;
+    const mappedUpdated = mapPromotionRow(updatedPromotion!);
 
     return c.json({
       success: true,
       data: {
         usageId,
-        promotion: {
-          ...updatedPromotion!,
-          discountValue: updatedPromotion!.discount_value,
-          discountType: updatedPromotion!.discount_type,
-          maxUses: updatedPromotion!.max_uses,
-          currentUses: updatedPromotion!.current_uses,
-          minOrderValue: updatedPromotion!.min_order_value,
-          maxDiscountValue: updatedPromotion!.max_discount_value,
-          validFrom: updatedPromotion!.valid_from,
-          validTo: updatedPromotion!.valid_to,
-          isActive: updatedPromotion!.is_active,
-          applicableItems: updatedPromotion!.applicable_items ? JSON.parse(updatedPromotion!.applicable_items) : null,
-          excludedItems: updatedPromotion!.excluded_items ? JSON.parse(updatedPromotion!.excluded_items) : null,
-          createdAt: updatedPromotion!.created_at,
-          updatedAt: updatedPromotion!.updated_at,
-        },
+        promotion: mappedUpdated,
         discountAmount: body.discountAmount,
-        remainingUses: updatedPromotion!.max_uses ? updatedPromotion!.max_uses - updatedPromotion!.current_uses : null,
+        remainingUses: mappedUpdated.maxUses !== null ? Math.max(0, mappedUpdated.maxUses - mappedUpdated.currentUses) : null,
       },
     });
   });
@@ -441,20 +432,7 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
           .map((p: any) => {
             const st = usageStatsByPromo.get(String(p.id)) || { count: 0, discount: 0 };
             return {
-              ...p,
-              discountValue: p.discount_value,
-              discountType: p.discount_type,
-              maxUses: p.max_uses,
-              currentUses: p.current_uses,
-              minOrderValue: p.min_order_value,
-              maxDiscountValue: p.max_discount_value,
-              validFrom: p.valid_from,
-              validTo: p.valid_to,
-              isActive: p.is_active,
-              applicableItems: p.applicable_items ? JSON.parse(p.applicable_items) : null,
-              excludedItems: p.excluded_items ? JSON.parse(p.excluded_items) : null,
-              createdAt: p.created_at,
-              updatedAt: p.updated_at,
+              ...mapPromotionRow(p),
               totalDiscount: st.discount,
               usageCount: st.count,
             };
@@ -535,20 +513,7 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
           return acc;
         }, {}),
         topPromotions: (topPromotions.results || []).map((p: any) => ({
-          ...p,
-          discountValue: p.discount_value,
-          discountType: p.discount_type,
-          maxUses: p.max_uses,
-          currentUses: p.current_uses,
-          minOrderValue: p.min_order_value,
-          maxDiscountValue: p.max_discount_value,
-          validFrom: p.valid_from,
-          validTo: p.valid_to,
-          isActive: p.is_active,
-          applicableItems: p.applicable_items ? JSON.parse(p.applicable_items) : null,
-          excludedItems: p.excluded_items ? JSON.parse(p.excluded_items) : null,
-          createdAt: p.created_at,
-          updatedAt: p.updated_at,
+          ...mapPromotionRow(p),
           totalDiscount: p.total_discount,
           usageCount: p.usage_count,
         })),

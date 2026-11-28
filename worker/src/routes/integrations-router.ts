@@ -20,6 +20,17 @@ import { createFrigateRoutes } from './integrations/frigate';
 import { createWifiRoutes } from './wifi';
 import type { Env } from '../types/env';
 
+/**
+ * Public integration endpoints are reachable without a session, so the tenant
+ * must come from the Host verified by `hostTenantMiddleware` instead of the
+ * session resolver (which would silently fall back to the flagship store).
+ */
+function resolveGuestTenant(c: import('hono').Context<{ Bindings: Env }>): string | undefined {
+  const hostTenant = String(c.get('hostTenantId' as never) ?? '').trim();
+  if (hostTenant && hostTenant !== '*' && hostTenant.toLowerCase() !== 'hq') return hostTenant;
+  return undefined;
+}
+
 export function registerIntegrationRoutes(app: Hono<{ Bindings: Env }>): void {
   // ERPNext Integration (register specific sub-routes before catch-all /api/erpnext/*)
   app.use('/api/erpnext/*', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin']));
@@ -39,22 +50,27 @@ export function registerIntegrationRoutes(app: Hono<{ Bindings: Env }>): void {
     handleErpnextPosRequest(
       c.req.raw,
       c.env as unknown as Record<string, unknown>,
-      c.get('user') ? getTenantId(c) : undefined,
+      c.get('user') ? getTenantId(c) : resolveGuestTenant(c),
     )
   );
   app.use('/api/erpnext-invoices/*', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin']));
   app.all('/api/erpnext-invoices/*', (c) => handleErpnextInvoicesRequest(c.req.raw, c.env as unknown as Record<string, unknown>, getTenantId(c)));
-  app.get('/api/public/products/:productId/availability', (c) => {
+  app.get('/api/public/products/:productId/availability', async (c) => {
     const productId = String(c.req.param('productId') || '').trim();
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(productId)) {
       return c.json({ success: false, error: 'Invalid product ID' }, 400);
     }
     const safeProductId = encodeURIComponent(productId);
-    return handleErpnextPosRequest(
+    const response = await handleErpnextPosRequest(
       new Request(`https://internal/api/erpnext-pos/products/${safeProductId}/availability`, c.req.raw),
       c.env as unknown as Record<string, unknown>,
-      getTenantId(c)
+      c.get('user') ? getTenantId(c) : resolveGuestTenant(c)
     );
+    // Tenant depends on the Host, so shared caches must key on it as well.
+    const headers = new Headers(response.headers);
+    const existingVary = headers.get('Vary');
+    headers.set('Vary', existingVary ? `${existingVary}, Host` : 'Host');
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   });
 
   // Mixpost, Mautic, Zalo, Integrations

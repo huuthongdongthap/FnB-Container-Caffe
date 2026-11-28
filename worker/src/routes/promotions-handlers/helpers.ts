@@ -1,4 +1,9 @@
 import { getTenantId, isHQSuperAdmin, matchesTenantRow, resolvePublicTenantId } from '../../middleware/tenant';
+import {
+  normalizePromotionDiscountType,
+  normalizePromotionUsageCount,
+  normalizePromotionUsageLimit,
+} from './promotion-schema-normalize';
 import type { CreatePromotionInput } from './types';
 
 export function normalizePromoPhone(raw: string): string {
@@ -69,16 +74,18 @@ export function isPubliclyActivePromotion(
   if (promo.is_active === false || Number(promo.is_active ?? 1) !== 1) {
     return false;
   }
-  if (typeof promo.starts_at === 'string' && promo.starts_at.trim()) {
-    const startMs = Date.parse(promo.starts_at.trim());
+  const startRaw = promo.starts_at ?? promo.valid_from;
+  if (typeof startRaw === 'string' && startRaw.trim()) {
+    const startMs = Date.parse(startRaw.trim());
     if (!Number.isNaN(startMs) && startMs > nowMs) return false;
   }
-  if (typeof promo.expires_at === 'string' && promo.expires_at.trim()) {
-    const endMs = Date.parse(promo.expires_at.trim());
+  const endRaw = promo.expires_at ?? promo.valid_to;
+  if (typeof endRaw === 'string' && endRaw.trim()) {
+    const endMs = Date.parse(endRaw.trim());
     if (!Number.isNaN(endMs) && endMs < nowMs) return false;
   }
-  const usageLimit = Number(promo.usage_limit ?? 0);
-  const usageCount = Number(promo.usage_count ?? 0);
+  const usageLimit = normalizePromotionUsageLimit(promo);
+  const usageCount = normalizePromotionUsageCount(promo);
   if (Number.isFinite(usageLimit) && usageLimit > 0 && usageCount >= usageLimit) {
     return false;
   }
@@ -123,30 +130,54 @@ export function validatePromotionNumericAndDateBounds(
   existing?: Record<string, unknown> | null,
   requirePercent = false,
 ): string | null {
-  if (requirePercent) {
-    if (typeof body.percent !== 'number' || !Number.isFinite(body.percent) || body.percent <= 0 || body.percent > 100) {
-      return 'Phần trăm giảm phải từ 1-100';
+  const raw = body as Record<string, unknown>;
+  const hasExplicitType = raw.discount_type !== undefined || raw.type !== undefined;
+  const isFixed = hasExplicitType
+    ? normalizePromotionDiscountType(raw) === 'fixed'
+    : normalizePromotionDiscountType(existing) === 'fixed';
+  const rawFixedVal = raw.discount_value ?? raw.value;
+
+  if (isFixed) {
+    if (requirePercent || rawFixedVal !== undefined) {
+      if (typeof rawFixedVal !== 'number' || !Number.isFinite(rawFixedVal) || rawFixedVal <= 0) {
+        return 'Giá trị giảm cố định phải > 0';
+      }
     }
-  } else if (body.percent !== undefined) {
-    if (typeof body.percent !== 'number' || !Number.isFinite(body.percent) || body.percent <= 0 || body.percent > 100) {
-      return 'Phần trăm giảm phải từ 1-100';
+    if (body.percent !== undefined && body.percent !== null) {
+      if (typeof body.percent !== 'number' || !Number.isFinite(body.percent) || body.percent < 0 || body.percent > 100) {
+        return 'Phần trăm giảm phải từ 0-100';
+      }
+    }
+  } else {
+    const effectivePercent = body.percent ?? (typeof rawFixedVal === 'number' ? rawFixedVal : undefined);
+    if (requirePercent) {
+      if (typeof effectivePercent !== 'number' || !Number.isFinite(effectivePercent) || effectivePercent <= 0 || effectivePercent > 100) {
+        return 'Phần trăm giảm phải từ 1-100';
+      }
+    } else if (body.percent !== undefined || rawFixedVal !== undefined) {
+      if (typeof effectivePercent !== 'number' || !Number.isFinite(effectivePercent) || effectivePercent <= 0 || effectivePercent > 100) {
+        return 'Phần trăm giảm phải từ 1-100';
+      }
     }
   }
 
-  if (body.min_order !== undefined && body.min_order !== null) {
-    if (typeof body.min_order !== 'number' || !Number.isFinite(body.min_order) || body.min_order < 0) {
+  const minOrder = body.min_order ?? (raw.min_order_value as number | null | undefined);
+  if (minOrder !== undefined && minOrder !== null) {
+    if (typeof minOrder !== 'number' || !Number.isFinite(minOrder) || minOrder < 0) {
       return 'Giá trị đơn hàng tối thiểu phải >= 0';
     }
   }
 
-  if (body.max_discount !== undefined && body.max_discount !== null) {
-    if (typeof body.max_discount !== 'number' || !Number.isFinite(body.max_discount) || body.max_discount < 0) {
+  const maxDiscount = body.max_discount ?? (raw.max_discount_value as number | null | undefined);
+  if (maxDiscount !== undefined && maxDiscount !== null) {
+    if (typeof maxDiscount !== 'number' || !Number.isFinite(maxDiscount) || maxDiscount < 0) {
       return 'Mức giảm tối đa phải >= 0';
     }
   }
 
-  if (body.usage_limit !== undefined && body.usage_limit !== null) {
-    if (typeof body.usage_limit !== 'number' || !Number.isFinite(body.usage_limit) || body.usage_limit < 0) {
+  const usageLimit = body.usage_limit ?? (raw.max_uses as number | null | undefined);
+  if (usageLimit !== undefined && usageLimit !== null) {
+    if (typeof usageLimit !== 'number' || !Number.isFinite(usageLimit) || usageLimit < 0) {
       return 'Giới hạn lượt dùng phải >= 0';
     }
   }
@@ -154,11 +185,15 @@ export function validatePromotionNumericAndDateBounds(
   const effectiveStartsAt =
     body.starts_at !== undefined
       ? body.starts_at
-      : (existing?.starts_at as string | null | undefined);
+      : raw.valid_from !== undefined
+        ? (raw.valid_from as string | null | undefined)
+        : ((existing?.starts_at ?? existing?.valid_from) as string | null | undefined);
   const effectiveExpiresAt =
     body.expires_at !== undefined
       ? body.expires_at
-      : (existing?.expires_at as string | null | undefined);
+      : raw.valid_to !== undefined
+        ? (raw.valid_to as string | null | undefined)
+        : ((existing?.expires_at ?? existing?.valid_to) as string | null | undefined);
 
   if (
     typeof effectiveStartsAt === 'string' &&

@@ -44,6 +44,12 @@ function getTenantId(c: {
     }
     return normalized;
   }
+  // Guests resolve from the middleware-verified Host first (custom domain /
+  // platform subdomain / /s/:slug), then the deployment-bound pilot store.
+  const hostTenant = typeof c?.get === 'function' ? String(c.get('hostTenantId') ?? '').trim() : '';
+  if (hostTenant && hostTenant !== '*' && hostTenant.toLowerCase() !== 'hq') {
+    return hostTenant;
+  }
   try {
     return resolvePilotStore(c.env);
   } catch {
@@ -400,7 +406,18 @@ reviewsRouter.post('/', optionalAuth(), async(c) => {
     ).bind(id, persistedOrderId, rating, data.comment || '', data.customer_name || 'Anonymous', now).run();
   }
 
-  const row = await db.prepare('SELECT * FROM reviews WHERE id = ?').bind(id).first<ReviewRecord>();
+  const REVIEW_PUBLIC_COLS = 'id, order_id, rating, comment, customer_name, tenant_id, created_at';
+  const REVIEW_PUBLIC_COLS_LEGACY = 'id, order_id, rating, comment, customer_name, created_at';
+  const row = await db
+    .prepare(`SELECT ${REVIEW_PUBLIC_COLS} FROM reviews WHERE id = ?`)
+    .bind(id)
+    .first<ReviewRecord>()
+    .catch(() =>
+      db
+        .prepare(`SELECT ${REVIEW_PUBLIC_COLS_LEGACY} FROM reviews WHERE id = ?`)
+        .bind(id)
+        .first<ReviewRecord>()
+    );
   return c.json({ success: true, data: row }, 201);
 });
 
@@ -412,6 +429,8 @@ reviewsRouter.get('/', async(c) => {
     return c.json({ success: false, error: tenantRes.error }, tenantRes.status);
   }
   const tenantId = tenantRes.tenantId;
+  // Guest tenant comes from the Host, so shared caches must key on it too.
+  c.header('Vary', 'Host, Authorization, X-Tenant-ID');
   const page = Math.max(1, parseInt(c.req.query('page') || '1', 10));
   const limit = Math.min(Math.max(1, parseInt(c.req.query('limit') || '20', 10)), 100);
   const ratingFilter = c.req.query('rating');
@@ -424,9 +443,13 @@ reviewsRouter.get('/', async(c) => {
     parsedRating = n;
   }
   const offset = (page - 1) * limit;
+  const REVIEW_SELECT_ALIASED = 'r.id, r.order_id, r.rating, r.comment, r.customer_name, r.tenant_id, r.created_at';
+  const REVIEW_SELECT_ALIASED_LEGACY = 'r.id, r.order_id, r.rating, r.comment, r.customer_name, r.created_at';
+  const REVIEW_SELECT = 'id, order_id, rating, comment, customer_name, tenant_id, created_at';
+  const REVIEW_SELECT_LEGACY = 'id, order_id, rating, comment, customer_name, created_at';
 
   try {
-    let joinQuery = 'SELECT r.*, o.tenant_id as order_tenant_id FROM reviews r LEFT JOIN orders o ON o.id = r.order_id WHERE 1=1';
+    let joinQuery = `SELECT ${REVIEW_SELECT_ALIASED}, o.tenant_id as order_tenant_id FROM reviews r LEFT JOIN orders o ON o.id = r.order_id WHERE 1=1`;
     const params: unknown[] = [];
     if (parsedRating !== undefined) {
       joinQuery += ' AND r.rating = ?';
@@ -440,7 +463,7 @@ reviewsRouter.get('/', async(c) => {
       const res = await db.prepare(joinQuery).bind(...params).all<ReviewRecord & { order_tenant_id?: string | null }>();
       results = res.results;
     } catch {
-      let fallbackJoinQuery = 'SELECT r.*, o.tenant_id as order_tenant_id FROM reviews r LEFT JOIN orders o ON o.id = r.order_id WHERE 1=1';
+      let fallbackJoinQuery = `SELECT ${REVIEW_SELECT_ALIASED_LEGACY}, o.tenant_id as order_tenant_id FROM reviews r LEFT JOIN orders o ON o.id = r.order_id WHERE 1=1`;
       const fallbackParams: unknown[] = [];
       if (parsedRating !== undefined) {
         fallbackJoinQuery += ' AND r.rating = ?';
@@ -457,7 +480,7 @@ reviewsRouter.get('/', async(c) => {
           if (tenantId !== 'default' && tenantId !== '*') {
             return { results: [] as Array<ReviewRecord & { order_tenant_id?: string | null }> };
           }
-          let legacyJoinQuery = 'SELECT r.*, o.tenant_id as order_tenant_id FROM reviews r LEFT JOIN orders o ON o.id = r.order_id WHERE 1=1';
+          let legacyJoinQuery = `SELECT ${REVIEW_SELECT_ALIASED_LEGACY}, o.tenant_id as order_tenant_id FROM reviews r LEFT JOIN orders o ON o.id = r.order_id WHERE 1=1`;
           const legacyParams: unknown[] = [];
           if (parsedRating !== undefined) {
             legacyJoinQuery += ' AND r.rating = ?';
@@ -481,7 +504,7 @@ reviewsRouter.get('/', async(c) => {
   } catch {
     try {
       let countQuery = 'SELECT COUNT(*) as total FROM reviews WHERE 1=1';
-      let dataQuery = 'SELECT * FROM reviews WHERE 1=1';
+      let dataQuery = `SELECT ${REVIEW_SELECT} FROM reviews WHERE 1=1`;
       const params: unknown[] = [];
 
       if (parsedRating !== undefined) {
@@ -515,7 +538,7 @@ reviewsRouter.get('/', async(c) => {
         });
       }
       let countQuery = 'SELECT COUNT(*) as total FROM reviews WHERE 1=1';
-      let dataQuery = 'SELECT * FROM reviews WHERE 1=1';
+      let dataQuery = `SELECT ${REVIEW_SELECT_LEGACY} FROM reviews WHERE 1=1`;
       const params: unknown[] = [];
 
       if (ratingFilter) {
@@ -549,6 +572,8 @@ reviewsRouter.get('/stats', async(c) => {
     return c.json({ success: false, error: tenantRes.error }, tenantRes.status);
   }
   const tenantId = tenantRes.tenantId;
+  // Guest tenant comes from the Host, so shared caches must key on it too.
+  c.header('Vary', 'Host, Authorization, X-Tenant-ID');
   try {
     let results: Array<{ rating: number; tenant_id?: string | null; order_tenant_id?: string | null }> | undefined;
     try {

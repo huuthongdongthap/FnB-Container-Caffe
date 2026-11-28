@@ -74,6 +74,7 @@ interface LoyaltyState {
   cashbackHistory: CashbackTransactionEntry[];
   loading: boolean;
   error: string | null;
+  errorCode: string | null;
 
   fetchLoyalty: () => Promise<void>;
   fetchPublicCatalog: () => Promise<void>;
@@ -105,6 +106,7 @@ export const useLoyaltyStore = create<LoyaltyState>((set, get) => ({
   cashbackHistory: [],
   loading: false,
   error: null,
+  errorCode: null,
 
   fetchLoyalty: async () => {
     const sessionSnap = readSessionSnapshot();
@@ -225,7 +227,7 @@ export const useLoyaltyStore = create<LoyaltyState>((set, get) => ({
 
   redeemReward: async (rewardId: string): Promise<RedeemedVoucher | null> => {
     const sessionSnap = readSessionSnapshot();
-    set({ loading: true, error: null });
+    set({ loading: true, error: null, errorCode: null });
     try {
       const body = await apiFetch<{ success: boolean; data: Record<string, unknown> }>('/api/loyalty/redeem', {
         method: 'POST',
@@ -263,14 +265,15 @@ export const useLoyaltyStore = create<LoyaltyState>((set, get) => ({
         lastRedeemedVoucher: redeemedVoucher,
         loading: false,
         error: null,
+        errorCode: null,
       }));
       return redeemedVoucher;
     } catch (err) {
       if (!isSameSessionSnapshot(sessionSnap, readSessionSnapshot())) return null;
       if (err instanceof ApiClientError) {
-        set({ loading: false, error: err.message || 'Redeem failed' });
+        set({ loading: false, error: err.message || 'Redeem failed', errorCode: err.code ?? null });
       } else {
-        set({ loading: false, error: err instanceof Error ? err.message : 'Network error' });
+        set({ loading: false, error: err instanceof Error ? err.message : 'Network error', errorCode: null });
       }
       return null;
     }
@@ -347,10 +350,11 @@ export const useLoyaltyStore = create<LoyaltyState>((set, get) => ({
       cashbackHistory: [],
       loading: false,
       error: null,
+      errorCode: null,
     });
   },
 
-  clearError: () => set({ error: null }),
+  clearError: () => set({ error: null, errorCode: null }),
 }));
 
 // Reset loyalty state whenever the active session token, user, or tenant changes
