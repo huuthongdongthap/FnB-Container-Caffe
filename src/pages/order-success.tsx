@@ -28,6 +28,7 @@ import { useCartStore } from '@/hooks/stores/use-cart-store';
 import { useToast } from '@/components/ui/toast';
 import { StitchOrderSuccessNew, type OrderSuccessNewData } from '@/components/stitch/StitchOrderSuccessNew';
 import { apiFetch } from '@/lib/api-client';
+import { isAllowedPaymentUrl } from '@/lib/safe-redirect';
 import { getGuestOrderToken, rememberGuestOrderToken, stripOrderTokenFromBrowserUrl } from '@/lib/guest-order-token';
 import { acknowledgeCheckoutOrder } from './checkout-intent';
 
@@ -148,7 +149,7 @@ export function OrderSuccessPage(_props: Readonly<OrderSuccessPageProps>) {
       if (typeof targetUrl === 'string' && targetUrl.trim()) {
         try {
           const parsed = new URL(targetUrl.trim(), window.location.origin);
-          if (parsed.protocol === 'https:' || parsed.origin === window.location.origin) {
+          if (isAllowedPaymentUrl(parsed.toString(), window.location.origin)) {
             safeTargetUrl = parsed.toString();
           }
         } catch {

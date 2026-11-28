@@ -14,6 +14,23 @@ const log = createLogger({ route: 'broadcast' });
 const BROADCAST_ADMIN_ROLES = ['owner', 'manager', 'supervisor', 'admin'];
 const MAX_DELIVERIES_PER_REQUEST = 200;
 const DELIVERY_BATCH_CONCURRENCY = 10;
+const IDEMPOTENCY_IN_PROGRESS_TTL_SECONDS = 120;
+const IDEMPOTENCY_COMPLETED_TTL_SECONDS = 86_400;
+
+interface BroadcastIdempotencyRecord {
+  status: 'in_progress' | 'completed';
+  payload?: Record<string, unknown>;
+}
+
+function normalizeConsentTenant(rawTenant: unknown, fallbackTenant: string): string {
+  const trimmed = typeof rawTenant === 'string' ? rawTenant.trim() : '';
+  if (trimmed && trimmed !== '*' && trimmed.toLowerCase() !== 'hq') {
+    return trimmed;
+  }
+  return fallbackTenant && fallbackTenant !== '*' && fallbackTenant.toLowerCase() !== 'hq'
+    ? fallbackTenant
+    : 'default';
+}
 
 async function runTasksInBatches(
   tasks: Array<() => Promise<void>>,
@@ -38,7 +55,16 @@ export function registerSendHandler(router: Hono<{ Bindings: Env }>): void {
   // POST /api/broadcast/send — send bulk broadcast
   router.post('/send', async (c) => {
     const db = c.env.AURA_DB;
-    const raw = (await c.req.json()) as Record<string, unknown>;
+    let raw: Record<string, unknown>;
+    try {
+      const parsedJson = await c.req.json();
+      if (!parsedJson || typeof parsedJson !== 'object' || Array.isArray(parsedJson)) {
+        return c.json({ success: false, error: 'Invalid JSON payload' }, 400);
+      }
+      raw = parsedJson as Record<string, unknown>;
+    } catch {
+      return c.json({ success: false, error: 'Invalid JSON payload' }, 400);
+    }
     const user = (
       c as unknown as {
         get?: (k: string) => { id?: string; role?: string; tenantId?: string; tenant_id?: string } | undefined;
@@ -103,8 +129,10 @@ export function registerSendHandler(router: Hono<{ Bindings: Env }>): void {
       return c.json({ success: false, error: 'Kênh không hợp lệ. Chấp nhận: zns, sms, email, all' }, 400);
     }
 
+    const envRecord = (c.env || {}) as unknown as Record<string, unknown>;
+    const envName = String(envRecord.ENVIRONMENT || envRecord.NODE_ENV || '').toLowerCase();
     const hasGet = typeof c.get === 'function';
-    const isBareUnitStub = !hasGet && !hasAuthHeader;
+    const isBareUnitStub = envName !== 'production' && !hasGet && !hasAuthHeader;
     if (!isBareUnitStub && !role) {
       return c.json({ success: false, error: 'Authentication required' }, 401);
     }
@@ -131,6 +159,41 @@ export function registerSendHandler(router: Hono<{ Bindings: Env }>): void {
         : hqOverrideTenant;
     if ((tenantId === '*' || tenantId.toLowerCase() === 'hq') && !isHQSuperAdmin(user)) {
       return c.json({ success: false, error: 'Cross-tenant broadcast denied' }, 403);
+    }
+
+    const rawIdempotencyKey = (
+      c.req.header('Idempotency-Key') ||
+      c.req.header('idempotency-key') ||
+      c.req.header('X-Idempotency-Key') ||
+      c.req.header('x-idempotency-key') ||
+      body.idempotency_key ||
+      ''
+    ).trim();
+    if (rawIdempotencyKey && !/^[A-Za-z0-9._:-]{1,128}$/.test(rawIdempotencyKey)) {
+      return c.json({ success: false, error: 'Invalid Idempotency-Key format' }, 400);
+    }
+    const kv = c.env.AUTH_KV as
+      | {
+          get: (key: string) => Promise<string | null>;
+          put: (key: string, value: string, opts?: { expirationTtl?: number }) => Promise<void>;
+        }
+      | undefined;
+    const idempStorageKey = rawIdempotencyKey ? `idemp:broadcast:${tenantId}:${rawIdempotencyKey}` : '';
+    if (idempStorageKey && kv) {
+      try {
+        const existingRaw = await kv.get(idempStorageKey);
+        if (existingRaw) {
+          const existing = JSON.parse(existingRaw) as BroadcastIdempotencyRecord;
+          if (existing.status === 'in_progress') {
+            return c.json({ success: false, error: 'Broadcast request is already in progress' }, 409);
+          }
+          if (existing.status === 'completed' && existing.payload) {
+            return c.json({ ...existing.payload, idempotent_replay: true });
+          }
+        }
+      } catch {
+        // Ignore malformed cache payload and continue
+      }
     }
 
     // ── Lookup customers in segment ──
@@ -252,13 +315,14 @@ export function registerSendHandler(router: Hono<{ Bindings: Env }>): void {
           channel?: string | null;
           granted: number;
           revoked_at: string | null;
+          tenant_id?: string | null;
         };
         let consentRows: ConsentQueryRow[] = [];
         try {
           const consentSql =
             tenantId === '*'
-              ? "SELECT customer_id, channel, granted, revoked_at FROM consents WHERE purpose = 'marketing' ORDER BY rowid ASC"
-              : "SELECT customer_id, channel, granted, revoked_at FROM consents WHERE purpose = 'marketing' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? ORDER BY rowid ASC";
+              ? "SELECT customer_id, channel, granted, revoked_at, tenant_id FROM consents WHERE purpose = 'marketing' ORDER BY rowid ASC"
+              : "SELECT customer_id, channel, granted, revoked_at, tenant_id FROM consents WHERE purpose = 'marketing' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? ORDER BY rowid ASC";
           const consentStmt =
             tenantId === '*' ? db.prepare(consentSql) : db.prepare(consentSql).bind(tenantId);
           const res = await consentStmt.all<ConsentQueryRow>();
@@ -267,8 +331,8 @@ export function registerSendHandler(router: Hono<{ Bindings: Env }>): void {
           if (/no such column:\s*channel/i.test(String(channelColErr))) {
             const fallbackSql =
               tenantId === '*'
-                ? "SELECT customer_id, granted, revoked_at FROM consents WHERE purpose = 'marketing' ORDER BY rowid ASC"
-                : "SELECT customer_id, granted, revoked_at FROM consents WHERE purpose = 'marketing' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? ORDER BY rowid ASC";
+                ? "SELECT customer_id, granted, revoked_at, tenant_id FROM consents WHERE purpose = 'marketing' ORDER BY rowid ASC"
+                : "SELECT customer_id, granted, revoked_at, tenant_id FROM consents WHERE purpose = 'marketing' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? ORDER BY rowid ASC";
             const fallbackStmt =
               tenantId === '*' ? db.prepare(fallbackSql) : db.prepare(fallbackSql).bind(tenantId);
             const res = await fallbackStmt.all<ConsentQueryRow>();
@@ -284,15 +348,16 @@ export function registerSendHandler(router: Hono<{ Bindings: Env }>): void {
         }
         consentFilterActive = true;
         for (const row of consentRows) {
-          const cid = String(row.customer_id);
+          const rowTenant = normalizeConsentTenant(row.tenant_id, tenantId);
+          const consentKey = `${rowTenant}:${String(row.customer_id)}`;
           const rawCh = row.channel && String(row.channel).trim() !== ''
             ? String(row.channel).trim().toLowerCase()
             : 'all';
           const chKey = rawCh === 'zalo' ? 'zns' : rawCh;
-          let perCh = customerChannelMap.get(cid);
+          let perCh = customerChannelMap.get(consentKey);
           if (!perCh) {
             perCh = new Map<string, boolean>();
-            customerChannelMap.set(cid, perCh);
+            customerChannelMap.set(consentKey, perCh);
           }
           const isActiveGrant = Number(row.granted) === 1 && !row.revoked_at;
           if (chKey === 'all' && !isActiveGrant) {
@@ -303,7 +368,8 @@ export function registerSendHandler(router: Hono<{ Bindings: Env }>): void {
           }
         }
         customers = customers.filter((cust) => {
-          const perCh = customerChannelMap.get(String(cust.id));
+          const custTenant = normalizeConsentTenant(cust.tenant_id, tenantId);
+          const perCh = customerChannelMap.get(`${custTenant}:${String(cust.id)}`);
           if (!perCh) return false;
           return activeChannels.some((ch) =>
             perCh.has(ch) ? Boolean(perCh.get(ch)) : Boolean(perCh.get('all'))
@@ -314,9 +380,10 @@ export function registerSendHandler(router: Hono<{ Bindings: Env }>): void {
       }
     }
 
-    const isCustomerChannelAllowed = (customerId: string, targetCh: string): boolean => {
+    const isCustomerChannelAllowed = (customer: BroadcastCustomer, targetCh: string): boolean => {
       if (!consentFilterActive) return true;
-      const perCh = customerChannelMap.get(customerId);
+      const custTenant = normalizeConsentTenant(customer.tenant_id, tenantId);
+      const perCh = customerChannelMap.get(`${custTenant}:${String(customer.id)}`);
       if (!perCh) return false;
       if (perCh.has(targetCh)) return Boolean(perCh.get(targetCh));
       return Boolean(perCh.get('all'));
@@ -375,7 +442,7 @@ export function registerSendHandler(router: Hono<{ Bindings: Env }>): void {
 
     outerLoop: for (const customer of customers) {
       for (const ch of sendChannels) {
-        if (!isCustomerChannelAllowed(String(customer.id), ch)) {
+        if (!isCustomerChannelAllowed(customer, ch)) {
           continue;
         }
         if (sendTasks.length >= MAX_DELIVERIES_PER_REQUEST) {
@@ -451,6 +518,14 @@ export function registerSendHandler(router: Hono<{ Bindings: Env }>): void {
       truncated
     });
 
+    if (idempStorageKey && kv) {
+      await kv
+        .put(idempStorageKey, JSON.stringify({ status: 'in_progress' } satisfies BroadcastIdempotencyRecord), {
+          expirationTtl: IDEMPOTENCY_IN_PROGRESS_TTL_SECONDS,
+        })
+        .catch(() => undefined);
+    }
+
     // Non-blocking: use waitUntil when available, else fall back to blocking
     let waitUntilFn: ((promise: Promise<unknown>) => void) | undefined;
     try {
@@ -461,8 +536,7 @@ export function registerSendHandler(router: Hono<{ Bindings: Env }>): void {
       // Sub-request or unit context without ExecutionContext falls back to blocking
     }
     if (waitUntilFn) {
-      waitUntilFn(runTasksInBatches(sendTasks));
-      return c.json({
+      const pendingPayload = {
         success: true,
         pending: true,
         total: customers.length,
@@ -470,12 +544,35 @@ export function registerSendHandler(router: Hono<{ Bindings: Env }>): void {
         truncated,
         channels: sendChannels,
         skipped: skipReasons
+      };
+      const backgroundWork = runTasksInBatches(sendTasks).finally(async () => {
+        if (idempStorageKey && kv) {
+          const finalPayload = {
+            success: true,
+            sent_count: sentCount,
+            failed_count: failedCount,
+            total: customers.length,
+            queued: sendTasks.length,
+            truncated,
+            channels: sendChannels,
+            skipped: skipReasons
+          };
+          await kv
+            .put(
+              idempStorageKey,
+              JSON.stringify({ status: 'completed', payload: finalPayload } satisfies BroadcastIdempotencyRecord),
+              { expirationTtl: IDEMPOTENCY_COMPLETED_TTL_SECONDS }
+            )
+            .catch(() => undefined);
+        }
       });
+      waitUntilFn(backgroundWork);
+      return c.json(pendingPayload);
     }
 
     // Blocking fallback
     await runTasksInBatches(sendTasks);
-    return c.json({
+    const responsePayload = {
       success: true,
       sent_count: sentCount,
       failed_count: failedCount,
@@ -484,6 +581,16 @@ export function registerSendHandler(router: Hono<{ Bindings: Env }>): void {
       truncated,
       channels: sendChannels,
       skipped: skipReasons
-    });
+    };
+    if (idempStorageKey && kv) {
+      await kv
+        .put(
+          idempStorageKey,
+          JSON.stringify({ status: 'completed', payload: responsePayload } satisfies BroadcastIdempotencyRecord),
+          { expirationTtl: IDEMPOTENCY_COMPLETED_TTL_SECONDS }
+        )
+        .catch(() => undefined);
+    }
+    return c.json(responsePayload);
   });
 }

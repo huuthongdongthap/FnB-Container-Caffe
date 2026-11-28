@@ -17,5 +17,6 @@ export const TABS: Array<{ id: Tab; label: string; icon: string }> = [
 ];
 
 export function canAccess(tab: Tab, role: string): boolean {
-  return ROLE_ACCESS[tab].some((a) => role.toLowerCase().includes(a));
+  const normalized = role.trim().toLowerCase();
+  return ROLE_ACCESS[tab].includes(normalized);
 }

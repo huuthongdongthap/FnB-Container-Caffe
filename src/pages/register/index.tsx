@@ -136,7 +136,7 @@ const RegisterPage: React.FC<Props> = ({ onRegistered }) => {
                 </>
               ) : (
                 <Link
-                  to="/login"
+                  to="/account"
                   className="px-4 py-2 rounded-lg bg-[var(--aura-chrome-bright,#C69C6D)] text-[#0A1A2E] text-xs font-bold"
                 >
                   Đăng nhập sau khi xác thực

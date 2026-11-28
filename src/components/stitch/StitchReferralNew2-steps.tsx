@@ -92,7 +92,9 @@ export function ProgressTracker({
                 {t('stitch.referral.memberTier')}
               </p>
               <p className={`${BODY_FONT} text-sm text-[var(--aura-text-secondary, #a0a8b0)]`}>
-                {t('stitch.referral.totalEarned', { amount: nextBonusAmount.toFixed(2) })}
+                {t('stitch.referral.totalEarned', {
+                  amount: `${new Intl.NumberFormat('vi-VN').format(Math.round(nextBonusAmount))}₫`,
+                })}
               </p>
             </div>
           </div>

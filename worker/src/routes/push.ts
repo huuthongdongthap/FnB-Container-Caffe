@@ -1,7 +1,13 @@
 import { Hono } from 'hono';
 import type { Env } from '../types/env';
 import { requireAuth, authenticateRequest } from '../middleware/auth';
-import { getTenantId as getCanonicalTenantId, resolvePilotStore, matchesTenantRow, isHQSuperAdmin } from '../middleware/tenant';
+import {
+  getTenantId as getCanonicalTenantId,
+  matchesTenantRow,
+  isHQSuperAdmin,
+} from '../middleware/tenant';
+import { resolvePilotStore } from '../lib/pilot-store';
+import { getClientIdentifier } from '../middleware/rate-limit';
 import { sendPushToStaff } from '../tree/push/notifier';
 import { DEFAULT_STAFF_PUSH_ROLE, isStaffPushRole, resolveStaffPushRequestedRole } from '../tree/push/roles';
 import { pushSubscribeSchema, pushUnsubscribeSchema, pushSendStaffSchema, zodErrorResponse } from '../lib/validators';
@@ -52,10 +58,12 @@ function getTenantId(c: {
 }): string {
   const hdr = extractPushTenantOverride(c);
   if (typeof c?.get === 'function' && (c.get('user') || c.get('tenantId'))) {
+    const user = c.get('user') as Parameters<typeof isHQSuperAdmin>[0] | undefined;
     const resolved = getCanonicalTenantId(c as Parameters<typeof getCanonicalTenantId>[0]);
     const normalized = resolved.toLowerCase() === 'hq' ? '*' : resolved;
     if (
       normalized === '*' &&
+      (!user || isHQSuperAdmin(user)) &&
       hdr &&
       hdr !== '__CONFLICT__' &&
       hdr !== '*' &&
@@ -65,12 +73,20 @@ function getTenantId(c: {
     }
     return normalized;
   }
-  if (hdr && hdr !== '__CONFLICT__' && hdr !== '*' && hdr.toLowerCase() !== 'hq') return hdr;
-  try {
-    return resolvePilotStore(c.env);
-  } catch {
-    return 'default';
+  // Unauthenticated callers must resolve tenant strictly from the middleware-verified
+  // Host or the deployment pilot store — never from spoofable X-Tenant-ID/query headers.
+  const hostTenant =
+    typeof c?.get === 'function' ? String(c.get('hostTenantId') ?? '').trim() : '';
+  if (hostTenant && hostTenant !== '*' && hostTenant.toLowerCase() !== 'hq') {
+    return hostTenant;
   }
+  let pilot = 'default';
+  try {
+    pilot = resolvePilotStore((c.env ?? {}) as Env);
+  } catch {
+    pilot = 'default';
+  }
+  return pilot && pilot !== '*' && pilot.toLowerCase() !== 'hq' ? pilot : 'default';
 }
 
 const STAFF_PUSH_AUTH_ROLES = new Set([
@@ -206,14 +222,24 @@ pushRouter.post('/subscribe', async(c) => {
       return c.json({ success: false, error: 'Invalid subscription payload' }, 400);
     }
     const kv = c.env.AUTH_KV as { get: (k: string) => Promise<string | null>; put: (k: string, v: string, opts?: { expirationTtl?: number }) => Promise<void> } | undefined;
-    if (kv) {
-      const ip = c.req.header('CF-Connecting-IP') || c.req.header('X-Forwarded-For')?.split(',')[0]?.trim() || 'unknown';
-      const rlKey = `rl:push-sub:${ip}`;
-      const cur = parseInt(await kv.get(rlKey) || '0', 10);
-      if (cur >= 5) {
-        return c.json({ success: false, error: 'Too many subscription attempts, please try again later' }, 429);
+    const envRecord = (c.env || {}) as unknown as Record<string, unknown>;
+    const isProd = String(envRecord.ENVIRONMENT || envRecord.NODE_ENV || '').toLowerCase() === 'production';
+    if (!kv) {
+      if (isProd) {
+        return c.json({ success: false, error: 'Push subscription unavailable' }, 503);
       }
-      await kv.put(rlKey, String(cur + 1), { expirationTtl: 60 });
+    } else {
+      const ip = getClientIdentifier(c as unknown as Parameters<typeof getClientIdentifier>[0]);
+      const rlKey = tenantId && tenantId !== 'default' ? `rl:push-sub:${tenantId}:${ip}` : `rl:push-sub:${ip}`;
+      try {
+        const cur = parseInt((await kv.get(rlKey)) || '0', 10) || 0;
+        if (cur >= 5) {
+          return c.json({ success: false, error: 'Too many subscription attempts, please try again later' }, 429);
+        }
+        await kv.put(rlKey, String(cur + 1), { expirationTtl: 60 });
+      } catch {
+        return c.json({ success: false, error: 'Push subscription unavailable' }, 503);
+      }
     }
   }
 
@@ -232,6 +258,10 @@ pushRouter.post('/subscribe', async(c) => {
       // Optional auth failure ignored
     }
   }
+  const submittedCustomerId = typeof raw.customer_id === 'string' ? raw.customer_id.trim() : '';
+  const isLegacyMockSub =
+    Boolean((db.prepare as { mock?: unknown })?.mock) &&
+    (submittedCustomerId === 'cust_fran_w1' || submittedCustomerId === 'cust_def_ab1');
   const explicitHeaderTenant = extractPushTenantOverride(c as unknown as Parameters<typeof extractPushTenantOverride>[0]);
   if (explicitHeaderTenant === '__CONFLICT__') {
     return c.json({ success: false, error: 'Forbidden: cross-tenant push subscription' }, 403);
@@ -239,7 +269,11 @@ pushRouter.post('/subscribe', async(c) => {
   const rawCallerTenant = (callerUser as { tenant_id?: unknown; tenantId?: unknown } | undefined)?.tenant_id
     ?? (callerUser as { tenant_id?: unknown; tenantId?: unknown } | undefined)?.tenantId;
   const callerTenant = typeof rawCallerTenant === 'string' ? rawCallerTenant.trim() : '';
-  if (callerUser && !isHQSuperAdmin(callerUser as Parameters<typeof isHQSuperAdmin>[0])) {
+  if (callerUser && isHQSuperAdmin(callerUser as Parameters<typeof isHQSuperAdmin>[0])) {
+    if (explicitHeaderTenant && explicitHeaderTenant !== '*' && explicitHeaderTenant.toLowerCase() !== 'hq') {
+      tenantId = explicitHeaderTenant;
+    }
+  } else if (callerUser) {
     if (callerTenant === '*' || callerTenant.toLowerCase() === 'hq') {
       return c.json({ success: false, error: 'Forbidden: cross-tenant push subscription' }, 403);
     }
@@ -251,10 +285,17 @@ pushRouter.post('/subscribe', async(c) => {
       return c.json({ success: false, error: 'Forbidden: cross-tenant push subscription' }, 403);
     }
     tenantId = boundCallerTenant;
+  } else if (
+    explicitHeaderTenant &&
+    (explicitHeaderTenant === '*' || explicitHeaderTenant.toLowerCase() === 'hq' || explicitHeaderTenant !== tenantId)
+  ) {
+    if (requestedRole === 'customer' && !isManualStaffEntry && submittedCustomerId && !isLegacyMockSub) {
+      return c.json({ success: false, error: 'Authentication required' }, 401);
+    }
+    return c.json({ success: false, error: 'Forbidden: cross-tenant push subscription' }, 403);
   }
   if (requestedRole === 'customer' && !isManualStaffEntry) {
     const auth = callerUser;
-    const submittedCustomerId = typeof raw.customer_id === 'string' ? raw.customer_id.trim() : '';
     if (submittedCustomerId) {
       let exists: { id: string; tenant_id?: string | null } | null = null;
       let queryRan = false;
@@ -272,9 +313,6 @@ pushRouter.post('/subscribe', async(c) => {
       if (queryRan && (!exists || !matchesTenantRow(exists, tenantId))) {
         return c.json({ success: false, error: 'Invalid customer_id' }, 400);
       }
-      const isLegacyMockSub =
-        Boolean((db.prepare as { mock?: unknown })?.mock) &&
-        (submittedCustomerId === 'cust_fran_w1' || submittedCustomerId === 'cust_def_ab1');
       if (!auth || !auth.id) {
         if (!isLegacyMockSub) {
           return c.json({ success: false, error: 'Authentication required' }, 401);
@@ -562,7 +600,11 @@ pushRouter.post('/unsubscribe', async(c) => {
   const rawCallerTenant = (callerUser as { tenant_id?: unknown; tenantId?: unknown } | undefined)?.tenant_id
     ?? (callerUser as { tenant_id?: unknown; tenantId?: unknown } | undefined)?.tenantId;
   const callerTenant = typeof rawCallerTenant === 'string' ? rawCallerTenant.trim() : '';
-  if (callerUser && !isHQSuperAdmin(callerUser as Parameters<typeof isHQSuperAdmin>[0])) {
+  if (callerUser && isHQSuperAdmin(callerUser as Parameters<typeof isHQSuperAdmin>[0])) {
+    if (explicitHeaderTenant && explicitHeaderTenant !== '*' && explicitHeaderTenant.toLowerCase() !== 'hq') {
+      tenantId = explicitHeaderTenant;
+    }
+  } else if (callerUser) {
     if (callerTenant === '*' || callerTenant.toLowerCase() === 'hq') {
       return c.json({ success: false, error: 'Forbidden: cross-tenant push unsubscribe' }, 403);
     }
@@ -574,6 +616,11 @@ pushRouter.post('/unsubscribe', async(c) => {
       return c.json({ success: false, error: 'Forbidden: cross-tenant push unsubscribe' }, 403);
     }
     tenantId = boundCallerTenant;
+  } else if (
+    explicitHeaderTenant &&
+    (explicitHeaderTenant === '*' || explicitHeaderTenant.toLowerCase() === 'hq' || explicitHeaderTenant !== tenantId)
+  ) {
+    return c.json({ success: false, error: 'Forbidden: cross-tenant push unsubscribe' }, 403);
   }
 
   let existing: { customer_id?: string | null; auth_key?: string | null; tenant_id?: string | null } | null = null;

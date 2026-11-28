@@ -5,13 +5,17 @@ import { getDatabase } from '../../lib/db';
 import { matchesTenantRow } from '../../middleware/tenant';
 import {
   PROMO_READ_ROLES,
-   findOpenApiPromotionById,
+  findOpenApiPromotionById,
   mapPromotionRow,
   resolveOpenApiPromoReadTenantId,
   resolveOpenApiPromoWriteTenantId,
   verifyOpenApiPromoTenant,
   writePromotionAuditLog,
 } from './helpers';
+import {
+  normalizePromotionDiscountType,
+  normalizePromotionDiscountValue,
+} from '../promotions-handlers/promotion-schema-normalize';
 
 const PROMO_WRITE_ROLES = ['owner', 'manager', 'admin'];
 
@@ -26,18 +30,31 @@ async function insertPromotionForTenant(
   const isActive = body.isActive !== false ? 1 : 0;
   const appItems = body.applicableItems ? JSON.stringify(body.applicableItems) : null;
   const excItems = body.excludedItems ? JSON.stringify(body.excludedItems) : null;
+  const isFixed = normalizePromotionDiscountType({
+    discount_type: body.discountType,
+    type: body.type,
+  }) === 'fixed';
   const canonicalDiscountType = body.discountType === 'percentage' ? 'percent' : (body.discountType || 'fixed');
+  const legacyPercent = isFixed ? 0 : Number(body.discountValue ?? 0);
+  const legacyValue = Number(body.discountValue ?? 0);
 
   try {
     await db
       .prepare(
-        `INSERT INTO promotions (id, name, description, code, type, discount_value, discount_type, max_uses, current_uses, min_order_value, max_discount_value, valid_from, valid_to, is_active, applicable_items, excluded_items, tenant_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO promotions
+          (id, name, description, code, type, percent, value, discount_value, discount_type,
+           max_uses, usage_limit, current_uses, usage_count,
+           min_order_value, min_order, max_discount_value, max_discount,
+           valid_from, starts_at, valid_to, expires_at,
+           is_active, applicable_items, excluded_items, tenant_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
-        id, body.name, body.description || null, upperCode, body.type, body.discountValue, body.discountType,
-        body.maxUses || null, 0, body.minOrderValue || null, body.maxDiscountValue || null,
-        body.validFrom || null, body.validTo || null, isActive, appItems, excItems, tenantId, now, now
+        id, body.name, body.description || null, upperCode, body.type, legacyPercent, legacyValue, body.discountValue, body.discountType,
+        body.maxUses || null, body.maxUses || 0,
+        body.minOrderValue || null, body.minOrderValue || 0, body.maxDiscountValue || null, body.maxDiscountValue || 0,
+        body.validFrom || null, body.validFrom || null, body.validTo || null, body.validTo || null,
+        isActive, appItems, excItems, tenantId, now, now
       )
       .run();
     return true;
@@ -45,13 +62,13 @@ async function insertPromotionForTenant(
     try {
       await db
         .prepare(
-          `INSERT INTO promotions (id, code, name, description, discount_type, discount_value, min_order, max_discount, usage_limit, used_count, is_active, expires_at, tenant_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
+          `INSERT INTO promotions (id, name, description, code, type, discount_value, discount_type, max_uses, current_uses, min_order_value, max_discount_value, valid_from, valid_to, is_active, applicable_items, excluded_items, tenant_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .bind(
-          id, upperCode, body.name, body.description || null, canonicalDiscountType, body.discountValue,
-          body.minOrderValue || 0, body.maxDiscountValue || null, body.maxUses || null,
-          isActive, body.validTo || null, tenantId, now
+          id, body.name, body.description || null, upperCode, body.type, body.discountValue, body.discountType,
+          body.maxUses || null, 0, body.minOrderValue || null, body.maxDiscountValue || null,
+          body.validFrom || null, body.validTo || null, isActive, appItems, excItems, tenantId, now, now
         )
         .run();
       return true;
@@ -59,19 +76,34 @@ async function insertPromotionForTenant(
       try {
         await db
           .prepare(
-            `INSERT INTO promotions (id, code, name, description, type, value, min_order, max_discount, usage_limit, usage_count, start_date, end_date, is_active, tenant_id, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
+            `INSERT INTO promotions (id, code, name, description, discount_type, discount_value, min_order, max_discount, usage_limit, used_count, is_active, expires_at, tenant_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`
           )
           .bind(
-            id, upperCode, body.name, body.description || null, body.type || canonicalDiscountType, body.discountValue ?? 0,
+            id, upperCode, body.name, body.description || null, canonicalDiscountType, body.discountValue,
             body.minOrderValue || 0, body.maxDiscountValue || null, body.maxUses || null,
-            body.validFrom || now, body.validTo || now, isActive, tenantId, now, now
+            isActive, body.validTo || null, tenantId, now
           )
           .run();
         return true;
       } catch {
-        if (tenantId !== 'default') {
-          return false;
+        try {
+          await db
+            .prepare(
+              `INSERT INTO promotions (id, code, name, description, type, value, min_order, max_discount, usage_limit, usage_count, start_date, end_date, is_active, tenant_id, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
+            )
+            .bind(
+              id, upperCode, body.name, body.description || null, body.type || canonicalDiscountType, body.discountValue ?? 0,
+              body.minOrderValue || 0, body.maxDiscountValue || null, body.maxUses || null,
+              body.validFrom || now, body.validTo || now, isActive, tenantId, now, now
+            )
+            .run();
+          return true;
+        } catch {
+          if (tenantId !== 'default') {
+            return false;
+          }
         }
       }
     }
@@ -111,7 +143,7 @@ async function insertPromotionForTenant(
            VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)`
         )
         .bind(
-          upperCode, body.discountValue ?? 0, body.maxDiscountValue || 0,
+          upperCode, legacyPercent, body.maxDiscountValue || 0,
           body.minOrderValue || 0, body.maxUses || 100, body.validTo || null, isActive, now
         )
         .run();
@@ -323,62 +355,100 @@ export function registerCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       }
     }
 
+    const syncedUpdates: string[] = [];
+    const syncedParams: (string | number | boolean | null)[] = [];
     const updates: string[] = [];
     const params: (string | number | boolean | null)[] = [];
     const canonicalUpdates: string[] = [];
     const canonicalParams: (string | number | boolean | null)[] = [];
 
+    const effectiveIsFixed =
+      body.discountType !== undefined || body.type !== undefined
+        ? normalizePromotionDiscountType({
+            discount_type: body.discountType ?? existing.discount_type,
+            type: body.type ?? existing.type,
+          }) === 'fixed'
+        : normalizePromotionDiscountType(existing) === 'fixed';
+
     if (body.name !== undefined) {
+      syncedUpdates.push('name = ?'); syncedParams.push(body.name);
       updates.push('name = ?'); params.push(body.name);
       canonicalUpdates.push('name = ?'); canonicalParams.push(body.name);
     }
     if (body.description !== undefined) {
+      syncedUpdates.push('description = ?'); syncedParams.push(body.description);
       updates.push('description = ?'); params.push(body.description);
       canonicalUpdates.push('description = ?'); canonicalParams.push(body.description);
     }
     if (body.code !== undefined) {
       const upperCode = body.code.trim().toUpperCase();
+      syncedUpdates.push('code = ?'); syncedParams.push(upperCode);
       updates.push('code = ?'); params.push(upperCode);
       canonicalUpdates.push('code = ?'); canonicalParams.push(upperCode);
     }
-    if (body.type !== undefined) { updates.push('type = ?'); params.push(body.type); }
+    if (body.type !== undefined) {
+      syncedUpdates.push('type = ?'); syncedParams.push(body.type);
+      updates.push('type = ?'); params.push(body.type);
+    }
+    if (body.discountValue !== undefined || body.discountType !== undefined) {
+      const nextVal = body.discountValue ?? normalizePromotionDiscountValue(existing);
+      const nextLegacyPercent = effectiveIsFixed ? 0 : nextVal;
+      syncedUpdates.push('discount_value = ?', 'value = ?', 'percent = ?');
+      syncedParams.push(nextVal, nextVal, nextLegacyPercent);
+    }
     if (body.discountValue !== undefined) {
       updates.push('discount_value = ?'); params.push(body.discountValue);
       canonicalUpdates.push('discount_value = ?'); canonicalParams.push(body.discountValue);
     }
     if (body.discountType !== undefined) {
+      syncedUpdates.push('discount_type = ?'); syncedParams.push(body.discountType);
       updates.push('discount_type = ?'); params.push(body.discountType);
       canonicalUpdates.push('discount_type = ?');
       canonicalParams.push(body.discountType === 'percentage' ? 'percent' : body.discountType);
     }
     if (body.maxUses !== undefined) {
+      syncedUpdates.push('max_uses = ?', 'usage_limit = ?');
+      syncedParams.push(body.maxUses, body.maxUses ?? 0);
       updates.push('max_uses = ?'); params.push(body.maxUses);
       canonicalUpdates.push('usage_limit = ?'); canonicalParams.push(body.maxUses);
     }
     if (body.minOrderValue !== undefined) {
+      syncedUpdates.push('min_order_value = ?', 'min_order = ?');
+      syncedParams.push(body.minOrderValue, body.minOrderValue ?? 0);
       updates.push('min_order_value = ?'); params.push(body.minOrderValue);
       canonicalUpdates.push('min_order = ?'); canonicalParams.push(body.minOrderValue);
     }
     if (body.maxDiscountValue !== undefined) {
+      syncedUpdates.push('max_discount_value = ?', 'max_discount = ?');
+      syncedParams.push(body.maxDiscountValue, body.maxDiscountValue ?? 0);
       updates.push('max_discount_value = ?'); params.push(body.maxDiscountValue);
       canonicalUpdates.push('max_discount = ?'); canonicalParams.push(body.maxDiscountValue);
     }
-    if (body.validFrom !== undefined) { updates.push('valid_from = ?'); params.push(body.validFrom); }
+    if (body.validFrom !== undefined) {
+      syncedUpdates.push('valid_from = ?', 'starts_at = ?');
+      syncedParams.push(body.validFrom, body.validFrom);
+      updates.push('valid_from = ?'); params.push(body.validFrom);
+    }
     if (body.validTo !== undefined) {
+      syncedUpdates.push('valid_to = ?', 'expires_at = ?');
+      syncedParams.push(body.validTo, body.validTo);
       updates.push('valid_to = ?'); params.push(body.validTo);
       canonicalUpdates.push('expires_at = ?'); canonicalParams.push(body.validTo);
     }
     if (body.isActive !== undefined) {
+      syncedUpdates.push('is_active = ?'); syncedParams.push(body.isActive ? 1 : 0);
       updates.push('is_active = ?'); params.push(body.isActive ? 1 : 0);
       canonicalUpdates.push('is_active = ?'); canonicalParams.push(body.isActive ? 1 : 0);
     }
     if (body.applicableItems !== undefined) {
-      updates.push('applicable_items = ?');
-      params.push(body.applicableItems ? JSON.stringify(body.applicableItems) : null);
+      const serialized = body.applicableItems ? JSON.stringify(body.applicableItems) : null;
+      syncedUpdates.push('applicable_items = ?'); syncedParams.push(serialized);
+      updates.push('applicable_items = ?'); params.push(serialized);
     }
     if (body.excludedItems !== undefined) {
-      updates.push('excluded_items = ?');
-      params.push(body.excludedItems ? JSON.stringify(body.excludedItems) : null);
+      const serialized = body.excludedItems ? JSON.stringify(body.excludedItems) : null;
+      syncedUpdates.push('excluded_items = ?'); syncedParams.push(serialized);
+      updates.push('excluded_items = ?'); params.push(serialized);
     }
 
     if (updates.length === 0) {
@@ -388,38 +458,49 @@ export function registerCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       });
     }
 
+    syncedUpdates.push('updated_at = ?');
+    syncedParams.push(now);
     updates.push('updated_at = ?');
     params.push(now);
 
     try {
       await db
         .prepare(
-          `UPDATE promotions SET ${updates.join(', ')} WHERE (id = ? OR code = ?) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+          `UPDATE promotions SET ${syncedUpdates.join(', ')} WHERE (id = ? OR code = ?) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
         )
-        .bind(...params, targetId, id, effectiveTenant)
+        .bind(...syncedParams, targetId, id, effectiveTenant)
         .run();
     } catch {
-      if (canonicalUpdates.length > 0) {
-        try {
-          await db
-            .prepare(
-              `UPDATE promotions SET ${canonicalUpdates.join(', ')} WHERE (id = ? OR code = ?) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
-            )
-            .bind(...canonicalParams, targetId, id, effectiveTenant)
-            .run();
-        } catch {
-          if (effectiveTenant === 'default') {
-            await db
-              .prepare(`UPDATE promotions SET ${canonicalUpdates.join(', ')} WHERE (id = ? OR code = ?)`)
-              .bind(...canonicalParams, targetId, id)
-              .run();
-          }
-        }
-      } else if (effectiveTenant === 'default') {
+      try {
         await db
-          .prepare(`UPDATE promotions SET ${updates.join(', ')} WHERE (id = ? OR code = ?)`)
-          .bind(...params, targetId, id)
+          .prepare(
+            `UPDATE promotions SET ${updates.join(', ')} WHERE (id = ? OR code = ?) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+          )
+          .bind(...params, targetId, id, effectiveTenant)
           .run();
+      } catch {
+        if (canonicalUpdates.length > 0) {
+          try {
+            await db
+              .prepare(
+                `UPDATE promotions SET ${canonicalUpdates.join(', ')} WHERE (id = ? OR code = ?) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+              )
+              .bind(...canonicalParams, targetId, id, effectiveTenant)
+              .run();
+          } catch {
+            if (effectiveTenant === 'default') {
+              await db
+                .prepare(`UPDATE promotions SET ${canonicalUpdates.join(', ')} WHERE (id = ? OR code = ?)`)
+                .bind(...canonicalParams, targetId, id)
+                .run();
+            }
+          }
+        } else if (effectiveTenant === 'default') {
+          await db
+            .prepare(`UPDATE promotions SET ${updates.join(', ')} WHERE (id = ? OR code = ?)`)
+            .bind(...params, targetId, id)
+            .run();
+        }
       }
     }
 

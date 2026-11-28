@@ -264,10 +264,10 @@ const ForgotPasswordPage: React.FC = () => {
               Đăng nhập Quản trị (/admin/login)
             </a>
             <a
-              href="/login"
+              href="/account"
               className="flex h-11 w-full items-center justify-center rounded-lg border border-border bg-background px-4 text-sm font-medium text-foreground hover:bg-muted/20"
             >
-              Đăng nhập Khách hàng (/login)
+              Đăng nhập Khách hàng (/account)
             </a>
           </div>
         )}

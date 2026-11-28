@@ -14,6 +14,18 @@ const TenantCreatePage: React.FC = () => {
     if (stored) setTenantId(stored);
   }, []);
 
+  useEffect(() => {
+    if (!tenantId) return;
+    const timer = window.setTimeout(() => {
+      try {
+        window.location.assign('/saas/onboard');
+      } catch {
+        // jsdom navigation is a no-op; fallback action link remains visible.
+      }
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [tenantId]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -79,10 +91,6 @@ const TenantCreatePage: React.FC = () => {
         localStorage.setItem('aura_tenant_id', newTenantId);
         setTenantId(newTenantId);
       }
-
-      setTimeout(() => {
-        window.location.href = '/saas/onboard';
-      }, 1000);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lỗi kết nối');
     } finally {
@@ -92,9 +100,32 @@ const TenantCreatePage: React.FC = () => {
 
   if (tenantId) {
     return (
-      <div style={{ maxWidth: 500, margin: '40px auto', padding: 24, fontFamily: 'var(--aura-font-body)' }}>
-        <h1>🎉 Workspace đã được tạo!</h1>
-        <p>Đang chuyển hướng đến onboarding...</p>
+      <div
+        className="mx-auto my-10 max-w-lg space-y-4 rounded-[var(--md-sys-shape-corner-medium)] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface)] p-6 text-[var(--md-sys-color-on-surface)]"
+        style={{ fontFamily: 'var(--aura-font-body)' }}
+      >
+        <h1 className="m3-headline-small">Workspace đã được tạo!</h1>
+        <p className="m3-body-medium text-[var(--md-sys-color-on-surface-variant)]">
+          Đang chuyển hướng đến onboarding...
+        </p>
+        <div className="flex flex-wrap gap-3 pt-2">
+          <a
+            href="/saas/onboard"
+            className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--md-sys-shape-corner-full)] bg-[var(--md-sys-color-primary)] px-5 py-2.5 m3-label-large text-[var(--md-sys-color-on-primary)]"
+          >
+            Tiếp tục thiết lập quán →
+          </a>
+          <button
+            type="button"
+            onClick={() => {
+              localStorage.removeItem('aura_tenant_id');
+              setTenantId(null);
+            }}
+            className="inline-flex min-h-[44px] items-center justify-center rounded-[var(--md-sys-shape-corner-full)] border border-[var(--md-sys-color-outline)] px-5 py-2.5 m3-label-large text-[var(--md-sys-color-on-surface)]"
+          >
+            Tạo workspace khác
+          </button>
+        </div>
       </div>
     );
   }

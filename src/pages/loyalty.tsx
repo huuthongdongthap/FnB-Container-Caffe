@@ -354,8 +354,33 @@ export function LoyaltyPage({
       >
         {checkinError && (
           <div role="alert" className="mx-auto max-w-4xl px-4 pt-4">
-            <div className="rounded-xl border border-red-400/40 bg-red-500/15 px-4 py-3 text-xs text-red-200">
+            <div className="rounded-[var(--md-sys-shape-corner-medium)] border border-[var(--md-sys-color-error)] bg-[var(--md-sys-color-error-container)] px-4 py-3 text-xs text-[var(--md-sys-color-on-error-container)]">
               {checkinError}
+            </div>
+          </div>
+        )}
+        {storeError && loadingState !== 'error' && (
+          <div role="alert" data-testid="loyalty-action-error" className="mx-auto max-w-4xl px-4 pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--md-sys-shape-corner-medium)] border border-[var(--md-sys-color-error)] bg-[var(--md-sys-color-error-container)] px-4 py-3 text-xs text-[var(--md-sys-color-on-error-container)]">
+              <span>{storeError}</span>
+              <div className="flex items-center gap-2">
+                {(store.errorCode === 'PHONE_VERIFICATION_REQUIRED' ||
+                  /xác thực số điện thoại|phone verification/i.test(storeError)) && (
+                  <a
+                    href="/account"
+                    className="rounded-[var(--md-sys-shape-corner-small)] bg-[var(--md-sys-color-primary)] px-3 py-1.5 text-xs font-semibold text-[var(--md-sys-color-on-primary)]"
+                  >
+                    Xác thực SĐT tại Tài khoản →
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => store.clearError()}
+                  className="rounded-[var(--md-sys-shape-corner-small)] border border-current/30 px-2.5 py-1 text-xs font-medium"
+                >
+                  Đóng
+                </button>
+              </div>
             </div>
           </div>
         )}

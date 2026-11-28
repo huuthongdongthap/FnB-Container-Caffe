@@ -86,7 +86,7 @@ export function RewardHistory({
                     {row.source}
                   </td>
                   <td className={`p-4 text-right ${BODY_FONT} text-sm font-semibold text-[var(--aura-chrome-light, #C9D6DF)]`}>
-                    +${row.amount.toFixed(2)}
+                    +{new Intl.NumberFormat('vi-VN').format(Math.round(row.amount))}₫
                   </td>
                 </tr>
               ))}

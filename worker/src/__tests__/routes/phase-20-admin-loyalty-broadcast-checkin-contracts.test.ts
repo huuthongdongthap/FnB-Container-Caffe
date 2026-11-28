@@ -187,6 +187,9 @@ describe('Phase 20: Admin Loyalty, Broadcast, Checkin & Subscriptions Contracts'
                   status: 'pending',
                 };
               }
+              if (sql.includes('FROM customers WHERE id = ?')) {
+                return { id: 'cust_999', tenant_id: 'default' };
+              }
               if (sql.includes('FROM cashback_wallets WHERE customer_id = ?')) {
                 // simulate wallet exists
                 return { id: 'wal_existing', balance: 10000 };

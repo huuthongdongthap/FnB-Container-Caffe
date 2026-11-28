@@ -50,7 +50,7 @@ export function sanitizeInternalRedirect(
 export function isAllowedPaymentUrl(
   url: string | null | undefined,
   originOverride?: string,
-): boolean {
+): url is string {
   if (!url || typeof url !== 'string') {
     return false;
   }
@@ -70,6 +70,46 @@ export function isAllowedPaymentUrl(
       return false;
     }
     return ALLOWED_PAYMENT_HOST_PATTERNS.some((rx) => rx.test(parsed.hostname));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Validates that a redirect target is either a safe same-origin relative path
+ * or an HTTPS URL matching the payment/domain allowlist (or custom host patterns).
+ */
+export function isSafeRedirectUrl(
+  url: string | null | undefined,
+  allowedHostPatterns: RegExp[] = ALLOWED_PAYMENT_HOST_PATTERNS,
+  originOverride?: string,
+): url is string {
+  if (!url || typeof url !== 'string') {
+    return false;
+  }
+  const trimmed = url.trim();
+  if (!trimmed) {
+    return false;
+  }
+  if (trimmed.startsWith('/')) {
+    return sanitizeInternalRedirect(trimmed, '', originOverride) !== '';
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const baseOrigin =
+      originOverride ||
+      (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '');
+    if (
+      baseOrigin &&
+      parsed.origin === baseOrigin &&
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:')
+    ) {
+      return true;
+    }
+    if (parsed.protocol !== 'https:') {
+      return false;
+    }
+    return allowedHostPatterns.some((rx) => rx.test(parsed.hostname));
   } catch {
     return false;
   }

@@ -21,9 +21,16 @@ function renderSidebar(role: AuthUser['role'], tenantId?: string, route = '/admi
 }
 
 describe('SaaS sidebar discoverability', () => {
-  it.each(['owner', 'admin', 'manager'] as const)('shows tenant settings but not HQ to tenant %s', (role) => {
+  it.each(['owner', 'admin'] as const)('shows tenant settings but not HQ to tenant %s', (role) => {
     renderSidebar(role, 'tenant-a');
     expect(screen.getByRole('link', { name: 'Cài đặt cửa hàng & SaaS' })).toHaveAttribute('href', '/admin/saas-settings');
+    expect(screen.queryByRole('link', { name: 'HQ Quản trị SaaS' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Gói hội viên tại quán' })).toHaveAttribute('href', '/admin/subscriptions');
+  });
+
+  it('hides SaaS settings from manager because backend requires owner/admin', () => {
+    renderSidebar('manager', 'tenant-a');
+    expect(screen.queryByRole('link', { name: 'Cài đặt cửa hàng & SaaS' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'HQ Quản trị SaaS' })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Gói hội viên tại quán' })).toHaveAttribute('href', '/admin/subscriptions');
   });

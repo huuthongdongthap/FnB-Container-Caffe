@@ -10,7 +10,43 @@ import {
 } from '../../../../packages/domain/order/loyalty-voucher';
 import type { Env } from '../../types/env';
 import { isPlaceholderPhone, normalizePromoPhone } from './helpers';
+import {
+  normalizePromotionDiscountType,
+  normalizePromotionDiscountValue,
+  normalizePromotionMaxDiscount,
+  normalizePromotionMinOrder,
+} from './promotion-schema-normalize';
 import type { PromotionCode } from './types';
+
+/**
+ * Tenant-first promotion lookup. A same-code row from another tenant must
+ * never answer the query, not even transiently: scope by tenant first and only
+ * fall back to an unscoped scan when the scoped statement fails on legacy
+ * schemas, then re-check tenant ownership on the row.
+ */
+async function findPromotionByCodeForTenant(
+  db: D1Database,
+  upperCode: string,
+  tenantId: string,
+): Promise<(PromotionCode & { tenant_id?: string | null; type?: string }) | null> {
+  if (tenantId !== '*') {
+    const scoped = await db
+      .prepare(
+        "SELECT * FROM promotions WHERE UPPER(code) = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+      )
+      .bind(upperCode, tenantId)
+      .first<PromotionCode & { tenant_id?: string | null; type?: string }>()
+      .catch(() => undefined);
+    if (scoped !== undefined) {
+      return scoped && matchesTenantRow(scoped as unknown as Record<string, unknown>, tenantId) ? scoped : null;
+    }
+  }
+  const row = await db
+    .prepare('SELECT * FROM promotions WHERE UPPER(code) = ?')
+    .bind(upperCode)
+    .first<PromotionCode & { tenant_id?: string | null; type?: string }>();
+  return row && matchesTenantRow(row as unknown as Record<string, unknown>, tenantId) ? row : null;
+}
 
 function getTenantId(c: {
   env: Env;
@@ -96,11 +132,8 @@ function computePromotionDiscountAmount(
   percentFallback: number,
   maxDiscountCap: number,
 ): number {
-  const isFixed = [promoRow.type, promoRow.discount_type].some((t) => {
-    const s = String(t ?? '').trim().toLowerCase();
-    return s === 'fixed' || s === 'fixed_amount' || s === 'amount';
-  });
-  const fixedValue = Number(promoRow.discount_value ?? promoRow.value ?? promoRow.percent ?? 0);
+  const isFixed = normalizePromotionDiscountType(promoRow) === 'fixed';
+  const fixedValue = normalizePromotionDiscountValue(promoRow);
   const rawDiscount = isFixed
     ? Math.max(0, Math.round(fixedValue))
     : Math.max(0, Math.round((orderTotal * percentFallback) / 100));
@@ -234,18 +267,8 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
     const isWelcome = upperCode === 'WELCOME';
 
     const tenantId = getTenantId(c);
-    let promo = await db.prepare(
-      'SELECT * FROM promotions WHERE UPPER(code) = ?'
-    ).bind(upperCode).first<PromotionCode & { tenant_id?: string | null }>();
+    let promo = await findPromotionByCodeForTenant(db, upperCode, tenantId);
 
-    if (promo && !matchesTenantRow(promo as unknown as Record<string, unknown>, tenantId)) {
-      const scoped = tenantId !== '*'
-        ? await db.prepare(
-            "SELECT * FROM promotions WHERE UPPER(code) = ? AND (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?2)"
-          ).bind(upperCode, tenantId).first<PromotionCode & { tenant_id?: string | null }>().catch(() => null)
-        : null;
-      promo = scoped && matchesTenantRow(scoped as unknown as Record<string, unknown>, tenantId) ? scoped : null;
-    }
     if (promo && Number(promo.is_active ?? 1) === 0) {
       promo = null;
     } else if (!promo && isWelcome) {
@@ -293,18 +316,18 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
       return c.json({ success: true, data: { valid: false, reason: 'Mã không tồn tại hoặc đã bị vô hiệu hoá' } });
     }
 
-    // Check start date
-    if (promo.starts_at && new Date(promo.starts_at) > new Date()) {
+    const validatePromoRow = promo as unknown as Record<string, unknown>;
+    const validateStartsAt = promo.starts_at ?? (validatePromoRow.valid_from as string | null | undefined);
+    if (validateStartsAt && new Date(validateStartsAt) > new Date()) {
       return c.json({ success: true, data: { valid: false, reason: 'Chương trình chưa bắt đầu' } });
     }
 
-    // Check expiration
-    if (promo.expires_at && new Date(promo.expires_at) < new Date()) {
+    const validateExpiresAt = promo.expires_at ?? (validatePromoRow.valid_to as string | null | undefined);
+    if (validateExpiresAt && new Date(validateExpiresAt) < new Date()) {
       return c.json({ success: true, data: { valid: false, reason: 'Code has expired' } });
     }
 
     // Check usage limit
-    const validatePromoRow = promo as unknown as Record<string, unknown>;
     const validateMaxUses = Math.max(
       Number(promo.usage_limit ?? 0) > 0 ? Number(promo.usage_limit) : 0,
       Number(validatePromoRow.max_uses ?? 0) > 0 ? Number(validatePromoRow.max_uses) : 0,
@@ -318,12 +341,13 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
     }
 
     // Check min order
-    if (data.order_total !== undefined && data.order_total < promo.min_order) {
+    const validateMinOrder = normalizePromotionMinOrder(validatePromoRow);
+    if (data.order_total !== undefined && data.order_total < validateMinOrder) {
       return c.json({
         success: true,
         data: {
           valid: false,
-          reason: `Minimum order ${promo.min_order.toLocaleString('vi-VN')}đ required`
+          reason: `Minimum order ${validateMinOrder.toLocaleString('vi-VN')}đ required`
         }
       });
     }
@@ -412,9 +436,9 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
     }
 
     const promoRow = promo as unknown as Record<string, unknown>;
-    const rawPercent = Number(promo.percent ?? promoRow.value ?? promoRow.discount_value ?? 0);
+    const rawPercent = normalizePromotionDiscountValue(promoRow);
     const percent = isWelcome ? (rawPercent || 10) : rawPercent;
-    const rawMaxDiscount = Number(promo.max_discount ?? promoRow.max_discount_value ?? promoRow.max_discount_amount ?? 0);
+    const rawMaxDiscount = normalizePromotionMaxDiscount(promoRow);
     const maxDiscount = isWelcome ? (rawMaxDiscount || 30000) : rawMaxDiscount;
     const discountAmount = data.order_total !== undefined
       ? computePromotionDiscountAmount(promoRow, data.order_total, percent, maxDiscount)
@@ -425,9 +449,11 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
       data: {
         valid: true,
         code: promo.code,
+        discount_type: normalizePromotionDiscountType(promoRow),
+        discount_value: percent,
         percent,
         max_discount: maxDiscount,
-        min_order: promo.min_order,
+        min_order: validateMinOrder,
         ...(discountAmount !== undefined ? { discount_amount: discountAmount } : {})
       }
     });
@@ -449,18 +475,8 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
     const isWelcome = upperCode === 'WELCOME';
 
     const tenantId = getTenantId(c);
-    let promo = await db.prepare(
-      'SELECT * FROM promotions WHERE UPPER(code) = ?'
-    ).bind(upperCode).first<PromotionCode & { tenant_id?: string | null; type?: string }>();
+    let promo = await findPromotionByCodeForTenant(db, upperCode, tenantId);
 
-    if (promo && !matchesTenantRow(promo as unknown as Record<string, unknown>, tenantId)) {
-      const scoped = tenantId !== '*'
-        ? await db.prepare(
-            "SELECT * FROM promotions WHERE UPPER(code) = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-          ).bind(upperCode, tenantId).first<PromotionCode & { tenant_id?: string | null; type?: string }>().catch(() => null)
-        : null;
-      promo = scoped && matchesTenantRow(scoped as unknown as Record<string, unknown>, tenantId) ? scoped : null;
-    }
     if (promo && Number(promo.is_active ?? 1) === 0) {
       promo = null;
     } else if (!promo && isWelcome) {
@@ -471,20 +487,22 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
       return c.json({ success: false, error: 'Invalid code' }, 400);
     }
 
-    if (promo.starts_at && new Date(promo.starts_at) > new Date()) {
+    const promoRow = promo as unknown as Record<string, unknown>;
+    const redeemStartsAt = promo.starts_at ?? (promoRow.valid_from as string | null | undefined);
+    if (redeemStartsAt && new Date(redeemStartsAt) > new Date()) {
       return c.json({ success: false, error: 'Chương trình chưa bắt đầu' }, 400);
     }
 
-    if (promo.expires_at && new Date(promo.expires_at) < new Date()) {
+    const redeemExpiresAt = promo.expires_at ?? (promoRow.valid_to as string | null | undefined);
+    if (redeemExpiresAt && new Date(redeemExpiresAt) < new Date()) {
       return c.json({ success: false, error: 'Code has expired' }, 400);
     }
 
-    const promoRow = promo as unknown as Record<string, unknown>;
-    const rawPercent = Number(promo.percent ?? promoRow.value ?? promoRow.discount_value ?? 0);
+    const rawPercent = normalizePromotionDiscountValue(promoRow);
     const percent = isWelcome ? (rawPercent || 10) : rawPercent;
-    const rawMaxDiscount = Number(promo.max_discount ?? promoRow.max_discount_value ?? promoRow.max_discount_amount ?? 0);
+    const rawMaxDiscount = normalizePromotionMaxDiscount(promoRow);
     const maxDiscount = isWelcome ? (rawMaxDiscount || 30000) : rawMaxDiscount;
-    const minOrder = Number(promo.min_order ?? promoRow.min_order_value ?? promoRow.min_order_amount ?? 0);
+    const minOrder = normalizePromotionMinOrder(promoRow);
     const isWelcomePromo = isWelcome || promo.type === 'welcome_new_customer';
 
     type RedeemOrderLookupRow = {

@@ -5,6 +5,7 @@ import { MD3Button, MD3Card } from '@/components/md3';
 import { useStorefrontSeo } from './storefront-seo';
 import {
   rememberStorefrontOrderToken,
+  sanitizePayosCheckoutUrl,
   sanitizeStorefrontMediaUrl,
 } from './storefront-helpers';
 import { StorefrontPaymentReturn } from './storefront-payment-return';
@@ -378,15 +379,16 @@ function Storefront({ slug }: { slug?: string }) {
               payJson.data?.paymentUrl ||
               ''
           ).trim();
-          if (payResp.ok && payJson.success !== false && resolvedCheckoutUrl) {
-            payosCheckoutUrl = resolvedCheckoutUrl;
+          const safeCheckoutUrl = sanitizePayosCheckoutUrl(resolvedCheckoutUrl);
+          if (payResp.ok && payJson.success !== false && safeCheckoutUrl) {
+            payosCheckoutUrl = safeCheckoutUrl;
             const codeCandidate = payJson.orderCode ?? payJson.data?.orderCode;
             payosOrderCode =
               typeof codeCandidate === 'number' && Number.isFinite(codeCandidate) ? codeCandidate : null;
           } else {
             paymentError =
               payJson.error ||
-              'Chưa tạo được link PayOS. Vui lòng quét mã VietQR bên dưới hoặc thanh toán tại quầy.';
+              'Chưa tạo được link PayOS hợp lệ. Vui lòng quét mã VietQR bên dưới hoặc thanh toán tại quầy.';
           }
         } catch {
           paymentError =

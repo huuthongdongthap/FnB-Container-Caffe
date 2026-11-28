@@ -40,7 +40,8 @@
     "footer": "Footer",
     "contactUs": "Contact Us",
     "privacyPolicy": "Privacy Policy",
-    "termsOfService": "Terms of Service"
+    "termsOfService": "Terms of Service",
+    "saving": "Saving..."
   },
   "hero": {
     "tagline": "Container Caffe & Space",
@@ -223,7 +224,8 @@
       "noOrderData": "No order data found"
     },
     "zoneStatsTitle": "Zone Revenue",
-    "zoneStatsError": "Zone stats load error"
+    "zoneStatsError": "Zone stats load error",
+    "exportError": "Unable to export CSV report, please try again."
   },
   "erpnextSync": {
     "syncTitle": "ERPNext Sync",
@@ -427,7 +429,9 @@
   "loyaltyCalcPage": {
     "title": "Loyalty & Finance Simulator",
     "description": "Cash flow projection tool, interactive P&L to help owners decide on Loyalty, Vouchers, and Cashback programs.",
-    "customerLoyalty": "Customer Loyalty Page"
+    "customerLoyalty": "Customer Loyalty Page",
+    "seoTitle": "Loyalty & Financial Simulator - AURA CAFE",
+    "seoDescription": "Interactive cash-flow, loyalty tier, and cashback P&L simulator for cafe owners."
   },
   "subsPage": {
     "pageTitle": "Container Rental - AURA CAFE",
@@ -1392,7 +1396,35 @@
       "errorTitle": "Failed to load referral data",
       "emptyTitle": "No referral activity",
       "emptyDesc": "Share your code to start earning.",
-      "defaultError": "An unexpected error occurred. Please try again."
+      "defaultError": "An unexpected error occurred. Please try again.",
+      "headerAria": "Referral page header",
+      "backAria": "Go back",
+      "closeAria": "Back to account",
+      "profileAvatarAlt": "Member avatar",
+      "desktopNavAria": "Desktop navigation",
+      "navAria": "Bottom navigation",
+      "navMenu": "Menu",
+      "navMenuAria": "Go to menu",
+      "navReferrals": "Referrals",
+      "navReferralsAria": "Go to referrals",
+      "navRewards": "Rewards",
+      "navRewardsAria": "Go to rewards",
+      "navProfile": "Profile",
+      "navProfileAria": "Go to profile",
+      "heroAria": "Referral rewards hero",
+      "heroTitle": "Refer & Earn",
+      "heroPerReferral": "per successful referral",
+      "referralCodeSectionAria": "Your referral code section",
+      "referralCodeAria": "Personal referral code",
+      "shareViaAria": "Share referral code via {{method}}",
+      "progressAria": "Referral progress tracker",
+      "currentLevel": "Current level",
+      "premiumUnlock": "Unlock next tier",
+      "memberTier": "AURA Member Tier",
+      "totalEarned": "Next milestone bonus: {{amount}}",
+      "downloadStatement": "Download Statement",
+      "downloadStatementAria": "Download referral reward statement",
+      "loadingAria": "Loading referral details"
     },
     "guestExperiences": "Guest Experiences",
     "reviews": "Reviews",
@@ -1465,7 +1497,12 @@
       "navAccount": "Account",
       "myFavoritesTitle": "My Favorites",
       "myFavoritesEmpty": "No favorites yet",
-      "myFavoritesEmptyDesc": "Tap the heart icon on menu items to add them here."
+      "myFavoritesEmptyDesc": "Tap the heart icon on menu items to add them here.",
+      "pageAriaLabel": "AURA Member Account Dashboard",
+      "profileSectionAriaLabel": "Member profile details",
+      "loyaltySectionAriaLabel": "Loyalty points and membership tier",
+      "navAriaLabel": "Account navigation",
+      "viewLoyaltyWallet": "View points history, Cashback wallet & Rewards →"
     },
     "ordering": {
       "productCardLabel": "{{name}} — {{price}}",
@@ -1522,7 +1559,45 @@
     "nav": "Main navigation",
     "navHome": "Home",
     "navMenu": "Menu",
-    "navLocation": "Location"
+    "navLocation": "Location",
+    "codFullDesc": "Pay in cash on delivery, at the counter, or at your table.",
+    "menu2": {
+      "pageLabel": "AURA CAFE Menu",
+      "navAriaLabel": "Primary navigation",
+      "navLabel": "Navigation links",
+      "navHome": "Home",
+      "navMenu": "Menu",
+      "navLocation": "Location",
+      "searchAriaLabel": "Search menu items",
+      "searchPlaceholder": "Search coffee, tea, pastries...",
+      "reservationAriaLabel": "Reserve a table at AURA CAFE",
+      "reservation": "Reserve",
+      "heroAriaLabel": "Menu hero",
+      "heroSubtitle": "Artisanal Brewing Craft",
+      "heroTitle": "The AURA Menu",
+      "filterAriaLabel": "Filter by category",
+      "craftSectionAriaLabel": "Brewing craft standards",
+      "craftSubtitle": "Precision Extraction",
+      "craftHeading": "Crafted in Every Drop",
+      "craftDescription": "Selected roasted beans brewed with calibrated temperature and pressure for balanced flavor.",
+      "filterMicron": "200μm",
+      "micronFilter": "Precision Micro-Filter",
+      "brewTempValue": "93°C",
+      "brewTempLabel": "Calibrated Brew Temp",
+      "addToOrder": "Add to Order",
+      "addToOrderAria": "Add {{name}} to order",
+      "added": "Added",
+      "addedAria": "Added {{name}} to order",
+      "emptyMenu": "No items available on the menu.",
+      "noItemsInCategory": "No matching items in this category.",
+      "cartAriaLabel": "Open shopping cart",
+      "footerAriaLabel": "Menu footer",
+      "footerLinksLabel": "Legal and social links",
+      "footerPrivacy": "Privacy",
+      "footerTerms": "Terms",
+      "footerInstagram": "Instagram",
+      "allRightsReserved": "All rights reserved."
+    }
   },
   "about": {
     "heroSubtitle": "Local Container Coffee — 3 container blocks, 5 experience zones in Sa Dec",
@@ -1864,7 +1939,11 @@
     "title": "Promotions & Offers",
     "subtitle": "Discover exclusive promotions at AURA CAFE Sa Dec",
     "loading": "Loading promotions...",
-    "error": "Could not load promotions",
+    "error": {
+      "title": "Unable to load promotions",
+      "description": "A connection error occurred. Please try reloading.",
+      "retry": "Retry"
+    },
     "retry": "Retry",
     "emptyTitle": "No active promotions",
     "emptyDesc": "Check back soon for the latest offers from AURA CAFE.",
@@ -1873,7 +1952,35 @@
     "validUntil": "Valid until: {{date}}",
     "minOrder": "Min order {{amount}}",
     "maxDiscount": "Max discount {{amount}}",
-    "applyNow": "Apply now"
+    "applyNow": "Apply now",
+    "seoTitle": "Promotions & Offers - AURA CAFE",
+    "seoDescription": "Discover the latest promo codes, cashback rewards, and member offers at AURA CAFE Sa Dec.",
+    "hero": {
+      "badge": "Exclusive Offers",
+      "titlePrefix": "Unlock",
+      "titleHighlight": "Special Deals",
+      "titleSuffix": "at AURA CAFE",
+      "description": "Copy a promo code and apply it directly when ordering in-store or online."
+    },
+    "empty": {
+      "title": "No active promotions right now",
+      "description": "Check back soon for the latest offers from AURA CAFE."
+    },
+    "howToUse": {
+      "title": "How to use promo codes",
+      "step1": {
+        "title": "Pick an offer",
+        "description": "Copy the promo code that matches your order value."
+      },
+      "step2": {
+        "title": "Order your favorites",
+        "description": "Add drinks and pastries to your cart online or at the counter."
+      },
+      "step3": {
+        "title": "Apply & save",
+        "description": "Enter the code at checkout to receive your discount instantly."
+      }
+    }
   },
   "checkin": {
     "title": "Check-in & Earn Rewards",
@@ -1883,7 +1990,19 @@
     "retry": "Retry",
     "submit": "Submit Check-in",
     "submitting": "Submitting...",
-    "success": "Check-in submitted! Points will be credited after approval."
+    "success": "Check-in submitted! Points will be credited after approval.",
+    "seoTitle": "Check-in Rewards - AURA CAFE",
+    "seoDescription": "Check in at AURA CAFE Sa Dec to earn reward points and member perks.",
+    "containerRooftop": "AURA CAFE — Container & Rooftop Space",
+    "enterPhone": "Enter your member phone number",
+    "enterPhoneDescription": "Enter your registered phone number to record today's check-in.",
+    "notMember": "Not an AURA member yet?",
+    "registerNow": "Register now",
+    "processing": "Processing check-in...",
+    "thanksCheckin": "Thank you for checking in at AURA CAFE!",
+    "addedToWallet": "Reward points have been added to your member wallet.",
+    "checkinSuccess": "Check-in successful",
+    "close": "Close"
   },
   "reservations": {
     "title": "Online Table Reservation",
@@ -1894,7 +2013,39 @@
     "submit": "Confirm Reservation",
     "submitting": "Processing...",
     "successTitle": "Reservation Confirmed!",
-    "successDesc": "We have recorded your reservation details."
+    "successDesc": "We have recorded your reservation details.",
+    "seoTitle": "Table Reservation - AURA CAFE Sa Dec",
+    "seoDescription": "Reserve a table at AURA CAFE Sa Dec — pick your preferred zone, time slot, and date.",
+    "realTime": "Real-time table availability",
+    "loadingMap": "Loading floor map...",
+    "zoneRooftop": "Rooftop",
+    "zoneCafe": "Indoor Cafe",
+    "zoneCourtyard": "Courtyard",
+    "quickBook": "Quick Book",
+    "quickBookDesc": "Automatically assign the best available table for your zone and time.",
+    "bookNow": "Book Now",
+    "orManual": "Or select a table on the map",
+    "dateAndGuests": "Date & guests",
+    "guestCount": "{{n}} guests",
+    "guestCountLabel": "{{n}} guests",
+    "timeSlot": "Time slot",
+    "zone": "Zone",
+    "table": "Table",
+    "cancel": "Cancel",
+    "confirmBooking": "Confirm booking",
+    "successTable": "Table",
+    "successZone": "Zone",
+    "successDate": "Date",
+    "successTime": "Time",
+    "successGuests": "Guests",
+    "goHome": "Back to Home",
+    "day0": "Sun",
+    "day1": "Mon",
+    "day2": "Tue",
+    "day3": "Wed",
+    "day4": "Thu",
+    "day5": "Fri",
+    "day6": "Sat"
   },
   "tvMenu": {
     "title": "AURA CAFE Menu",
@@ -2674,5 +2825,8 @@
       "slogan": "Rustic in steel, warm at heart",
       "subSlogan": "AURA CAFE — Container Coffee Space in the Heart of Sa Dec"
     }
+  },
+  "notificationSettings": {
+    "testing": "Sending test notification..."
   }
 }

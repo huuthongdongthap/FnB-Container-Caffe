@@ -67,6 +67,7 @@ export const publicRoutes = [
 
   // Tab 5: Cá nhân
   <Route key="/account" path="/account" element={guarded(<AccountPage />)} />,
+  <Route key="/login" path="/login" element={<Navigate to="/account" replace />} />,
   <Route key="/register" path="/register" element={guarded(<RegisterPage />)} />,
   <Route key="/verify-email" path="/verify-email" element={guarded(<VerifyEmailPage />)} />,
   <Route key="/forgot-password" path="/forgot-password" element={guarded(<ForgotPasswordPage />)} />,
@@ -87,6 +88,7 @@ export const publicRoutes = [
   // Legacy / other pages
   <Route key="/table-checkin" path="/table-checkin" element={guarded(<TableCheckinPage />)} />,
   <Route key="/about" path="/about" element={guarded(<OurStory />)} />,
+  <Route key="/about-us" path="/about-us" element={<Navigate to="/about" replace />} />,
   <Route key="/reviews" path="/reviews" element={guarded(<ReviewsPage />)} />,
   <Route key="/contact" path="/contact" element={guarded(<ContactNew />)} />,
   <Route key="/tuyen-dung" path="/tuyen-dung" element={guarded(<RecruitmentPage />)} />,

@@ -40,7 +40,8 @@
     "footer": "Chân trang",
     "contactUs": "Liên Hệ",
     "privacyPolicy": "Chính Sách Bảo Mật",
-    "termsOfService": "Điều Khoản Dịch Vụ"
+    "termsOfService": "Điều Khoản Dịch Vụ",
+    "saving": "Đang lưu..."
   },
   "hero": {
     "tagline": "Container Caffe & Space",
@@ -223,7 +224,8 @@
       "noOrderData": "Không có thông tin đơn hàng"
     },
     "zoneStatsTitle": "Doanh thu theo khu vực",
-    "zoneStatsError": "Lỗi tải khu vực"
+    "zoneStatsError": "Lỗi tải khu vực",
+    "exportError": "Không thể xuất báo cáo CSV, vui lòng thử lại."
   },
   "erpnextSync": {
     "syncTitle": "Đồng bộ ERPNext",
@@ -411,7 +413,9 @@
   "loyaltyCalcPage": {
     "title": "Bộ Mô Phỏng Loyalty & Tài Chính",
     "description": "Công cụ dự toán dòng tiền, P&L tương tác để hỗ trợ chủ quán ra quyết định chạy chương trình Thành viên (Loyalty), Khuyến mãi (Vouchers), Hoàn tiền (Cashback).",
-    "customerLoyalty": "Trang Loyalty Khách Hàng"
+    "customerLoyalty": "Trang Loyalty Khách Hàng",
+    "seoTitle": "Bộ Mô Phỏng Loyalty & Tài Chính - AURA CAFE",
+    "seoDescription": "Công cụ mô phỏng dòng tiền, chiết khấu thành viên và hoàn tiền cho chủ quán cà phê."
   },
   "subsPage": {
     "pageTitle": "Gói thuê Container - AURA CAFE",
@@ -1393,7 +1397,35 @@
       "errorTitle": "Không thể tải dữ liệu giới thiệu",
       "emptyTitle": "Chưa có hoạt động giới thiệu",
       "emptyDesc": "Chia sẻ mã của bạn để bắt đầu nhận thưởng.",
-      "defaultError": "Đã xảy ra lỗi không mong muốn. Vui lòng thử lại."
+      "defaultError": "Đã xảy ra lỗi không mong muốn. Vui lòng thử lại.",
+      "headerAria": "Thanh đầu trang giới thiệu bạn bè",
+      "backAria": "Quay lại",
+      "closeAria": "Quay lại tài khoản",
+      "profileAvatarAlt": "Ảnh đại diện hội viên",
+      "desktopNavAria": "Điều hướng chính",
+      "navAria": "Điều hướng dưới cùng",
+      "navMenu": "Thực đơn",
+      "navMenuAria": "Đi tới thực đơn",
+      "navReferrals": "Giới thiệu bạn bè",
+      "navReferralsAria": "Đi tới mục giới thiệu bạn bè",
+      "navRewards": "Ưu đãi",
+      "navRewardsAria": "Đi tới mục ưu đãi",
+      "navProfile": "Tài khoản",
+      "navProfileAria": "Đi tới tài khoản",
+      "heroAria": "Ưu đãi giới thiệu bạn bè",
+      "heroTitle": "Giới Thiệu Bạn Bè",
+      "heroPerReferral": "mỗi lượt giới thiệu thành công",
+      "referralCodeSectionAria": "Mã giới thiệu của bạn",
+      "referralCodeAria": "Mã giới thiệu cá nhân",
+      "shareViaAria": "Chia sẻ mã giới thiệu qua {{method}}",
+      "progressAria": "Tiến trình nhận thưởng giới thiệu",
+      "currentLevel": "Hạng hiện tại",
+      "premiumUnlock": "Mở khóa hạng cao hơn",
+      "memberTier": "Hạng thành viên AURA",
+      "totalEarned": "Thưởng mốc kế tiếp: {{amount}}",
+      "downloadStatement": "Tải sao kê",
+      "downloadStatementAria": "Tải sao kê lịch sử thưởng giới thiệu",
+      "loadingAria": "Đang tải dữ liệu giới thiệu bạn bè"
     },
     "guestExperiences": "Trải Nghiệm Khách Hàng",
     "reviews": "Đánh Giá",
@@ -1466,7 +1498,12 @@
       "navAccount": "Tài khoản",
       "myFavoritesTitle": "Món yêu thích",
       "myFavoritesEmpty": "Chưa có món yêu thích",
-      "myFavoritesEmptyDesc": "Chạm vào biểu tượng trái tim trên thực đơn để thêm vào danh sách."
+      "myFavoritesEmptyDesc": "Chạm vào biểu tượng trái tim trên thực đơn để thêm vào danh sách.",
+      "pageAriaLabel": "Trang tài khoản thành viên AURA",
+      "profileSectionAriaLabel": "Thông tin hồ sơ thành viên",
+      "loyaltySectionAriaLabel": "Điểm thưởng và hạng thành viên",
+      "navAriaLabel": "Điều hướng tài khoản",
+      "viewLoyaltyWallet": "Xem lịch sử điểm, Ví hoàn tiền & Đổi quà →"
     },
     "ordering": {
       "productCardLabel": "{{name}} — {{price}}",
@@ -1522,7 +1559,45 @@
     "nav": "Điều hướng chính",
     "navHome": "Trang chủ",
     "navMenu": "Thực đơn",
-    "navLocation": "Vị trí"
+    "navLocation": "Vị trí",
+    "codFullDesc": "Thanh toán tiền mặt khi nhận hàng, tại quầy hoặc khi mang ra bàn.",
+    "menu2": {
+      "pageLabel": "Thực đơn AURA CAFE",
+      "navAriaLabel": "Điều hướng chính",
+      "navLabel": "Liên kết điều hướng",
+      "navHome": "Trang chủ",
+      "navMenu": "Thực đơn",
+      "navLocation": "Địa chỉ",
+      "searchAriaLabel": "Tìm kiếm món trong thực đơn",
+      "searchPlaceholder": "Tìm cà phê, trà, bánh...",
+      "reservationAriaLabel": "Đặt bàn tại AURA CAFE",
+      "reservation": "Đặt bàn",
+      "heroAriaLabel": "Giới thiệu thực đơn",
+      "heroSubtitle": "Nghệ thuật pha chế thủ công",
+      "heroTitle": "Thực Đơn AURA",
+      "filterAriaLabel": "Lọc theo danh mục",
+      "craftSectionAriaLabel": "Tiêu chuẩn pha chế thủ công",
+      "craftSubtitle": "Chiết xuất chuẩn xác",
+      "craftHeading": "Chuẩn mực từng giọt cà phê",
+      "craftDescription": "Hạt rang tuyển chọn kết hợp kiểm soát nhiệt độ và áp suất ổn định cho hương vị tròn đầy.",
+      "filterMicron": "200μm",
+      "micronFilter": "Lưới lọc siêu mịn",
+      "brewTempValue": "93°C",
+      "brewTempLabel": "Nhiệt độ chiết xuất chuẩn",
+      "addToOrder": "Thêm vào đơn",
+      "addToOrderAria": "Thêm {{name}} vào đơn hàng",
+      "added": "Đã thêm",
+      "addedAria": "Đã thêm {{name}} vào đơn hàng",
+      "emptyMenu": "Chưa có món nào trong thực đơn.",
+      "noItemsInCategory": "Không tìm thấy món phù hợp trong danh mục này.",
+      "cartAriaLabel": "Mở giỏ hàng",
+      "footerAriaLabel": "Chân trang thực đơn",
+      "footerLinksLabel": "Liên kết pháp lý và mạng xã hội",
+      "footerPrivacy": "Quyền riêng tư",
+      "footerTerms": "Điều khoản",
+      "footerInstagram": "Instagram",
+      "allRightsReserved": "Bảo lưu mọi quyền."
+    }
   },
   "about": {
     "heroSubtitle": "Quán Cà Phê Container Bản Địa — 3 khối container chia 5 phân khu không gian tại Sa Đéc",
@@ -1864,7 +1939,11 @@
     "title": "Khuyến Mãi & Ưu Đãi",
     "subtitle": "Khám phá các chương trình ưu đãi đặc biệt tại AURA CAFE Sa Đéc",
     "loading": "Đang tải khuyến mãi...",
-    "error": "Không thể tải danh sách khuyến mãi",
+    "error": {
+      "title": "Không thể tải danh sách khuyến mãi",
+      "description": "Đã xảy ra lỗi kết nối. Vui lòng thử tải lại trang.",
+      "retry": "Thử lại"
+    },
     "retry": "Thử lại",
     "emptyTitle": "Chưa có khuyến mãi nào",
     "emptyDesc": "Hãy quay lại sau để cập nhật ưu đãi mới nhất từ AURA CAFE.",
@@ -1873,7 +1952,35 @@
     "validUntil": "HSD: {{date}}",
     "minOrder": "Đơn tối thiểu {{amount}}",
     "maxDiscount": "Giảm tối đa {{amount}}",
-    "applyNow": "Dùng ngay"
+    "applyNow": "Dùng ngay",
+    "seoTitle": "Khuyến Mãi & Ưu Đãi - AURA CAFE",
+    "seoDescription": "Khám phá các mã giảm giá, chương trình hoàn tiền và ưu đãi thành viên mới nhất tại AURA CAFE Sa Đéc.",
+    "hero": {
+      "badge": "Ưu đãi độc quyền",
+      "titlePrefix": "Săn ngay",
+      "titleHighlight": "Ưu Đãi",
+      "titleSuffix": "tại AURA CAFE",
+      "description": "Sao chép mã khuyến mãi và áp dụng trực tiếp khi đặt món tại quầy hoặc trực tuyến."
+    },
+    "empty": {
+      "title": "Hiện chưa có khuyến mãi nào",
+      "description": "Hãy quay lại sau để cập nhật ưu đãi mới nhất từ AURA CAFE."
+    },
+    "howToUse": {
+      "title": "Cách sử dụng mã ưu đãi",
+      "step1": {
+        "title": "Chọn mã ưu đãi",
+        "description": "Nhấn sao chép mã phù hợp với giá trị đơn hàng của bạn."
+      },
+      "step2": {
+        "title": "Đặt món yêu thích",
+        "description": "Thêm đồ uống và bánh vào giỏ hàng trực tuyến hoặc tại quầy."
+      },
+      "step3": {
+        "title": "Áp mã & nhận giảm giá",
+        "description": "Nhập mã ở bước thanh toán để nhận ưu đãi ngay lập tức."
+      }
+    }
   },
   "checkin": {
     "title": "Check-in Nhận Thưởng",
@@ -1883,7 +1990,19 @@
     "retry": "Thử lại",
     "submit": "Gửi Check-in",
     "submitting": "Đang gửi...",
-    "success": "Check-in thành công! Điểm thưởng sẽ được cộng sau khi duyệt."
+    "success": "Check-in thành công! Điểm thưởng sẽ được cộng sau khi duyệt.",
+    "seoTitle": "Check-in Nhận Thưởng - AURA CAFE",
+    "seoDescription": "Check-in tại AURA CAFE Sa Đéc để nhận điểm thưởng và ưu đãi thành viên.",
+    "containerRooftop": "AURA CAFE — Không gian Container & Sân thượng",
+    "enterPhone": "Nhập số điện thoại thành viên",
+    "enterPhoneDescription": "Nhập số điện thoại đã đăng ký để ghi nhận lượt check-in hôm nay.",
+    "notMember": "Chưa phải thành viên AURA?",
+    "registerNow": "Đăng ký ngay",
+    "processing": "Đang xử lý check-in...",
+    "thanksCheckin": "Cảm ơn bạn đã check-in tại AURA CAFE!",
+    "addedToWallet": "Điểm thưởng đã được cộng vào ví thành viên của bạn.",
+    "checkinSuccess": "Check-in thành công",
+    "close": "Đóng"
   },
   "reservations": {
     "title": "Đặt Bàn Trực Tuyến",
@@ -1894,7 +2013,39 @@
     "submit": "Xác nhận đặt bàn",
     "submitting": "Đang xử lý...",
     "successTitle": "Đặt bàn thành công!",
-    "successDesc": "Chúng tôi đã ghi nhận thông tin đặt bàn của bạn."
+    "successDesc": "Chúng tôi đã ghi nhận thông tin đặt bàn của bạn.",
+    "seoTitle": "Đặt Bàn Trực Tuyến - AURA CAFE Sa Đéc",
+    "seoDescription": "Đặt bàn trực tuyến tại AURA CAFE Sa Đéc — chọn khu vực, khung giờ và ngày phù hợp cho trải nghiệm của bạn.",
+    "realTime": "Trạng thái bàn cập nhật theo thời gian thực",
+    "loadingMap": "Đang tải sơ đồ bàn...",
+    "zoneRooftop": "Sân thượng",
+    "zoneCafe": "Trong nhà",
+    "zoneCourtyard": "Sân vườn",
+    "quickBook": "Đặt bàn nhanh",
+    "quickBookDesc": "Tự động chọn bàn trống đẹp nhất theo khu vực và giờ bạn muốn.",
+    "bookNow": "Đặt bàn ngay",
+    "orManual": "Hoặc chọn trực tiếp trên sơ đồ",
+    "dateAndGuests": "Ngày & số lượng khách",
+    "guestCount": "{{n}} khách",
+    "guestCountLabel": "{{n}} khách",
+    "timeSlot": "Khung giờ",
+    "zone": "Khu vực",
+    "table": "Bàn",
+    "cancel": "Huỷ",
+    "confirmBooking": "Xác nhận đặt bàn",
+    "successTable": "Bàn",
+    "successZone": "Khu vực",
+    "successDate": "Ngày",
+    "successTime": "Giờ",
+    "successGuests": "Số khách",
+    "goHome": "Về trang chủ",
+    "day0": "Chủ nhật",
+    "day1": "Thứ 2",
+    "day2": "Thứ 3",
+    "day3": "Thứ 4",
+    "day4": "Thứ 5",
+    "day5": "Thứ 6",
+    "day6": "Thứ 7"
   },
   "tvMenu": {
     "title": "Thực Đơn AURA CAFE",
@@ -2674,5 +2825,8 @@
       "slogan": "Mộc mạc từ chất thép, ấm áp từ tâm giao",
       "subSlogan": "AURA CAFE — Không gian cà phê container giữa lòng Sa Đéc"
     }
+  },
+  "notificationSettings": {
+    "testing": "Đang gửi thông báo thử..."
   }
 }

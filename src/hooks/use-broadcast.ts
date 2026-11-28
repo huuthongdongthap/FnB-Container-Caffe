@@ -21,6 +21,7 @@ export interface BroadcastPayload {
   promo_code?: string;
   discount?: string;
   expires_at?: string;
+  idempotency_key?: string;
 }
 
 export interface BroadcastResult {
@@ -31,6 +32,7 @@ export interface BroadcastResult {
   queued?: number;
   truncated?: boolean;
   pending?: boolean;
+  idempotent_replay?: boolean;
   channels?: string[];
   skipped?: Record<string, string>;
 }
@@ -54,10 +56,16 @@ export function useSegments(enabled = true) {
  */
 export function useSendBroadcast() {
   return useMutation<BroadcastResult, Error, BroadcastPayload>({
-    mutationFn: (payload: BroadcastPayload) =>
-      apiFetch<BroadcastResult>('/api/broadcast/send', {
+    mutationFn: (payload: BroadcastPayload) => {
+      const headers: Record<string, string> = {};
+      if (payload.idempotency_key?.trim()) {
+        headers['Idempotency-Key'] = payload.idempotency_key.trim();
+      }
+      return apiFetch<BroadcastResult>('/api/broadcast/send', {
         method: 'POST',
+        headers,
         body: JSON.stringify(payload),
-      }),
+      });
+    },
   });
 }

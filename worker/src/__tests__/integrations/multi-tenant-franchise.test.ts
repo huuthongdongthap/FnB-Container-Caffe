@@ -4553,15 +4553,16 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             if (args[0] === 'user-admin') return staffAccountRow('admin', 'hq');
             if (args[0] === 'user-waiter') return staffAccountRow('waiter', 'default');
           }
-          if (/FROM customers WHERE phone = \? ORDER BY CASE WHEN COALESCE\(NULLIF\(tenant_id, ''\), 'default'\) = \?/i.test(sql)) {
+          if (
+            /FROM customers WHERE phone = \? (?:AND COALESCE\(NULLIF\((?:TRIM\(tenant_id\)|tenant_id), ''\), 'default'\) = \?|ORDER BY CASE WHEN COALESCE\(NULLIF\(tenant_id, ''\), 'default'\) = \?)/i.test(sql)
+          ) {
             const phone = String(args[0] ?? '');
             const targetTenant = String(args[1] ?? 'default');
             const matching = customers
-              .filter((c) => c.phone === phone)
-              .sort((a, b) => {
-                const ta = (String(a.tenant_id ?? '').trim()) || 'default';
-                const tb = (String(b.tenant_id ?? '').trim()) || 'default';
-                return (ta === targetTenant ? 0 : 1) - (tb === targetTenant ? 0 : 1);
+              .filter((c) => {
+                if (c.phone !== phone) return false;
+                const ct = (String(c.tenant_id ?? '').trim()) || 'default';
+                return ct === targetTenant;
               });
             return matching[0] ?? null;
           }

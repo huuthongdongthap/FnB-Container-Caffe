@@ -122,6 +122,54 @@ function isNoSuchColumnError(err: unknown): boolean {
   return /no such column/i.test(msg);
 }
 
+const ACTIVE_SESSION_STATUS_SQL = "('active', 'ordering', 'paying', 'paid', 'occupied', 'seated')";
+
+function buildReservationOverlapNotExists(
+  dateCol: 'date' | 'reservation_date' | 'reserved_date',
+  timeCol: 'time' | 'reservation_time' | 'reserved_time',
+  hasTenantCol: boolean,
+  excludeId?: string,
+): {
+  sql: string;
+  bindArgs: (
+    tableId: string,
+    dateVal: string,
+    timeVal: string,
+    timeMin: number | null,
+    tenantVal: string,
+  ) => unknown[];
+} {
+  const selfClause = excludeId ? ' AND existing.id <> ?' : '';
+  const tenantClause = hasTenantCol
+    ? " AND COALESCE(NULLIF(TRIM(existing.tenant_id), ''), 'default') = ?"
+    : '';
+  const timeMatchClause =
+    `existing.${timeCol} = ?` +
+    ` OR (LENGTH(TRIM(COALESCE(existing.${timeCol}, ''))) >= 4 AND INSTR(existing.${timeCol}, ':') > 0` +
+    ` AND ABS((CAST(SUBSTR(TRIM(existing.${timeCol}), 1, INSTR(TRIM(existing.${timeCol}), ':') - 1) AS INTEGER) * 60` +
+    ` + CAST(SUBSTR(TRIM(existing.${timeCol}), INSTR(TRIM(existing.${timeCol}), ':') + 1, 2) AS INTEGER)) - ?) < ${RESERVATION_DURATION_MINUTES})`;
+  const sql =
+    `NOT EXISTS (` +
+    `SELECT 1 FROM reservations existing` +
+    ` WHERE existing.table_id = ?` +
+    ` AND existing.${dateCol} = ?` +
+    ` AND LOWER(COALESCE(existing.status, '')) IN ('confirmed', 'pending', 'approved', 'seated')` +
+    selfClause +
+    tenantClause +
+    ` AND (${timeMatchClause})` +
+    `)`;
+  return {
+    sql,
+    bindArgs: (tableId, dateVal, timeVal, timeMin, tenantVal) => {
+      const args: unknown[] = [tableId, dateVal];
+      if (excludeId) args.push(excludeId);
+      if (hasTenantCol) args.push(tenantVal);
+      args.push(timeVal, timeMin ?? -99999);
+      return args;
+    },
+  };
+}
+
 async function ensureActiveTableSession(
   db: D1Database,
   tableId: string,
@@ -130,14 +178,16 @@ async function ensureActiveTableSession(
   reservationId?: string
 ): Promise<string | null> {
   const normTenant = tenantId && tenantId !== '*' && tenantId.toLowerCase() !== 'hq' ? tenantId : 'default';
-  try {
-    const existing = await db
+  const findExistingSession = () =>
+    db
       .prepare(
-        "SELECT id FROM table_sessions WHERE table_id = ? AND LOWER(COALESCE(status, '')) IN ('active', 'ordering', 'occupied', 'seated') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
+        `SELECT id FROM table_sessions WHERE table_id = ? AND LOWER(COALESCE(status, '')) IN ${ACTIVE_SESSION_STATUS_SQL} AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1`
       )
       .bind(tableId, normTenant)
       .first<{ id?: string }>()
       .catch(() => null);
+  try {
+    const existing = await findExistingSession();
     let sessionId = existing?.id ? String(existing.id) : '';
     let sessionReady = Boolean(sessionId);
     if (!sessionId) {
@@ -150,42 +200,53 @@ async function ensureActiveTableSession(
         : Number.isFinite(guestCount) && guestCount > 0
           ? `party_size:${guestCount}`
           : null;
-      const inserted = await db
-        .prepare(
-          "INSERT INTO table_sessions (id, table_id, status, notes, tenant_id, opened_at, started_at, created_at, updated_at) VALUES (?, ?, 'active', ?, ?, ?, ?, ?, ?)"
-        )
-        .bind(sessionId, tableId, sessionNote, normTenant, now, now, now, now)
-        .run()
-        .then(() => true)
-        .catch(() =>
+      const notExistsClause = `WHERE NOT EXISTS (SELECT 1 FROM table_sessions WHERE table_id = ? AND LOWER(COALESCE(status, '')) IN ${ACTIVE_SESSION_STATUS_SQL} AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)`;
+      const insertVariants: Array<() => Promise<{ meta?: { changes?: number } }>> = [
+        () =>
           db
             .prepare(
-              "INSERT INTO table_sessions (id, table_id, status, notes, tenant_id, started_at, created_at, updated_at) VALUES (?, ?, 'active', ?, ?, ?, ?, ?)"
+              `INSERT INTO table_sessions (id, table_id, status, notes, tenant_id, opened_at, started_at, created_at, updated_at) SELECT ?, ?, 'active', ?, ?, ?, ?, ?, ? ${notExistsClause}`
             )
-            .bind(sessionId, tableId, sessionNote, normTenant, now, now, now)
-            .run()
-            .then(() => true)
-            .catch(() =>
-              db
-                .prepare(
-                  "INSERT INTO table_sessions (id, table_id, status, tenant_id, started_at, created_at, updated_at) VALUES (?, ?, 'active', ?, ?, ?, ?)"
-                )
-                .bind(sessionId, tableId, normTenant, now, now, now)
-                .run()
-                .then(() => true)
-                .catch(() =>
-                  db
-                    .prepare("INSERT INTO table_sessions (id, table_id, status, tenant_id) VALUES (?, ?, 'active', ?)")
-                    .bind(sessionId, tableId, normTenant)
-                    .run()
-                    .then(() => true)
-                    .catch(() => false)
-                )
+            .bind(sessionId, tableId, sessionNote, normTenant, now, now, now, now, tableId, normTenant)
+            .run(),
+        () =>
+          db
+            .prepare(
+              `INSERT INTO table_sessions (id, table_id, status, notes, tenant_id, started_at, created_at, updated_at) SELECT ?, ?, 'active', ?, ?, ?, ?, ? ${notExistsClause}`
             )
-        );
-      sessionReady = inserted;
-      if (!inserted) {
+            .bind(sessionId, tableId, sessionNote, normTenant, now, now, now, tableId, normTenant)
+            .run(),
+        () =>
+          db
+            .prepare(
+              `INSERT INTO table_sessions (id, table_id, status, tenant_id, started_at, created_at, updated_at) SELECT ?, ?, 'active', ?, ?, ?, ? ${notExistsClause}`
+            )
+            .bind(sessionId, tableId, normTenant, now, now, now, tableId, normTenant)
+            .run(),
+        () =>
+          db
+            .prepare(`INSERT INTO table_sessions (id, table_id, status, tenant_id) SELECT ?, ?, 'active', ? ${notExistsClause}`)
+            .bind(sessionId, tableId, normTenant, tableId, normTenant)
+            .run(),
+      ];
+      let insertResult: { meta?: { changes?: number } } | null = null;
+      for (const attempt of insertVariants) {
+        try {
+          insertResult = await attempt();
+          break;
+        } catch {
+          // Try narrower table_sessions schema variant
+        }
+      }
+      if (!insertResult) {
+        sessionReady = false;
         sessionId = '';
+      } else if (insertResult.meta?.changes === 0) {
+        const winner = await findExistingSession();
+        sessionId = winner?.id ? String(winner.id) : '';
+        sessionReady = Boolean(sessionId);
+      } else {
+        sessionReady = true;
       }
     }
     if (sessionReady && sessionId) {
@@ -555,42 +616,70 @@ reservationsRouter.post('/', optionalAuth() as any, async (c) => {
   const isCustomerCaller = Boolean(reqUser && (!reqRole || reqRole === 'customer'));
   const customerId = isCustomerCaller ? String(reqUser?.id ?? reqUser?.sub ?? '').trim() || null : null;
 
+  const overlapTenantedModern = buildReservationOverlapNotExists('date', 'time', true);
+  const overlapTenantedLegacy = buildReservationOverlapNotExists('reservation_date', 'reservation_time', true);
+  const overlapUntenantedModern = buildReservationOverlapNotExists('date', 'time', false);
+  const overlapUntenantedLegacy = buildReservationOverlapNotExists('reservation_date', 'reservation_time', false);
+  const clippedNotes = String(notes || '').slice(0, 500);
+  const tableZone = (table.zone as string) || '';
+
+  let insertResult: { meta?: { changes?: number } } | undefined;
   try {
-    await db.prepare(
+    insertResult = await db.prepare(
       `INSERT INTO reservations (id, table_id, customer_id, customer_name, customer_phone, guest_count, date, time, zone, notes, status, tenant_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?)`
-    ).bind(id, canonicalTableId, customerId, customer_name, customer_phone, guests, date, time, (table.zone as string) || '', String(notes || '').slice(0, 500), effectiveTenant, now, now).run();
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?
+       WHERE ${overlapTenantedModern.sql}`
+    ).bind(
+      id, canonicalTableId, customerId, customer_name, customer_phone, guests, date, time, tableZone, clippedNotes, effectiveTenant, now, now,
+      ...overlapTenantedModern.bindArgs(canonicalTableId, date, time, newTimeMin, effectiveTenant),
+    ).run();
   } catch (err) {
     if (isSlotUniqueViolation(err)) return slotAlreadyBooked(c);
     try {
-      await db.prepare(
+      insertResult = await db.prepare(
         `INSERT INTO reservations (id, table_id, customer_name, customer_phone, guest_count, date, time, zone, notes, status, tenant_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?)`
-      ).bind(id, canonicalTableId, customer_name, customer_phone, guests, date, time, (table.zone as string) || '', String(notes || '').slice(0, 500), effectiveTenant, now, now).run();
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?
+         WHERE ${overlapTenantedModern.sql}`
+      ).bind(
+        id, canonicalTableId, customer_name, customer_phone, guests, date, time, tableZone, clippedNotes, effectiveTenant, now, now,
+        ...overlapTenantedModern.bindArgs(canonicalTableId, date, time, newTimeMin, effectiveTenant),
+      ).run();
     } catch (noCustomerIdErr) {
       if (isSlotUniqueViolation(noCustomerIdErr)) return slotAlreadyBooked(c);
       try {
-        await db.prepare(
+        insertResult = await db.prepare(
           `INSERT INTO reservations (id, table_id, guest_name, guest_phone, party_size, reservation_date, reservation_time, status, tenant_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?)`
-        ).bind(id, canonicalTableId, customer_name, customer_phone, guests, date, time, effectiveTenant, now, now).run();
+           SELECT ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?
+           WHERE ${overlapTenantedLegacy.sql}`
+        ).bind(
+          id, canonicalTableId, customer_name, customer_phone, guests, date, time, effectiveTenant, now, now,
+          ...overlapTenantedLegacy.bindArgs(canonicalTableId, date, time, newTimeMin, effectiveTenant),
+        ).run();
       } catch (legacyErr) {
         if (isSlotUniqueViolation(legacyErr)) return slotAlreadyBooked(c);
         if (effectiveTenant !== 'default') {
           throw err;
         }
         try {
-          await db.prepare(
+          insertResult = await db.prepare(
             `INSERT INTO reservations (id, table_id, customer_name, customer_phone, guest_count, date, time, zone, notes, status, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?)`
-          ).bind(id, canonicalTableId, customer_name, customer_phone, guests, date, time, (table.zone as string) || '', String(notes || '').slice(0, 500), now, now).run();
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?
+             WHERE ${overlapUntenantedModern.sql}`
+          ).bind(
+            id, canonicalTableId, customer_name, customer_phone, guests, date, time, tableZone, clippedNotes, now, now,
+            ...overlapUntenantedModern.bindArgs(canonicalTableId, date, time, newTimeMin, effectiveTenant),
+          ).run();
         } catch (untenantedErr) {
           if (isSlotUniqueViolation(untenantedErr)) return slotAlreadyBooked(c);
           try {
-            await db.prepare(
+            insertResult = await db.prepare(
               `INSERT INTO reservations (id, table_id, customer_name, phone, pax, reservation_date, reservation_time, notes, status, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?)`
-            ).bind(id, canonicalTableId, customer_name, customer_phone, guests, date, time, String(notes || '').slice(0, 500), now, now).run();
+               SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?, ?
+               WHERE ${overlapUntenantedLegacy.sql}`
+            ).bind(
+              id, canonicalTableId, customer_name, customer_phone, guests, date, time, clippedNotes, now, now,
+              ...overlapUntenantedLegacy.bindArgs(canonicalTableId, date, time, newTimeMin, effectiveTenant),
+            ).run();
           } catch (v1UntenantedErr) {
             if (isSlotUniqueViolation(v1UntenantedErr)) return slotAlreadyBooked(c);
             throw v1UntenantedErr;
@@ -598,6 +687,9 @@ reservationsRouter.post('/', optionalAuth() as any, async (c) => {
         }
       }
     }
+  }
+  if (insertResult?.meta?.changes === 0) {
+    return slotAlreadyBooked(c);
   }
 
   const currentTableStatus = table.status !== undefined && table.status !== null
@@ -842,13 +934,13 @@ async function hasActiveTableSession(
   targetTenant: string,
   ignoreOwnedReservationId?: string
 ): Promise<boolean> {
-  const activeStatuses = ['active', 'ordering', 'paying', 'occupied', 'seated'];
+  const activeStatuses = ['active', 'ordering', 'paying', 'paid', 'occupied', 'seated'];
   if (ignoreOwnedReservationId) {
     const ownedNote = `reservation:${ignoreOwnedReservationId}`;
     try {
       const res = await db
         .prepare(
-          "SELECT id, status, notes, tenant_id FROM table_sessions WHERE table_id = ? AND LOWER(COALESCE(status, '')) IN ('active', 'ordering', 'paying', 'occupied', 'seated') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          `SELECT id, status, notes, tenant_id FROM table_sessions WHERE table_id = ? AND LOWER(COALESCE(status, '')) IN ${ACTIVE_SESSION_STATUS_SQL} AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
         )
         .bind(tableIdStr, targetTenant)
         .all<Record<string, unknown>>();
@@ -869,7 +961,7 @@ async function hasActiveTableSession(
   try {
     const row = await db
       .prepare(
-        "SELECT id, status, tenant_id FROM table_sessions WHERE table_id = ? AND LOWER(COALESCE(status, '')) IN ('active', 'ordering', 'paying', 'occupied', 'seated') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
+        `SELECT id, status, tenant_id FROM table_sessions WHERE table_id = ? AND LOWER(COALESCE(status, '')) IN ${ACTIVE_SESSION_STATUS_SQL} AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1`
       )
       .bind(tableIdStr, targetTenant)
       .first<Record<string, unknown>>();
@@ -885,7 +977,7 @@ async function hasActiveTableSession(
     if (targetTenant !== 'default') return false;
     const row = await db
       .prepare(
-        "SELECT id, status FROM table_sessions WHERE table_id = ? AND LOWER(COALESCE(status, '')) IN ('active', 'ordering', 'paying', 'occupied', 'seated') LIMIT 1"
+        `SELECT id, status FROM table_sessions WHERE table_id = ? AND LOWER(COALESCE(status, '')) IN ${ACTIVE_SESSION_STATUS_SQL} LIMIT 1`
       )
       .bind(tableIdStr)
       .first<Record<string, unknown>>()
@@ -940,14 +1032,14 @@ async function closeActiveTableSessionsForRelease(
   try {
     await db
       .prepare(
-        "UPDATE table_sessions SET status = 'completed', closed_at = ?, updated_at = ? WHERE table_id = ? AND notes = ? AND LOWER(COALESCE(status, '')) IN ('active', 'ordering', 'paying', 'occupied', 'seated') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+        `UPDATE table_sessions SET status = 'completed', closed_at = ?, updated_at = ? WHERE table_id = ? AND notes = ? AND LOWER(COALESCE(status, '')) IN ${ACTIVE_SESSION_STATUS_SQL} AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
       )
       .bind(nowIso, nowIso, tableIdStr, ownedNote, targetTenant)
       .run()
       .catch(() =>
         db
           .prepare(
-            "UPDATE table_sessions SET status = 'completed', closed_at = ? WHERE table_id = ? AND notes = ? AND LOWER(COALESCE(status, '')) IN ('active', 'ordering', 'paying', 'occupied', 'seated') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+            `UPDATE table_sessions SET status = 'completed', closed_at = ? WHERE table_id = ? AND notes = ? AND LOWER(COALESCE(status, '')) IN ${ACTIVE_SESSION_STATUS_SQL} AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
           )
           .bind(nowIso, tableIdStr, ownedNote, targetTenant)
           .run()
@@ -955,7 +1047,7 @@ async function closeActiveTableSessionsForRelease(
             targetTenant === 'default'
               ? db
                   .prepare(
-                    "UPDATE table_sessions SET status = 'completed', closed_at = ? WHERE table_id = ? AND notes = ? AND LOWER(COALESCE(status, '')) IN ('active', 'ordering', 'paying', 'occupied', 'seated')"
+                    `UPDATE table_sessions SET status = 'completed', closed_at = ? WHERE table_id = ? AND notes = ? AND LOWER(COALESCE(status, '')) IN ${ACTIVE_SESSION_STATUS_SQL}`
                   )
                   .bind(nowIso, tableIdStr, ownedNote)
                   .run()
@@ -1417,6 +1509,8 @@ reservationsRouter.patch('/:id', optionalAuth() as any, requireReservationStaff(
     }
   }
 
+  let priorTableStatusForSeat: string | null = null;
+  let claimedTableForSeat = false;
   if (nextStatus === 'seated' && canonicalNextTableId && currentStatus !== 'seated') {
     const tblRow = await db
       .prepare("SELECT status FROM cafe_tables WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
@@ -1427,7 +1521,37 @@ reservationsRouter.patch('/:id', optionalAuth() as any, requireReservationStaff(
     if (tblStatus === 'occupied' || tblStatus === 'overdue') {
       return c.json({ success: false, error: 'Table is currently occupied by another guest' }, 409);
     }
+    if (tblRow) {
+      priorTableStatusForSeat = tblRow.status ? String(tblRow.status) : 'Available';
+      const claimRes = await db
+        .prepare(
+          "UPDATE cafe_tables SET status = 'Occupied' WHERE id = ? AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('occupied', 'overdue') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+        )
+        .bind(canonicalNextTableId, targetTenant)
+        .run()
+        .catch(() =>
+          targetTenant === 'default'
+            ? db
+                .prepare("UPDATE cafe_tables SET status = 'Occupied' WHERE id = ? AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('occupied', 'overdue')")
+                .bind(canonicalNextTableId)
+                .run()
+            : null
+        );
+      if (claimRes && claimRes.meta?.changes === 0) {
+        return c.json({ success: false, error: 'Table is currently occupied by another guest' }, 409);
+      }
+      claimedTableForSeat = true;
+    }
   }
+
+  const rollbackSeatClaim = async () => {
+    if (!claimedTableForSeat || !canonicalNextTableId || !priorTableStatusForSeat) return;
+    await db
+      .prepare("UPDATE cafe_tables SET status = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
+      .bind(priorTableStatusForSeat, canonicalNextTableId, targetTenant)
+      .run()
+      .catch(() => undefined);
+  };
 
   const now = new Date().toISOString();
   const effectiveStatus = nextStatus || currentStatus || 'confirmed';
@@ -1438,8 +1562,36 @@ reservationsRouter.patch('/:id', optionalAuth() as any, requireReservationStaff(
   const customerEdits = customerFields.filter(field => body[field] !== undefined);
   const hasTenantColumn = 'tenant_id' in rsv;
   if (customerEdits.length && !(rsvTenant && hasTenantColumn) && !(!hasTenantColumn && (!rsvTenant || rsvTenant === 'default'))) {
+    await rollbackSeatClaim();
     throw new Error('Reservation tenant scope required for customer update');
   }
+  const needsAtomicOverlapGuard =
+    Boolean(canonicalNextTableId && nextDate && nextTime && ACTIVE_RESERVATION_STATUSES.has(effectiveStatus)) &&
+    (hasDateUpdate || hasTimeUpdate || body.table_id !== undefined || isReopeningCancelled);
+  const nextTimeMinForGuard = nextTime ? parseTimeToMinutes(nextTime) : null;
+  const resolveOverlapCols = (): {
+    dateCol: 'date' | 'reservation_date' | 'reserved_date';
+    timeCol: 'time' | 'reservation_time' | 'reserved_time';
+  } => {
+    if ('date' in rsv && 'time' in rsv) return { dateCol: 'date', timeCol: 'time' };
+    if ('reservation_date' in rsv && 'reservation_time' in rsv) {
+      return { dateCol: 'reservation_date', timeCol: 'reservation_time' };
+    }
+    if ('reserved_date' in rsv && 'reserved_time' in rsv) {
+      return { dateCol: 'reserved_date', timeCol: 'reserved_time' };
+    }
+    return { dateCol: 'date', timeCol: 'time' };
+  };
+  const overlapCols = resolveOverlapCols();
+  const patchOverlapGuard = needsAtomicOverlapGuard
+    ? buildReservationOverlapNotExists(overlapCols.dateCol, overlapCols.timeCol, hasTenantColumn, id)
+    : null;
+  const patchOverlapSql = patchOverlapGuard ? ` AND ${patchOverlapGuard.sql}` : '';
+  const patchOverlapBinds = patchOverlapGuard
+    ? patchOverlapGuard.bindArgs(canonicalNextTableId, nextDate, nextTime, nextTimeMinForGuard, targetTenant)
+    : [];
+
+  let reservationUpdateResult: { meta?: { changes?: number } } | undefined;
   if (hasPartySizeUpdate || hasDateUpdate || hasTimeUpdate) {
     const knownPartyCols = (['guest_count', 'party_size', 'pax'] as const).filter((col) => col in rsv);
     const knownDateCols = (['date', 'reservation_date', 'reserved_date'] as const).filter((col) => col in rsv);
@@ -1486,92 +1638,138 @@ reservationsRouter.patch('/:id', optionalAuth() as any, requireReservationStaff(
       setClauses.push('updated_at = ?');
       binds.push(now);
       const setSql = setClauses.join(', ');
+      const variantDateCol = (variant.dateCols[0] ?? overlapCols.dateCol) as 'date' | 'reservation_date' | 'reserved_date';
+      const variantTimeCol = (variant.timeCols[0] ?? overlapCols.timeCol) as 'time' | 'reservation_time' | 'reserved_time';
+      const variantGuardTenanted = needsAtomicOverlapGuard
+        ? buildReservationOverlapNotExists(variantDateCol, variantTimeCol, true, id)
+        : null;
+      const variantGuardUntenanted = needsAtomicOverlapGuard
+        ? buildReservationOverlapNotExists(variantDateCol, variantTimeCol, false, id)
+        : null;
       try {
         if (rsvTenant) {
           try {
-            await db
-              .prepare(`UPDATE reservations SET ${setSql} WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`)
-              .bind(...binds, id, rsvTenant)
+            const guardSql = variantGuardTenanted ? ` AND ${variantGuardTenanted.sql}` : '';
+            const guardBinds = variantGuardTenanted
+              ? variantGuardTenanted.bindArgs(canonicalNextTableId, nextDate, nextTime, nextTimeMinForGuard, targetTenant)
+              : [];
+            reservationUpdateResult = await db
+              .prepare(`UPDATE reservations SET ${setSql} WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?${guardSql}`)
+              .bind(...binds, id, rsvTenant, ...guardBinds)
               .run();
           } catch (innerErr) {
             if (isSlotUniqueViolation(innerErr)) {
+              await rollbackSeatClaim();
               return slotAlreadyBooked(c);
             }
             if (rsvTenant !== 'default' || !isNoSuchColumnError(innerErr) || hasTenantColumn) {
               throw innerErr;
             }
-            await db
-              .prepare(`UPDATE reservations SET ${setSql} WHERE id = ?`)
-              .bind(...binds, id)
+            const guardSql = variantGuardUntenanted ? ` AND ${variantGuardUntenanted.sql}` : '';
+            const guardBinds = variantGuardUntenanted
+              ? variantGuardUntenanted.bindArgs(canonicalNextTableId, nextDate, nextTime, nextTimeMinForGuard, targetTenant)
+              : [];
+            reservationUpdateResult = await db
+              .prepare(`UPDATE reservations SET ${setSql} WHERE id = ?${guardSql}`)
+              .bind(...binds, id, ...guardBinds)
               .run();
           }
         } else {
-          await db
-            .prepare(`UPDATE reservations SET ${setSql} WHERE id = ?`)
-            .bind(...binds, id)
+          const guardSql = variantGuardUntenanted ? ` AND ${variantGuardUntenanted.sql}` : '';
+          const guardBinds = variantGuardUntenanted
+            ? variantGuardUntenanted.bindArgs(canonicalNextTableId, nextDate, nextTime, nextTimeMinForGuard, targetTenant)
+            : [];
+          reservationUpdateResult = await db
+            .prepare(`UPDATE reservations SET ${setSql} WHERE id = ?${guardSql}`)
+            .bind(...binds, id, ...guardBinds)
             .run();
         }
         updated = true;
         break;
       } catch (err) {
         if (isSlotUniqueViolation(err)) {
+          await rollbackSeatClaim();
           return slotAlreadyBooked(c);
         }
         lastErr = err;
         if (!isNoSuchColumnError(err)) {
+          await rollbackSeatClaim();
           throw err;
         }
       }
     }
     if (!updated && lastErr) {
+      await rollbackSeatClaim();
       throw lastErr;
     }
   } else if (rsvTenant) {
     try {
-      await db
-        .prepare("UPDATE reservations SET status = ?, table_id = COALESCE(?, table_id), updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
-        .bind(effectiveStatus, body.table_id !== undefined ? canonicalNextTableId : null, now, id, rsvTenant)
+      reservationUpdateResult = await db
+        .prepare(`UPDATE reservations SET status = ?, table_id = COALESCE(?, table_id), updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?${patchOverlapSql}`)
+        .bind(effectiveStatus, body.table_id !== undefined ? canonicalNextTableId : null, now, id, rsvTenant, ...patchOverlapBinds)
         .run();
     } catch (err) {
       if (isSlotUniqueViolation(err)) {
+        await rollbackSeatClaim();
         return slotAlreadyBooked(c);
       }
-      if (rsvTenant !== 'default') throw err;
+      if (rsvTenant !== 'default') {
+        await rollbackSeatClaim();
+        throw err;
+      }
       try {
+        const untenantedGuard = needsAtomicOverlapGuard
+          ? buildReservationOverlapNotExists(overlapCols.dateCol, overlapCols.timeCol, false, id)
+          : null;
+        const untenantedGuardSql = untenantedGuard ? ` AND ${untenantedGuard.sql}` : '';
+        const untenantedGuardBinds = untenantedGuard
+          ? untenantedGuard.bindArgs(canonicalNextTableId, nextDate, nextTime, nextTimeMinForGuard, targetTenant)
+          : [];
         if (body.table_id !== undefined && 'table_id' in rsv) {
-          await db
-            .prepare('UPDATE reservations SET status = ?, table_id = COALESCE(?, table_id), updated_at = ? WHERE id = ?')
-            .bind(effectiveStatus, canonicalNextTableId, now, id)
+          reservationUpdateResult = await db
+            .prepare(`UPDATE reservations SET status = ?, table_id = COALESCE(?, table_id), updated_at = ? WHERE id = ?${untenantedGuardSql}`)
+            .bind(effectiveStatus, canonicalNextTableId, now, id, ...untenantedGuardBinds)
             .run();
         } else {
-          await db
-            .prepare('UPDATE reservations SET status = ?, updated_at = ? WHERE id = ?')
-            .bind(effectiveStatus, now, id)
+          reservationUpdateResult = await db
+            .prepare(`UPDATE reservations SET status = ?, updated_at = ? WHERE id = ?${untenantedGuardSql}`)
+            .bind(effectiveStatus, now, id, ...untenantedGuardBinds)
             .run();
         }
       } catch (fallbackErr) {
         if (isSlotUniqueViolation(fallbackErr)) {
+          await rollbackSeatClaim();
           return slotAlreadyBooked(c);
         }
+        await rollbackSeatClaim();
         throw fallbackErr;
       }
     }
   } else {
     try {
       if (body.table_id !== undefined && 'table_id' in rsv) {
-        await db
-          .prepare('UPDATE reservations SET status = ?, table_id = COALESCE(?, table_id), updated_at = ? WHERE id = ?')
-          .bind(effectiveStatus, canonicalNextTableId, now, id)
+        reservationUpdateResult = await db
+          .prepare(`UPDATE reservations SET status = ?, table_id = COALESCE(?, table_id), updated_at = ? WHERE id = ?${patchOverlapSql}`)
+          .bind(effectiveStatus, canonicalNextTableId, now, id, ...patchOverlapBinds)
           .run();
       } else {
-        await db.prepare('UPDATE reservations SET status = ?, updated_at = ? WHERE id = ?').bind(effectiveStatus, now, id).run();
+        reservationUpdateResult = await db
+          .prepare(`UPDATE reservations SET status = ?, updated_at = ? WHERE id = ?${patchOverlapSql}`)
+          .bind(effectiveStatus, now, id, ...patchOverlapBinds)
+          .run();
       }
     } catch (err) {
       if (isSlotUniqueViolation(err)) {
+        await rollbackSeatClaim();
         return slotAlreadyBooked(c);
       }
+      await rollbackSeatClaim();
       throw err;
     }
+  }
+  if (needsAtomicOverlapGuard && reservationUpdateResult?.meta?.changes === 0) {
+    await rollbackSeatClaim();
+    return slotAlreadyBooked(c);
   }
   // Keep tenant-scoped customer edits separate from legacy slot-column fallbacks.
   if (customerEdits.length) {
@@ -1617,15 +1815,17 @@ reservationsRouter.patch('/:id', optionalAuth() as any, requireReservationStaff(
   if (nextStatus === 'cancelled' || nextStatus === 'completed' || nextStatus === 'no_show' || nextStatus === 'rejected') {
     await releaseTableIfEligible(db, rsv, rsvTenant, { allowOccupiedRelease: true });
   } else if (nextStatus === 'seated' && canonicalNextTableId) {
-    await db
-      .prepare("UPDATE cafe_tables SET status = 'Occupied' WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
-      .bind(canonicalNextTableId, targetTenant)
-      .run()
-      .catch(() =>
-        targetTenant === 'default'
-          ? db.prepare("UPDATE cafe_tables SET status = 'Occupied' WHERE id = ?").bind(canonicalNextTableId).run()
-          : undefined
-      );
+    if (!claimedTableForSeat) {
+      await db
+        .prepare("UPDATE cafe_tables SET status = 'Occupied' WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
+        .bind(canonicalNextTableId, targetTenant)
+        .run()
+        .catch(() =>
+          targetTenant === 'default'
+            ? db.prepare("UPDATE cafe_tables SET status = 'Occupied' WHERE id = ?").bind(canonicalNextTableId).run()
+            : undefined
+        );
+    }
     await ensureActiveTableSession(db, canonicalNextTableId, targetTenant, nextPartySize || 2, id);
   }
 
@@ -1686,45 +1886,81 @@ reservationsRouter.patch('/:id/status', optionalAuth() as any, requireReservatio
   const rsvTenant = resolveEffectiveRsvTenant(rsv, tenantId);
   const targetTenant = rsvTenant || 'default';
 
-  if (nextStatus === 'seated' && rsv.table_id) {
+  let priorTableStatusForSeat: string | null = null;
+  let claimedTableForSeat = false;
+  if (nextStatus === 'seated' && rsv.table_id && currentStatus !== 'seated') {
     const tblRow = await db
       .prepare("SELECT status FROM cafe_tables WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
       .bind(rsv.table_id, targetTenant)
       .first<{ status?: string }>()
       .catch(() => null);
     const tblStatus = String(tblRow?.status ?? '').trim().toLowerCase();
-    if ((tblStatus === 'occupied' || tblStatus === 'overdue') && currentStatus !== 'seated') {
+    if (tblStatus === 'occupied' || tblStatus === 'overdue') {
       return c.json({ success: false, error: 'Table is currently occupied by another guest' }, 409);
+    }
+    if (tblRow) {
+      priorTableStatusForSeat = tblRow.status ? String(tblRow.status) : 'Available';
+      const claimRes = await db
+        .prepare(
+          "UPDATE cafe_tables SET status = 'Occupied' WHERE id = ? AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('occupied', 'overdue') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+        )
+        .bind(rsv.table_id, targetTenant)
+        .run()
+        .catch(() =>
+          targetTenant === 'default'
+            ? db
+                .prepare("UPDATE cafe_tables SET status = 'Occupied' WHERE id = ? AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('occupied', 'overdue')")
+                .bind(rsv.table_id)
+                .run()
+            : null
+        );
+      if (claimRes && claimRes.meta?.changes === 0) {
+        return c.json({ success: false, error: 'Table is currently occupied by another guest' }, 409);
+      }
+      claimedTableForSeat = true;
     }
   }
 
   const now = new Date().toISOString();
 
-  if (rsvTenant) {
-    await db
-      .prepare("UPDATE reservations SET status = ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
-      .bind(nextStatus, now, id, rsvTenant)
-      .run()
-      .catch((err) => {
-        if (rsvTenant !== 'default') throw err;
-        return db.prepare('UPDATE reservations SET status = ?, updated_at = ? WHERE id = ?').bind(nextStatus, now, id).run();
-      });
-  } else {
-    await db.prepare('UPDATE reservations SET status = ?, updated_at = ? WHERE id = ?').bind(nextStatus, now, id).run();
+  try {
+    if (rsvTenant) {
+      await db
+        .prepare("UPDATE reservations SET status = ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
+        .bind(nextStatus, now, id, rsvTenant)
+        .run()
+        .catch((err) => {
+          if (rsvTenant !== 'default') throw err;
+          return db.prepare('UPDATE reservations SET status = ?, updated_at = ? WHERE id = ?').bind(nextStatus, now, id).run();
+        });
+    } else {
+      await db.prepare('UPDATE reservations SET status = ?, updated_at = ? WHERE id = ?').bind(nextStatus, now, id).run();
+    }
+  } catch (err) {
+    if (claimedTableForSeat && rsv.table_id && priorTableStatusForSeat) {
+      await db
+        .prepare("UPDATE cafe_tables SET status = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
+        .bind(priorTableStatusForSeat, rsv.table_id, targetTenant)
+        .run()
+        .catch(() => undefined);
+    }
+    throw err;
   }
 
   if (TERMINAL_RESERVATION_STATUSES.has(nextStatus)) {
     await releaseTableIfEligible(db, rsv, rsvTenant, { allowOccupiedRelease: true });
   } else if (nextStatus === 'seated' && rsv.table_id) {
-    await db
-      .prepare("UPDATE cafe_tables SET status = 'Occupied' WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
-      .bind(rsv.table_id, targetTenant)
-      .run()
-      .catch(() =>
-        targetTenant === 'default'
-          ? db.prepare("UPDATE cafe_tables SET status = 'Occupied' WHERE id = ?").bind(rsv.table_id).run()
-          : undefined
-      );
+    if (!claimedTableForSeat) {
+      await db
+        .prepare("UPDATE cafe_tables SET status = 'Occupied' WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
+        .bind(rsv.table_id, targetTenant)
+        .run()
+        .catch(() =>
+          targetTenant === 'default'
+            ? db.prepare("UPDATE cafe_tables SET status = 'Occupied' WHERE id = ?").bind(rsv.table_id).run()
+            : undefined
+        );
+    }
     await ensureActiveTableSession(db, String(rsv.table_id), targetTenant, Number(rsv.guest_count ?? rsv.party_size ?? 2), id);
   }
 

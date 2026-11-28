@@ -2,11 +2,9 @@
  * Checkin Routes — /api/checkin
  * Check-in rewards with staff approval flow.
  *
- * SOLO-OPC MODE: tenant isolation intentionally bypassed.
- * In single-tenant deployment there is no cross-tenant boundary — all
- * customers and checkins belong to the single OPC instance.
- * If multi-tenancy is later introduced, add a `tenant_id` column and
- * filter WHERE tenant_id = ? in every query below.
+ * Multi-tenant isolation: every customer, checkin, and cashback wallet query is
+ * scoped to the caller's resolved `tenant_id` (with `default` legacy fallback
+ * only when `tenant_id` column is absent on default-tenant schemas).
  */
 
 import { Hono } from 'hono';
@@ -239,19 +237,14 @@ checkinRouter.post('/', rateLimitMiddleware(CHECKIN_RATE_LIMIT),
     let byPhone: { id: string; name: string; tenant_id?: string | null } | null = null;
     try {
       byPhone = await db.prepare(
-        "SELECT id, name, tenant_id FROM customers WHERE phone = ? ORDER BY CASE WHEN COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?2 THEN 0 ELSE 1 END ASC LIMIT 1"
+        "SELECT id, name, tenant_id FROM customers WHERE phone = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
       ).bind(rawPhone, orderTenant).first<{ id: string; name: string; tenant_id?: string | null }>();
-    } catch {
-      try {
+    } catch (lookupErr) {
+      const errMsg = lookupErr instanceof Error ? lookupErr.message : String(lookupErr);
+      if (orderTenant === 'default' && /no such column/i.test(errMsg)) {
         byPhone = await db.prepare(
-          'SELECT id, name, tenant_id FROM customers WHERE phone = ?'
-        ).bind(rawPhone).first<{ id: string; name: string; tenant_id?: string | null }>();
-      } catch {
-        if (orderTenant === 'default') {
-          byPhone = await db.prepare(
-            'SELECT id, name FROM customers WHERE phone = ?'
-          ).bind(rawPhone).first<{ id: string; name: string }>().catch(() => null);
-        }
+          'SELECT id, name FROM customers WHERE phone = ? LIMIT 1'
+        ).bind(rawPhone).first<{ id: string; name: string }>().catch(() => null);
       }
     }
     if (byPhone && !matchesTenantRow(byPhone, tenantId)) {
@@ -291,20 +284,23 @@ checkinRouter.post('/', rateLimitMiddleware(CHECKIN_RATE_LIMIT),
           }
         }
       }
-      if (insertedGuest) {
-        const refetched = await db
-          .prepare(
-            "SELECT id, name, tenant_id FROM customers WHERE phone = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1",
-          )
-          .bind(rawPhone, orderTenant)
-          .first<{ id: string; name: string; tenant_id?: string | null }>()
-          .catch(() => null);
-        byPhone = refetched || { id: guestId, name: guestName, tenant_id: orderTenant };
+      if (!insertedGuest) {
+        return c.json({ success: false, error: 'Unable to create customer record for check-in' }, 503);
       }
+      const refetched = await db
+        .prepare(
+          "SELECT id, name, tenant_id FROM customers WHERE phone = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1",
+        )
+        .bind(rawPhone, orderTenant)
+        .first<{ id: string; name: string; tenant_id?: string | null }>()
+        .catch(() => null);
+      byPhone = (refetched && matchesTenantRow(refetched, tenantId))
+        ? refetched
+        : { id: guestId, name: guestName, tenant_id: orderTenant };
     }
-    resolvedCustomerId = byPhone?.id || rawPhone;
-    resolvedPhoneCustomerName = byPhone?.name;
-    resolvedPhoneCustomerTenant = byPhone?.tenant_id;
+    resolvedCustomerId = byPhone.id;
+    resolvedPhoneCustomerName = byPhone.name;
+    resolvedPhoneCustomerTenant = byPhone.tenant_id;
   }
 
   let customer: { id: string; name: string; tenant_id?: string | null } | null = preverifiedCustomer;
@@ -454,9 +450,7 @@ const handleApproveCheckin = async(c: import('hono').Context<{ Bindings: Env }>)
       }
     }
   }
-  const isUnauthedContractStub =
-    !c.get('user') && !c.req.header('Authorization') && !c.req.header('authorization');
-  if (!custRow && (tenantId !== 'default' || !isUnauthedContractStub)) {
+  if (!custRow) {
     return c.json({ success: false, error: 'Checkin not found' }, 404);
   }
   if (checkin.status !== 'pending') {
@@ -467,8 +461,8 @@ const handleApproveCheckin = async(c: import('hono').Context<{ Bindings: Env }>)
   if (staffId) {
     try {
       updateRes = await db.prepare(
-        "UPDATE checkins SET status = ?, staff_id = ? WHERE id = ? AND status = 'pending' AND (COALESCE(tenant_id, 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?4)"
-      ).bind('approved', staffId, id, effectiveTenant).run();
+        "UPDATE checkins SET status = ?, staff_id = ? WHERE id = ? AND status = 'pending' AND (COALESCE(tenant_id, 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)"
+      ).bind('approved', staffId, id, effectiveTenant, effectiveTenant).run();
     } catch {
       if (effectiveTenant === 'default') {
         try {
@@ -487,8 +481,8 @@ const handleApproveCheckin = async(c: import('hono').Context<{ Bindings: Env }>)
   } else {
     try {
       updateRes = await db.prepare(
-        "UPDATE checkins SET status = ? WHERE id = ? AND status = 'pending' AND (COALESCE(tenant_id, 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?3)"
-      ).bind('approved', id, effectiveTenant).run();
+        "UPDATE checkins SET status = ? WHERE id = ? AND status = 'pending' AND (COALESCE(tenant_id, 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)"
+      ).bind('approved', id, effectiveTenant, effectiveTenant).run();
     } catch {
       if (effectiveTenant === 'default') {
         updateRes = await db.prepare(

@@ -22,8 +22,23 @@ function normalizeChatPhone(raw: string): string {
   }
   return digits;
 }
+function stripDisallowedControlChars(value: string): string {
+  // Strip NUL and C0/DEL control bytes while preserving normal whitespace (\t, \n, \r)
+  let out = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a || code === 0x0d || (code >= 0x20 && code !== 0x7f)) {
+      out += value[i];
+    }
+  }
+  return out.trim();
+}
+
 const sendMessageSchema = z.object({
-  name: z.string().trim().min(1, 'Ten khong duoc de trong').max(100),
+  name: z
+    .string()
+    .transform(stripDisallowedControlChars)
+    .pipe(z.string().min(1, 'Ten khong duoc de trong').max(100)),
   phone: z
     .string()
     .trim()
@@ -34,18 +49,28 @@ const sendMessageSchema = z.object({
       const digits = normalizeChatPhone(val);
       return digits.length >= 9 && digits.length <= 15;
     }, 'So dien thoai khong hop le'),
-  message: z.string().trim().min(1, 'Tin nhan khong duoc de trong').max(2000),
+  message: z
+    .string()
+    .transform(stripDisallowedControlChars)
+    .pipe(z.string().min(1, 'Tin nhan khong duoc de trong').max(2000)),
   direction: z.enum(['customer', 'admin']).optional(),
 });
-async function checkRateLimit(env: Env, key: string, max: number): Promise<boolean> {
-  if (!env.AUTH_KV) return true;
+type ChatRateLimitOutcome = 'allowed' | 'limited' | 'unavailable';
+async function checkRateLimit(env: Env, key: string, max: number): Promise<ChatRateLimitOutcome> {
+  const envRecord = (env || {}) as unknown as Record<string, unknown>;
+  const envName = String(envRecord.ENVIRONMENT || envRecord.NODE_ENV || '').toLowerCase();
+  if (!env.AUTH_KV) {
+    return envName === 'production' ? 'unavailable' : 'allowed';
+  }
   try {
     const fullKey = `rl:chat:${key}`;
-    const count = parseInt((await env.AUTH_KV.get(fullKey)) || '0', 10);
-    if (count >= max) return false;
+    const count = parseInt((await env.AUTH_KV.get(fullKey)) || '0', 10) || 0;
+    if (count >= max) return 'limited';
     await env.AUTH_KV.put(fullKey, String(count + 1), { expirationTtl: 60 });
-    return true;
-  } catch { return true; }
+    return 'allowed';
+  } catch {
+    return 'unavailable';
+  }
 }
 function chatError(error: unknown, message: string) {
   return privacyError(error) || staffSessionErrorResponse(error)
@@ -71,7 +96,13 @@ function hasDisallowedStoreOverride(c: Context<{ Bindings: Env }>, tenantId: str
 }
 async function sendMessage(c: Context<{ Bindings: Env }>) {
   try {
-    const parsed = sendMessageSchema.safeParse(await c.req.json());
+    let rawJson: unknown;
+    try {
+      rawJson = await c.req.json();
+    } catch {
+      return errorResponse('Invalid JSON payload', 400);
+    }
+    const parsed = sendMessageSchema.safeParse(rawJson);
     if (!parsed.success) {
       const first = parsed.error.issues[0];
       return errorResponse(`${first.path.join('.')}: ${first.message}`, 400);
@@ -79,10 +110,17 @@ async function sendMessage(c: Context<{ Bindings: Env }>) {
     const { name, phone: rawPhone, message } = parsed.data;
     const phone = normalizeChatPhone(rawPhone);
     const ip = getClientIdentifier(c);
-    if ((ip !== 'unknown' && !(await checkRateLimit(c.env, `ip:${ip}`, 20)))
-      || !(await checkRateLimit(c.env, `msg:${phone}`, 10)))
-      return errorResponse('Qua nhieu tin nhan, vui long thu lai sau', 429);
-    const tenantId = resolvePilotStore(c.env);
+    const ipLimit = ip !== 'unknown' ? await checkRateLimit(c.env, `ip:${ip}`, 20) : 'allowed';
+    if (ipLimit === 'unavailable') return errorResponse('Chat unavailable', 503);
+    if (ipLimit === 'limited') return errorResponse('Qua nhieu tin nhan, vui long thu lai sau', 429);
+    const phoneLimit = await checkRateLimit(c.env, `msg:${phone}`, 10);
+    if (phoneLimit === 'unavailable') return errorResponse('Chat unavailable', 503);
+    if (phoneLimit === 'limited') return errorResponse('Qua nhieu tin nhan, vui long thu lai sau', 429);
+    const hostTenant = typeof c.get === 'function' ? String(c.get('hostTenantId' as never) ?? '').trim() : '';
+    const tenantId =
+      hostTenant && hostTenant !== '*' && hostTenant.toLowerCase() !== 'hq'
+        ? hostTenant
+        : resolvePilotStore(c.env);
     let direction: 'customer' | 'admin' = 'customer';
     if (parsed.data.direction === 'admin') {
       const session = await authenticateRequest(c.req.raw, c.env);

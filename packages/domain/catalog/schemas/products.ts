@@ -30,7 +30,7 @@ export const ProductTranslationSchema = z.object({
 export const ProductVariantSchema = z.object({
   id: z.string().min(1).optional(),
   name: z.string().min(1).max(50).openapi({ example: 'Size L' }),
-  priceAdjustment: z.number().int().openapi({ example: 5000, description: 'Price adjustment in VND (can be negative)' }),
+  priceAdjustment: z.number().int().nonnegative().openapi({ example: 5000, description: 'Non-negative price adjustment in VND' }),
   isDefault: z.boolean().default(false),
   displayOrder: z.number().int().nonnegative().default(0),
   sku: z.string().max(50).optional(),
@@ -45,7 +45,7 @@ export const ProductModifierSchema = z.object({
   options: z.array(z.object({
     id: z.string().min(1).optional(),
     name: z.string().min(1).max(50),
-    priceAdjustment: z.number().int().default(0),
+    priceAdjustment: z.number().int().nonnegative().default(0),
     isDefault: z.boolean().default(false),
     stock: z.number().int().nonnegative().optional(),
   })).min(1).max(50),

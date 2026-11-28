@@ -20,15 +20,16 @@ export const DEFAULT_LOCATION_IMAGE =
 export function formatPrice(
   amount: number,
   localeStr: string,
-  currencyType: 'VND' | 'USD',
+  currencyType: 'VND' | 'USD' = 'VND',
 ): string {
   const isVietnamese = localeStr === 'vi' || localeStr.startsWith('vi');
-  const cur = currencyType || (isVietnamese ? 'VND' : 'USD');
-  return new Intl.NumberFormat(cur === 'VND' ? 'vi-VN' : 'en-US', {
+  const cur = currencyType || 'VND';
+  return new Intl.NumberFormat(cur === 'VND' ? (isVietnamese ? 'vi-VN' : 'en-US') : 'en-US', {
     style: 'currency',
     currency: cur,
     minimumFractionDigits: cur === 'VND' ? 0 : 2,
-  }).format(amount);
+    maximumFractionDigits: cur === 'VND' ? 0 : 2,
+  }).format(cur === 'VND' ? Math.round(amount) : amount);
 }
 
 /* ─── Animation Keyframes ────────────────────────────────────────────────── */

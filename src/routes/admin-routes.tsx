@@ -79,9 +79,9 @@ export const adminRoutes = [
         <Route path="/admin/promotions" element={guarded(<PromotionsManagerPage />)} />
         <Route path="/admin/staff" element={guarded(<AdminStaffPage />)} />
         <Route path="/admin/subscriptions" element={guarded(<SubscriptionsManagerPage />)} />
-        <Route path="/admin/saas-settings" element={guarded(<AdminSaasSettingsPage />)} />
       </Route>
       <Route element={<ProtectedRoute allowedRoles={HQ_ADMIN_ROLES} />}>
+        <Route path="/admin/saas-settings" element={guarded(<AdminSaasSettingsPage />)} />
         <Route path="/admin/hq-saas" element={guarded(<AdminHqSaasPage />)} />
         <Route path="/admin/hq/tenants" element={guarded(<AdminHqSaasPage />)} />
       </Route>
