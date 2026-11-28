@@ -845,6 +845,7 @@ describe('Floor Plan, Cal.com Bookings, ERPNext & OpenAPI v1 Cutover (20261029_0
 
     const jwtSecret = 'pilot-production-secret-32chars-minimum!';
     const calSecret = 'cal-webhook-secret-test-32chars!!';
+    const erpWebhookSecret = 'erpnext-webhook-secret-test-32chars!';
     const env = {
       AURA_DB: db,
       DB: db,
@@ -852,6 +853,7 @@ describe('Floor Plan, Cal.com Bookings, ERPNext & OpenAPI v1 Cutover (20261029_0
       STAFF_SESSION_SECRET: jwtSecret,
       JWT_SECRET: jwtSecret,
       CAL_WEBHOOK_SECRET: calSecret,
+      ERPNEXT_WEBHOOK_SECRET: erpWebhookSecret,
       ERPNEXT_MOCK: 'true',
     } as unknown as Env;
 
@@ -1036,16 +1038,35 @@ describe('Floor Plan, Cal.com Bookings, ERPNext & OpenAPI v1 Cutover (20261029_0
     expect(erpVendorBody.success).toBe(true);
     expect(erpVendorBody.data.length).toBeGreaterThanOrEqual(2);
 
-    const erpWebhookRes = await app.request(
+    const erpWebhookPayload = JSON.stringify({
+      doctype: 'POS Invoice',
+      docname: 'ACC-PSINV-2026-00001',
+      action: 'on_submit',
+    });
+    const erpWebhookUnsignedRes = await app.request(
       'http://localhost/api/erpnext-pos/webhook',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          doctype: 'POS Invoice',
-          docname: 'ACC-PSINV-2026-00001',
-          action: 'on_submit',
-        }),
+        body: erpWebhookPayload,
+      },
+      env,
+    );
+    expect(erpWebhookUnsignedRes.status).toBe(401);
+
+    const { createHmac } = await import('node:crypto');
+    const erpWebhookSig = createHmac('sha256', erpWebhookSecret)
+      .update(erpWebhookPayload)
+      .digest('base64');
+    const erpWebhookRes = await app.request(
+      'http://localhost/api/erpnext-pos/webhook',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Frappe-Webhook-Signature': erpWebhookSig,
+        },
+        body: erpWebhookPayload,
       },
       env,
     );

@@ -362,14 +362,14 @@ describe('Phase 46 Slice AS4 — ERPNext POS, Invoices, Sync & Sub-Routes Securi
   describe('AS4-3: erpnext-sync.ts & cron-handlers/erpnext-sync.ts tenant SQL filtering, deduplication, and queue update scoping', () => {
     it('filters by tenant_id in SQL before LIMIT, deduplicates by item_id, and skips items without finite non-negative current_stock', async () => {
       const executedQueries: string[] = [];
-      const putPayloads: Array<{ url: string; body: Record<string, unknown> }> = [];
+      const postPayloads: Array<{ url: string; body: Record<string, unknown> }> = [];
 
       vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-        if (init?.method === 'PUT' && typeof init.body === 'string') {
-          putPayloads.push({ url, body: JSON.parse(init.body) as Record<string, unknown> });
+        if (init?.method === 'POST' && typeof init.body === 'string') {
+          postPayloads.push({ url, body: JSON.parse(init.body) as Record<string, unknown> });
         }
-        return new Response(JSON.stringify({ data: { name: 'BIN-001' } }), {
+        return new Response(JSON.stringify({ data: { name: 'MAT-RECO-001' } }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
         });
@@ -468,12 +468,15 @@ describe('Phase 46 Slice AS4 — ERPNext POS, Invoices, Sync & Sub-Routes Securi
       expect(executedQueries[0]).toMatch(/COALESCE\(NULLIF\(TRIM\(it\.tenant_id\),\s*''\)/i);
       expect(executedQueries[0].indexOf('COALESCE')).toBeLessThan(executedQueries[0].indexOf('LIMIT 500'));
 
-      expect(putPayloads).toHaveLength(1);
-      expect(putPayloads[0].url).toContain('/api/resource/Bin/SKU-COFFEE');
-      expect(putPayloads[0].body).toEqual({ actual_qty: 42 });
+      expect(postPayloads).toHaveLength(1);
+      expect(postPayloads[0].url).toContain('/api/resource/Stock%20Reconciliation');
+      expect(postPayloads[0].body).toMatchObject({
+        purpose: 'Stock Reconciliation',
+        items: [{ item_code: 'SKU-COFFEE', qty: 42 }],
+      });
     });
 
-    it('scopes UPDATE erpnext_sync_queue by tenant_id in processErpnextRetryQueue', async () => {
+    it('scopes UPDATE erpnext_sync_queue by tenant_id in processErpnextRetryQueue and fails unsupported entity types', async () => {
       const updateStatements: Array<{ sql: string; args: unknown[] }> = [];
 
       vi.spyOn(globalThis, 'fetch').mockResolvedValue(
@@ -490,6 +493,20 @@ describe('Phase 46 Slice AS4 — ERPNext POS, Invoices, Sync & Sub-Routes Securi
               results: [
                 {
                   id: 'queue-row-b1',
+                  entity_type: 'order',
+                  entity_id: 'ord-1',
+                  action: 'sync',
+                  payload: JSON.stringify({
+                    customer_name: 'Tenant B Guest',
+                    items: [{ name: 'Latte', quantity: 1, price: 45000 }],
+                    total: 45000,
+                  }),
+                  attempts: 0,
+                  next_retry_at: null,
+                  tenant_id: 'store-b',
+                },
+                {
+                  id: 'queue-row-b2',
                   entity_type: 'product',
                   entity_id: 'prod-1',
                   action: 'sync',
@@ -510,9 +527,16 @@ describe('Phase 46 Slice AS4 — ERPNext POS, Invoices, Sync & Sub-Routes Securi
         })),
       } as unknown as D1Database;
 
+      const storeBKv = createMockKV({
+        'erpnext:store-b:api_url': 'https://erp.store-b.test',
+        'erpnext:store-b:api_key': 'store-b-key',
+        'erpnext:store-b:api_secret': 'store-b-secret',
+      });
+
       const result = await processErpnextRetryQueue(
         {
           AURA_DB: mockDb,
+          AUTH_KV: storeBKv,
           ERPNEXT_URL: 'https://erp.global.test',
           ERPNEXT_API_KEY: 'global-key',
           ERPNEXT_API_SECRET: 'global-secret',
@@ -521,10 +545,15 @@ describe('Phase 46 Slice AS4 — ERPNext POS, Invoices, Sync & Sub-Routes Securi
       );
 
       expect(result.succeeded).toBe(1);
-      expect(updateStatements).toHaveLength(1);
+      expect(result.failed).toBe(1);
+      expect(updateStatements).toHaveLength(2);
       expect(updateStatements[0].sql).toMatch(/WHERE id = \? AND COALESCE\(NULLIF\(TRIM\(tenant_id\),\s*''\),\s*'default'\) = \?/i);
       expect(updateStatements[0].args[1]).toBe('queue-row-b1');
       expect(updateStatements[0].args[2]).toBe('store-b');
+      expect(updateStatements[1].sql).toMatch(/SET status = \?/i);
+      expect(updateStatements[1].args[0]).toBe('failed');
+      expect(updateStatements[1].args[5]).toBe('store-b');
+      expect(updateStatements[1].args[6]).toBe('queue-row-b2');
     });
   });
 

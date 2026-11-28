@@ -51,7 +51,8 @@ async function verifyErpnextAdminRole(
 		return { ok: false, response: jsonResp({ success: false, error: 'Token đã bị thu hồi' }, 401) };
 	}
 	const payload = await verifyJWT(token, env.JWT_SECRET);
-	if (!payload || !ERPNEXT_CONFIG_ADMIN_ROLES.includes(payload.role)) {
+	const normalizedRole = typeof payload?.role === 'string' ? payload.role.trim().toLowerCase() : '';
+	if (!payload || !ERPNEXT_CONFIG_ADMIN_ROLES.includes(normalizedRole)) {
 		return { ok: false, response: jsonResp({ success: false, error: 'Không đủ quyền truy cập' }, 403) };
 	}
 	if (env.AURA_DB && (payload as Partial<StaffSession>).authVersion !== undefined) {

@@ -155,41 +155,145 @@ export async function checkInventoryAlerts(env: Record<string, unknown>, tenantO
   const tenantId = rawTenant.toLowerCase() === 'hq' ? '*' : rawTenant;
   try {
     const db = env.AURA_DB as import('@cloudflare/workers-types').D1Database;
-    let items: Array<Record<string, unknown>> = [];
+    const mergedMap = new Map<string, { id: string; name: string; current_stock: number; min_stock: number; tenant_id: string }>();
+
+    const addCandidateRows = (rows: Array<Record<string, unknown>>) => {
+      for (const row of rows) {
+        if (!matchesTenantRow(row, tenantId)) continue;
+        const itemId = String(row.id ?? '').trim();
+        if (!itemId) continue;
+        const itemTenantId =
+          typeof row.tenant_id === 'string' && row.tenant_id.trim()
+            ? row.tenant_id.trim()
+            : tenantId === '*'
+              ? 'default'
+              : tenantId;
+        const key = `${itemTenantId}:${itemId}`;
+        if (!mergedMap.has(key)) {
+          mergedMap.set(key, {
+            id: itemId,
+            name: String(row.name ?? itemId),
+            current_stock: Number(row.current_stock ?? row.quantity ?? 0),
+            min_stock: Number(row.min_stock ?? row.min_quantity ?? 0),
+            tenant_id: itemTenantId,
+          });
+        }
+      }
+    };
+
+    // 1. Canonical ingredients table (current_stock <= min_stock)
     try {
-      const res = await db.prepare(`
-        SELECT id, name, quantity, min_quantity, tenant_id
-        FROM inventory_items
-        WHERE quantity <= min_quantity
-          AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)
-      `).bind(tenantId, tenantId).all<Record<string, unknown>>();
-      items = (res.results || []).filter(
-        (row) => matchesTenantRow(row, tenantId)
-      );
+      const ingRes = await db
+        .prepare(`
+          SELECT id, name, current_stock, min_stock, tenant_id
+          FROM ingredients
+          WHERE COALESCE(is_active, 1) = 1
+            AND COALESCE(current_stock, 0) <= COALESCE(min_stock, 0)
+            AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)
+        `)
+        .bind(tenantId, tenantId)
+        .all<Record<string, unknown>>();
+      addCandidateRows(ingRes.results || []);
     } catch {
       if (tenantId === 'default' || tenantId === '*') {
-        const res = await db.prepare(`
-          SELECT id, name, quantity, min_quantity
-          FROM inventory_items
-          WHERE quantity <= min_quantity
-        `).all<Record<string, unknown>>();
-        items = (res.results || []).filter(
-          (row) => matchesTenantRow(row, tenantId)
-        );
-      } else {
-        items = [];
+        try {
+          const ingRes = await db
+            .prepare(`
+              SELECT id, name, current_stock, min_stock
+              FROM ingredients
+              WHERE COALESCE(is_active, 1) = 1
+                AND COALESCE(current_stock, 0) <= COALESCE(min_stock, 0)
+            `)
+            .all<Record<string, unknown>>();
+          addCandidateRows(ingRes.results || []);
+        } catch {
+          // ingredients table unavailable in legacy schema
+        }
       }
     }
 
+    // 2. inventory_items table (current_stock/min_stock with legacy quantity/min_quantity compatibility)
+    let invLoaded = false;
+    try {
+      const invRes = await db
+        .prepare(`
+          SELECT id, name, current_stock, min_stock, tenant_id
+          FROM inventory_items
+          WHERE COALESCE(active, 1) = 1
+            AND COALESCE(current_stock, 0) <= COALESCE(min_stock, 0)
+            AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)
+        `)
+        .bind(tenantId, tenantId)
+        .all<Record<string, unknown>>();
+      addCandidateRows(invRes.results || []);
+      invLoaded = true;
+    } catch {
+      // Fallback for schemas with is_active or legacy quantity/min_quantity columns (always preserving tenant_id scope)
+      try {
+        const invRes = await db
+          .prepare(`
+            SELECT id, name, current_stock, min_stock, tenant_id
+            FROM inventory_items
+            WHERE COALESCE(current_stock, 0) <= COALESCE(min_stock, 0)
+              AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)
+          `)
+          .bind(tenantId, tenantId)
+          .all<Record<string, unknown>>();
+        addCandidateRows(invRes.results || []);
+        invLoaded = true;
+      } catch {
+        try {
+          const invRes = await db
+            .prepare(`
+              SELECT id, name, quantity AS current_stock, min_quantity AS min_stock, tenant_id
+              FROM inventory_items
+              WHERE quantity <= min_quantity
+                AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)
+            `)
+            .bind(tenantId, tenantId)
+            .all<Record<string, unknown>>();
+          addCandidateRows(invRes.results || []);
+          invLoaded = true;
+        } catch {
+          invLoaded = false;
+        }
+      }
+    }
+
+    if (!invLoaded && (tenantId === 'default' || tenantId === '*')) {
+      try {
+        const invRes = await db
+          .prepare(`
+            SELECT id, name, current_stock, min_stock
+            FROM inventory_items
+            WHERE COALESCE(active, 1) = 1
+              AND COALESCE(current_stock, 0) <= COALESCE(min_stock, 0)
+          `)
+          .all<Record<string, unknown>>();
+        addCandidateRows(invRes.results || []);
+      } catch {
+        try {
+          const invRes = await db
+            .prepare(`
+              SELECT id, name, quantity AS current_stock, min_quantity AS min_stock
+              FROM inventory_items
+              WHERE quantity <= min_quantity
+            `)
+            .all<Record<string, unknown>>();
+          addCandidateRows(invRes.results || []);
+        } catch {
+          // inventory_items unavailable
+        }
+      }
+    }
+
+    const items = Array.from(mergedMap.values());
     const cutoffIso = new Date(Date.now() - 4 * 3600 * 1000).toISOString();
     let notified = 0;
 
     for (const item of items) {
-      const itemId = String(item.id ?? '');
-      if (!itemId) continue;
-      const itemTenantId = typeof item.tenant_id === 'string' && item.tenant_id.trim()
-        ? item.tenant_id.trim()
-        : (tenantId === '*' ? 'default' : tenantId);
+      const itemId = item.id;
+      const itemTenantId = item.tenant_id;
 
       let recent: Record<string, unknown> | null = null;
       try {
@@ -212,8 +316,8 @@ export async function checkInventoryAlerts(env: Record<string, unknown>, tenantO
       }
       if (recent) continue;
 
-      const qty = Number(item.quantity ?? 0);
-      const minQty = Number(item.min_quantity ?? 0);
+      const qty = item.current_stock;
+      const minQty = item.min_stock;
       const alertType = qty <= 0 ? 'out_of_stock' : 'low_stock';
       const now = new Date().toISOString();
 

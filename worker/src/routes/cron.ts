@@ -13,6 +13,7 @@ export {
   processErpnextRetryQueue,
   processErpnextProductSync,
   checkOverdueOrders,
+  checkInventoryAlerts,
   sendCashbackExpiryWarnings,
   runCampaignTriggers,
   syncMauticContacts,

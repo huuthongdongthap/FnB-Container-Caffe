@@ -17,6 +17,23 @@ export const inventoryItemSchema = z.object({
 
 export type InventoryItemInput = z.infer<typeof inventoryItemSchema>;
 
+export const inventoryItemUpdateSchema = z.object({
+  id: z.string().min(1).optional(),
+  sku: z.string().min(1, 'Mã SKU không được để trống / SKU is required').max(50).optional(),
+  name: z.string().min(1, 'Tên nguyên liệu không được để trống / Name is required').max(200).optional(),
+  name_en: z.string().max(200).optional(),
+  category: z.enum(['raw_materials', 'consumables', 'packaging', 'equipment', 'other']).optional(),
+  unit: z.string().max(20).optional(),
+  current_stock: z.number().nonnegative().optional(),
+  min_stock: z.number().nonnegative().optional(),
+  max_stock: z.number().positive().optional(),
+  cost_per_unit: z.number().nonnegative().optional(),
+  supplier: z.string().max(200).optional(),
+  active: z.boolean().optional(),
+});
+
+export type InventoryItemUpdateInput = z.infer<typeof inventoryItemUpdateSchema>;
+
 export const inventoryTransactionSchema = z.object({
   id: z.string().min(1).optional(),
   item_id: z.string().min(1, 'ID nguyên liệu không hợp lệ / Invalid item ID'),

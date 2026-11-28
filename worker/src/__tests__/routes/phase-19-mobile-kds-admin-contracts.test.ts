@@ -268,6 +268,7 @@ describe('Phase 19: Mobile Staff, KDS Lifecycle & Admin Integrations Contracts',
       const statusData = await statusRes.json() as any;
       expect(statusData.status).toBe('pending');
       expect(statusData.pendingItems).toBe(2);
+      expect(statusData.manualSyncSupported).toBe(false);
 
       const syncAllRes = await app.fetch(
         new Request('https://test.aura/api/admin/erpnext-sync/sync-all', {
@@ -276,10 +277,10 @@ describe('Phase 19: Mobile Staff, KDS Lifecycle & Admin Integrations Contracts',
         }),
         { AURA_DB: mockDb, JWT_SECRET: TEST_JWT_SECRET }
       );
-      expect(syncAllRes.status).toBe(200);
+      expect(syncAllRes.status).toBe(501);
       const syncAllData = await syncAllRes.json() as any;
-      expect(syncAllData.success).toBe(true);
-      expect(syncAllData.entity).toBe('all');
+      expect(syncAllData.success).toBe(false);
+      expect(syncAllData.code).toBe('ERPNEXT_SYNC_NOT_IMPLEMENTED');
 
       const syncOrdersRes = await app.fetch(
         new Request('https://test.aura/api/admin/erpnext-sync/orders', {
@@ -288,10 +289,10 @@ describe('Phase 19: Mobile Staff, KDS Lifecycle & Admin Integrations Contracts',
         }),
         { AURA_DB: mockDb, JWT_SECRET: TEST_JWT_SECRET }
       );
-      expect(syncOrdersRes.status).toBe(200);
+      expect(syncOrdersRes.status).toBe(501);
       const syncOrdersData = await syncOrdersRes.json() as any;
-      expect(syncOrdersData.success).toBe(true);
-      expect(syncOrdersData.entity).toBe('orders');
+      expect(syncOrdersData.success).toBe(false);
+      expect(syncOrdersData.code).toBe('ERPNEXT_SYNC_NOT_IMPLEMENTED');
     });
   });
 });

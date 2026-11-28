@@ -450,6 +450,31 @@ describe('Phase 52 Slice AY1: OpenAPI Inventory Handlers & Domain Inventory Secu
     expect(poRes.status).toBe(201);
     const poId = ((await poRes.json()) as { data: { id: string } }).data.id;
 
+    // Draft PO cannot be received until transitioned to ordered
+    const draftRecRes = await app.request(
+      `/api/inventory/purchase-orders/${poId}/receive`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-ID': 'tenant_a' },
+        body: JSON.stringify({
+          items: [{ ingredientId: 'ing_1', receivedQuantity: 4 }],
+        }),
+      },
+      env
+    );
+    expect(draftRecRes.status).toBe(409);
+
+    const markOrderedRes = await app.request(
+      `/api/inventory/purchase-orders/${poId}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-ID': 'tenant_a' },
+        body: JSON.stringify({ status: 'ordered' }),
+      },
+      env
+    );
+    expect(markOrderedRes.status).toBe(200);
+
     // Receive 4 of 10 -> status becomes partially_received
     const recRes = await app.request(
       `/api/inventory/purchase-orders/${poId}/receive`,
@@ -754,13 +779,16 @@ describe('Phase 52 Slice AY1: OpenAPI Inventory Handlers & Domain Inventory Secu
       env
     );
     expect(delAllowedRes.status).toBe(200);
+    const deactivatedRow = await db
+      .prepare('SELECT is_active FROM ingredients WHERE id = ?')
+      .bind('ing_a')
+      .first<{ is_active: number }>();
+    expect(Number(deactivatedRow?.is_active)).toBe(0);
 
-    // Re-insert ing_a and add a Tenant A recipe -> now deletion is blocked with 409
+    // Re-activate ing_a and add a Tenant A recipe -> now deletion is blocked with 409
     await db
-      .prepare(
-        'INSERT INTO ingredients (id, sku, name, category, unit, cost_per_unit, current_stock, is_active, tenant_id) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)'
-      )
-      .bind('ing_a', 'SKU-A', 'Tenant A Oat Milk', 'dairy', 'l', 45000, 10, 'tenant_a')
+      .prepare('UPDATE ingredients SET is_active = 1 WHERE id = ?')
+      .bind('ing_a')
       .run();
     await db
       .prepare('INSERT INTO recipes (id, product_id, is_active, tenant_id) VALUES (?, ?, 1, ?)')

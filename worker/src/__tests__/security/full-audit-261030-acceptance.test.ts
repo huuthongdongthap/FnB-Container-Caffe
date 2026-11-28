@@ -7190,7 +7190,12 @@ describe('Phase 39 acceptance (AL1..AL4)', () => {
       'utf8'
     );
 
-    expect(ingSrc).toContain("['owner', 'manager', 'supervisor', 'admin']");
+    const invAuthSrc = fs.readFileSync(
+      path.resolve(__dirname, '../../routes/openapi-inventory-handlers/inventory-auth.ts'),
+      'utf8'
+    );
+    expect(ingSrc).toContain('INVENTORY_MUTATION_ROLES');
+    expect(invAuthSrc).toContain("['owner', 'admin', 'manager']");
     expect(movSrc).toContain("['waste', 'usage', 'consumption', 'out']");
     expect(poSrc).toContain('exceeds ordered quantity');
     expect(pushSrc).toContain('Subscription endpoint already registered to another user');
@@ -7280,7 +7285,7 @@ describe('Phase 39 acceptance (AL1..AL4)', () => {
 
     expect(intRouterSrc).toContain('/erpnext-pos/webhook');
     expect(erpInvSrc).toContain('mergeAuthoritativeOrder');
-    expect(erpSyncSrc).toContain('actual_qty: actualQty');
+    expect(erpSyncSrc).toContain('Stock Reconciliation');
     expect(tiSyncSrc).toContain('.meta?.changes ?? 0) === 0');
     expect(tiWebhookSrc).toContain('matchesWebhookOrderTenant');
     expect(pretixRoutesSrc).toContain('pretixStaffAuth');
@@ -8288,7 +8293,7 @@ describe('Phase 46 (AS1..AS4) — Subscriptions/Crypto IPN/MRR, Reservations/Tab
 
     expect(erpPosSrc).toContain('PRODUCT_SYNC_ALLOWED_ROLES');
     expect(erpPosSrc).toContain('verifyJWT');
-    expect(erpPosSrc).toContain('isNonDefaultTenant');
+    expect(erpPosSrc).toContain('resolveTenantErpnextClient');
     expect(erpInvoicesSrc).toContain('hasFirstMethod');
     expect(erpInvoicesSrc).toContain('mergeAuthoritativeOrder');
     expect(erpSyncSrc).toContain("AND COALESCE(NULLIF(TRIM(it.tenant_id), ''), COALESCE(NULLIF(TRIM(ii.tenant_id), ''), 'default')) = ?");

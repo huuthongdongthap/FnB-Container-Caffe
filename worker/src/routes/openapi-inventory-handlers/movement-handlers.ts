@@ -2,144 +2,38 @@ import type { OpenAPIHono } from '@hono/zod-openapi';
 import type { Env } from '../../types/env';
 import { InventoryRoutes } from '../../schemas/inventory';
 import { getDatabase } from '../../lib/db';
-import { authenticateRequest } from '../../middleware/auth';
-import { getTenantId, isHQSuperAdmin, matchesTenantRow } from '../../middleware/tenant';
+import { matchesTenantRow } from '../../middleware/tenant';
+import {
+  FORBIDDEN_TENANT_SENTINEL,
+  INVENTORY_MUTATION_ROLES,
+  INVENTORY_OUTBOUND_ROLES,
+  INVENTORY_READ_ROLES,
+  resolveInventoryTenant,
+  verifyInventoryAccess,
+} from './inventory-auth';
+import {
+  buildStockGuardStmt,
+  executeAtomicStockMutation,
+  isCasConflictError,
+  isSchemaCompatError,
+  runAtomicBatch,
+  type CanonicalD1Database,
+  type CanonicalD1Statement,
+} from '@aura/domain-inventory';
 
-const INVENTORY_READ_ROLES = ['owner', 'manager', 'supervisor', 'admin', 'staff', 'kitchen', 'barista', 'chef', 'cashier', 'waiter'];
-const INVENTORY_MUTATION_ROLES = ['owner', 'manager', 'admin'];
-const INVENTORY_OUTBOUND_ROLES = ['owner', 'manager', 'admin', 'kitchen', 'barista', 'chef'];
-
-export const FORBIDDEN_TENANT_SENTINEL = '__FORBIDDEN_TENANT__';
-
-function getOverrideCandidates(c: any): string[] {
-  return [
-    c?.req?.query?.('tenant_id'),
-    c?.req?.query?.('tenantId'),
-    c?.req?.query?.('store_id'),
-    c?.req?.query?.('storeId'),
-    c?.req?.header?.('X-Tenant-ID'),
-    c?.req?.header?.('x-tenant-id'),
-    c?.req?.header?.('X-Store-ID'),
-    c?.req?.header?.('x-store-id'),
-  ]
-    .map((v) => (typeof v === 'string' ? v.trim() : ''))
-    .filter(Boolean);
-}
+export { FORBIDDEN_TENANT_SENTINEL };
 
 export function resolveOpenApiIngredientTenant(c: any): string {
-  const candidates = getOverrideCandidates(c);
-  if (new Set(candidates).size > 1) {
-    return FORBIDDEN_TENANT_SENTINEL;
-  }
-  const reqTenant = candidates[0] || '';
-  const ctxTenant = (c?.get?.('tenantId') as string | undefined)?.trim() || '';
-  const user = c?.get?.('user') as { id?: string; role?: string; tenantId?: string; tenant_id?: string } | undefined;
-  const role = user?.role ? String(user.role).trim().toLowerCase() : '';
-  const userTenant = String(user?.tenantId ?? user?.tenant_id ?? '').trim();
-  const isWildcardHQ = (role === 'owner' || role === 'admin') && (userTenant === '*' || userTenant.toLowerCase() === 'hq');
-  const hqAdmin = isHQSuperAdmin(c) || isWildcardHQ;
-  const boundTenant = userTenant || 'default';
-  const resolved = getTenantId(c).trim() || 'default';
-
-  if (user) {
-    if (!hqAdmin) {
-      if (
-        boundTenant === '*' ||
-        boundTenant.toLowerCase() === 'hq' ||
-        (reqTenant && (reqTenant === '*' || reqTenant.toLowerCase() === 'hq' || reqTenant !== boundTenant)) ||
-        (ctxTenant && (ctxTenant === '*' || ctxTenant.toLowerCase() === 'hq' || ctxTenant !== boundTenant)) ||
-        resolved !== boundTenant
-      ) {
-        return FORBIDDEN_TENANT_SENTINEL;
-      }
-      return boundTenant;
-    }
-    if (!isWildcardHQ && ctxTenant && ctxTenant !== '*' && ctxTenant.toLowerCase() !== 'hq' && ctxTenant !== boundTenant && !reqTenant) {
-      return FORBIDDEN_TENANT_SENTINEL;
-    }
-  } else if (
-    (reqTenant && (reqTenant === '*' || reqTenant.toLowerCase() === 'hq')) ||
-    (ctxTenant && (ctxTenant === '*' || ctxTenant.toLowerCase() === 'hq'))
-  ) {
-    return FORBIDDEN_TENANT_SENTINEL;
-  }
-
-  if (reqTenant) {
-    return reqTenant.toLowerCase() === 'hq' ? '*' : reqTenant;
-  }
-  if (ctxTenant) {
-    return ctxTenant.toLowerCase() === 'hq' ? '*' : ctxTenant;
-  }
-  return resolved.toLowerCase() === 'hq' ? '*' : resolved;
+  return resolveInventoryTenant(c);
 }
 
 async function verifyMovementAccess(
   c: any,
-  allowedRoles: string[],
+  allowedRoles: readonly string[],
 ): Promise<{ user: { id: string; role: string; tenantId?: string }; errorResponse: null } | { user: null; errorResponse: Response }> {
-  let user = c.get?.('user') as { id?: string; role?: string; tenantId?: string; tenant_id?: string } | undefined;
-  if (!user && c.req?.raw && c.env?.JWT_SECRET && (c.req?.header?.('Authorization') || c.req?.header?.('authorization'))) {
-    const session = await authenticateRequest(c.req.raw, c.env, { optional: true }).catch(() => null);
-    if (session && 'payload' in session) {
-      user = {
-        id: session.payload.id,
-        role: session.payload.role,
-        tenantId: session.payload.tenantId,
-      };
-      c.set?.('user', user);
-    }
-  }
-  const role = user?.role ? String(user.role).toLowerCase() : '';
-  if (!user || !role) {
-    return {
-      user: null,
-      errorResponse: c.json({ success: false, error: 'Authentication required', code: 'UNAUTHORIZED' }, 401),
-    };
-  }
-  if (!allowedRoles.includes(role)) {
-    return {
-      user: null,
-      errorResponse: c.json({ success: false, error: 'Insufficient permissions', code: 'FORBIDDEN' }, 403),
-    };
-  }
-  const candidates = getOverrideCandidates(c);
-  if (new Set(candidates).size > 1) {
-    return {
-      user: null,
-      errorResponse: c.json({ success: false, error: 'Cross-tenant access denied', code: 'FORBIDDEN' }, 403),
-    };
-  }
-  const userTenant = String(user.tenantId ?? user.tenant_id ?? '').trim();
-  const isWildcardHQ = (role === 'owner' || role === 'admin') && (userTenant === '*' || userTenant.toLowerCase() === 'hq');
-  const hqAdmin = isHQSuperAdmin(c) || isWildcardHQ;
-  const boundTenant = userTenant || 'default';
-  const reqTenant = candidates[0] || '';
-  const ctxTenant = (c.get?.('tenantId') as string | undefined)?.trim() || '';
-  const resolvedTenant = getTenantId(c).trim() || 'default';
-
-  if (!hqAdmin) {
-    if (
-      boundTenant === '*' ||
-      boundTenant.toLowerCase() === 'hq' ||
-      (reqTenant && (reqTenant === '*' || reqTenant.toLowerCase() === 'hq' || reqTenant !== boundTenant)) ||
-      (ctxTenant && (ctxTenant === '*' || ctxTenant.toLowerCase() === 'hq' || ctxTenant !== boundTenant)) ||
-      resolvedTenant !== boundTenant
-    ) {
-      return {
-        user: null,
-        errorResponse: c.json({ success: false, error: 'Cross-tenant access denied', code: 'FORBIDDEN' }, 403),
-      };
-    }
-  } else if (!isWildcardHQ && ctxTenant && ctxTenant !== '*' && ctxTenant.toLowerCase() !== 'hq' && ctxTenant !== boundTenant && !reqTenant) {
-    return {
-      user: null,
-      errorResponse: c.json({ success: false, error: 'Cross-tenant access denied', code: 'FORBIDDEN' }, 403),
-    };
-  }
-  return {
-    user: { id: user.id || 'system', role, tenantId: userTenant || user.tenantId },
-    errorResponse: null,
-  };
+  const res = await verifyInventoryAccess(c, allowedRoles);
+  if (res.errorResponse) return { user: null, errorResponse: res.errorResponse };
+  return { user: res.user, errorResponse: null };
 }
 
 async function checkIngredientTenant(
@@ -222,9 +116,13 @@ export function registerMovementHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     let whereClause = '';
     const params: (string | number)[] = [];
 
-    if (query.ingredientId) {
+    const queryIngredientId = query.ingredientId ?? query.ingredient_id;
+    const queryDateFrom = query.dateFrom ?? query.date_from;
+    const queryDateTo = query.dateTo ?? query.date_to;
+
+    if (queryIngredientId) {
       whereClause += 'WHERE ingredient_id = ? ';
-      params.push(query.ingredientId);
+      params.push(queryIngredientId);
     }
 
     if (query.type) {
@@ -232,14 +130,14 @@ export function registerMovementHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       params.push(query.type);
     }
 
-    if (query.dateFrom) {
+    if (queryDateFrom) {
       whereClause += whereClause ? 'AND created_at >= ? ' : 'WHERE created_at >= ? ';
-      params.push(query.dateFrom);
+      params.push(queryDateFrom);
     }
 
-    if (query.dateTo) {
+    if (queryDateTo) {
       whereClause += whereClause ? 'AND created_at <= ? ' : 'WHERE created_at <= ? ';
-      params.push(query.dateTo);
+      params.push(queryDateTo);
     }
 
     let total = 0;
@@ -386,10 +284,13 @@ export function registerMovementHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         const ingId = String(row.ingredient_id || row.item_id || '').trim();
         return Boolean(ingId) && allowedIngredientIds.has(ingId);
       });
-      if (!sqlTenantScoped || checked.length !== itemsResults.length || (offset === 0 && checked.length < limit)) {
+      if (!sqlTenantScoped) {
         total = checked.length;
         itemsResults = checked.slice(offset, offset + limit);
       } else {
+        if (checked.length !== itemsResults.length) {
+          total = Math.max(0, total - (itemsResults.length - checked.length));
+        }
         itemsResults = checked;
       }
     }
@@ -485,11 +386,13 @@ export function registerMovementHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       return c.json({ success: false, error: 'Insufficient stock' }, 400);
     }
 
-    const movRand = new Uint8Array(4);
-    crypto.getRandomValues(movRand);
-    const id = `mov_${Date.now()}_${Array.from(movRand, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+    let id = `mov_${crypto.randomUUID()}`;
     const canonicalTxType = mapToCanonicalTxType(body.type, signedQty);
     const canonicalRefType = mapToCanonicalRefType(body.referenceType);
+    const movementUnitCost =
+      body.unitCost !== undefined && body.unitCost !== null && Number.isFinite(Number(body.unitCost))
+        ? Number(body.unitCost)
+        : Number(ingredient.cost_per_unit ?? ingredient.unit_cost ?? 0);
 
     const effectiveTenant = tenantId !== '*'
       ? tenantId
@@ -499,226 +402,125 @@ export function registerMovementHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       return c.json({ success: false, error: 'Tenant-scoped ingredient schema required' }, 503);
     }
     if (!usingCanonical) {
-      if (signedQty < 0) {
-        let upd: any;
-        if (effectiveTenant && hasIngredientTenantCol) {
-          try {
-            upd = await db.prepare(
-              "UPDATE ingredients SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ? AND (COALESCE(current_stock, 0) + ?) >= 0 AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-            ).bind(signedQty, now, body.ingredientId, signedQty, effectiveTenant).run();
-          } catch {
-            if (effectiveTenant !== 'default') {
-              return c.json({ success: false, error: 'Failed to update stock for tenant' }, 500);
-            }
-            upd = await db.prepare(
-              'UPDATE ingredients SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ? AND (COALESCE(current_stock, 0) + ?) >= 0'
-            ).bind(signedQty, now, body.ingredientId, signedQty).run();
-          }
-        } else {
-          upd = await db.prepare(
-            'UPDATE ingredients SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ? AND (COALESCE(current_stock, 0) + ?) >= 0'
-          ).bind(signedQty, now, body.ingredientId, signedQty).run();
-        }
-        if (upd && upd.meta && typeof upd.meta.changes === 'number' && upd.meta.changes === 0) {
-          return c.json({ success: false, error: 'Insufficient stock' }, 400);
-        }
-        if (effectiveTenant) {
-          await db.prepare(
-            "UPDATE inventory_items SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ? AND (COALESCE(current_stock, 0) + ?) >= 0 AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-          ).bind(signedQty, now, body.ingredientId, signedQty, effectiveTenant).run().catch(() => {
-            if (effectiveTenant === 'default') {
-              return db.prepare(
-                'UPDATE inventory_items SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ? AND (COALESCE(current_stock, 0) + ?) >= 0'
-              ).bind(signedQty, now, body.ingredientId, signedQty).run().catch(() => {});
-            }
-            return null;
-          });
-        } else {
-          await db.prepare(
-            'UPDATE inventory_items SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ? AND (COALESCE(current_stock, 0) + ?) >= 0'
-          ).bind(signedQty, now, body.ingredientId, signedQty).run().catch(() => {});
-        }
-      } else {
-        if (effectiveTenant && hasIngredientTenantCol) {
-          try {
-            await db.prepare("UPDATE ingredients SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
-              .bind(signedQty, now, body.ingredientId, effectiveTenant).run();
-          } catch {
-            if (effectiveTenant !== 'default') {
-              return c.json({ success: false, error: 'Failed to update stock for tenant' }, 500);
-            }
-            await db.prepare('UPDATE ingredients SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ?')
-              .bind(signedQty, now, body.ingredientId).run();
-          }
-        } else {
-          await db.prepare('UPDATE ingredients SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ?')
-            .bind(signedQty, now, body.ingredientId).run();
-        }
-        if (effectiveTenant) {
-          await db.prepare("UPDATE inventory_items SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
-            .bind(signedQty, now, body.ingredientId, effectiveTenant).run().catch(() => {
-              if (effectiveTenant === 'default') {
-                return db.prepare('UPDATE inventory_items SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ?')
-                  .bind(signedQty, now, body.ingredientId).run().catch(() => {});
-              }
-              return null;
-            });
-        } else {
-          await db.prepare('UPDATE inventory_items SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ?')
-            .bind(signedQty, now, body.ingredientId).run().catch(() => {});
-        }
-      }
-
-      try {
-        await db.prepare(
-          `INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_by, tenant_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(
-          id,
-          body.ingredientId,
-          body.type,
-          signedQty,
-          body.referenceId || null,
-          body.referenceType || null,
-          body.notes || null,
-          user.id,
-          writeTenant,
-          now
-        ).run();
-      } catch (err) {
-        const msg = String((err as Error)?.message || err || '');
-        if ((tenantId !== 'default' || writeTenant !== 'default') && (!hasAnyTenantScope || !msg.includes('tenant_id'))) {
-          throw err;
-        }
-        await db.prepare(
-          `INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_by, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(
-          id,
-          body.ingredientId,
-          body.type,
-          signedQty,
-          body.referenceId || null,
-          body.referenceType || null,
-          body.notes || null,
-          user.id,
-          now
-        ).run();
-      }
-
-      await db.prepare(
-        `INSERT OR IGNORE INTO inventory_transactions (
-          id, item_id, type, quantity, reference_type, reference_id, notes, tenant_id, created_at
-        )
-        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
-        WHERE EXISTS (SELECT 1 FROM inventory_items WHERE id = ?)`
-      ).bind(
-        id,
-        body.ingredientId,
-        canonicalTxType,
-        signedQty,
-        canonicalRefType,
-        body.referenceId || null,
-        body.notes || body.type || null,
-        writeTenant,
+      const mutation = await executeAtomicStockMutation({
+        db: db as unknown as CanonicalD1Database,
+        tenantId: writeTenant,
+        ingredientId: body.ingredientId,
+        delta: signedQty,
+        movementType: body.type,
+        unitCost: movementUnitCost,
+        referenceId: body.referenceId || null,
+        referenceType: body.referenceType || null,
+        notes: body.notes || null,
+        createdBy: user.id,
+        allowNegative: false,
+        hasTenantCol: hasIngredientTenantCol,
         now,
-        body.ingredientId
-      ).run().catch(() => {
-        if (tenantId !== 'default' || writeTenant !== 'default') return null;
-        return db.prepare(
-          `INSERT OR IGNORE INTO inventory_transactions (
-            id, item_id, type, quantity, reference_type, reference_id, notes, created_at
-          )
-          SELECT ?, ?, ?, ?, ?, ?, ?, ?
-          WHERE EXISTS (SELECT 1 FROM inventory_items WHERE id = ?)`
-        ).bind(
-          id,
-          body.ingredientId,
-          canonicalTxType,
-          signedQty,
-          canonicalRefType,
-          body.referenceId || null,
-          body.notes || body.type || null,
-          now,
-          body.ingredientId
-        ).run().catch(() => {});
       });
-    } else {
-      if (signedQty < 0) {
-        let upd: any;
-        if (effectiveTenant) {
-          try {
-            upd = await db.prepare(
-              "UPDATE inventory_items SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ? AND (COALESCE(current_stock, 0) + ?) >= 0 AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-            ).bind(signedQty, now, body.ingredientId, signedQty, effectiveTenant).run();
-          } catch {
-            if (effectiveTenant !== 'default') {
-              return c.json({ success: false, error: 'Failed to update stock for tenant' }, 500);
-            }
-            upd = await db.prepare(
-              'UPDATE inventory_items SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ? AND (COALESCE(current_stock, 0) + ?) >= 0'
-            ).bind(signedQty, now, body.ingredientId, signedQty).run();
-          }
-        } else {
-          upd = await db.prepare(
-            'UPDATE inventory_items SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ? AND (COALESCE(current_stock, 0) + ?) >= 0'
-          ).bind(signedQty, now, body.ingredientId, signedQty).run();
-        }
-        if (upd && upd.meta && typeof upd.meta.changes === 'number' && upd.meta.changes === 0) {
+      if (!mutation.ok) {
+        if (mutation.code === 'CONFLICT') {
           return c.json({ success: false, error: 'Insufficient stock' }, 400);
         }
-      } else {
-        if (effectiveTenant) {
-          try {
-            await db.prepare("UPDATE inventory_items SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
-              .bind(signedQty, now, body.ingredientId, effectiveTenant).run();
-          } catch {
-            if (effectiveTenant !== 'default') {
-              return c.json({ success: false, error: 'Failed to update stock for tenant' }, 500);
-            }
-            await db.prepare('UPDATE inventory_items SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ?')
-              .bind(signedQty, now, body.ingredientId).run();
-          }
-        } else {
-          await db.prepare('UPDATE inventory_items SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ?')
-            .bind(signedQty, now, body.ingredientId).run();
+        return c.json({ success: false, error: 'Failed to update stock for tenant' }, 500);
+      }
+      if (mutation.movementId) {
+        id = mutation.movementId;
+      }
+    } else {
+      const buildCanonicalStmts = (opts: { withGuard: boolean; withTenantCol: boolean }): CanonicalD1Statement[] => {
+        const stmts: CanonicalD1Statement[] = [];
+        const tenantWhere = opts.withTenantCol
+          ? " AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          : '';
+        const floorWhere = signedQty < 0 ? ' AND (COALESCE(current_stock, 0) + ?) >= 0' : '';
+        const invBinds: unknown[] = [signedQty, now, body.ingredientId];
+        if (signedQty < 0) invBinds.push(signedQty);
+        if (opts.withTenantCol) invBinds.push(writeTenant);
+
+        stmts.push(
+          db
+            .prepare(
+              `UPDATE inventory_items SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ?${floorWhere}${tenantWhere}`
+            )
+            .bind(...invBinds) as unknown as CanonicalD1Statement
+        );
+        if (opts.withGuard && signedQty < 0) {
+          stmts.push(buildStockGuardStmt(db as unknown as CanonicalD1Database));
         }
+        if (opts.withTenantCol) {
+          stmts.push(
+            db
+              .prepare(
+                `INSERT INTO inventory_transactions (
+                  id, item_id, type, quantity, reference_type, reference_id, notes, tenant_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              )
+              .bind(
+                id,
+                body.ingredientId,
+                canonicalTxType,
+                signedQty,
+                canonicalRefType,
+                body.referenceId || null,
+                body.notes || body.type || null,
+                writeTenant,
+                now
+              ) as unknown as CanonicalD1Statement
+          );
+        } else {
+          stmts.push(
+            db
+              .prepare(
+                `INSERT INTO inventory_transactions (
+                  id, item_id, type, quantity, reference_type, reference_id, notes, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+              )
+              .bind(
+                id,
+                body.ingredientId,
+                canonicalTxType,
+                signedQty,
+                canonicalRefType,
+                body.referenceId || null,
+                body.notes || body.type || null,
+                now
+              ) as unknown as CanonicalD1Statement
+          );
+        }
+        return stmts;
+      };
+
+      const canonicalAttempts: Array<{ withGuard: boolean; withTenantCol: boolean }> = [
+        { withGuard: true, withTenantCol: true },
+        { withGuard: false, withTenantCol: true },
+      ];
+      if (tenantId === 'default' && writeTenant === 'default') {
+        canonicalAttempts.push({ withGuard: false, withTenantCol: false });
       }
 
-      try {
-        await db.prepare(
-          `INSERT INTO inventory_transactions (
-            id, item_id, type, quantity, reference_type, reference_id, notes, tenant_id, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(
-          id,
-          body.ingredientId,
-          canonicalTxType,
-          signedQty,
-          canonicalRefType,
-          body.referenceId || null,
-          body.notes || body.type || null,
-          writeTenant,
-          now
-        ).run();
-      } catch (err) {
-        if (tenantId !== 'default' || writeTenant !== 'default') {
-          throw err;
+      let applied = false;
+      for (let i = 0; i < canonicalAttempts.length; i++) {
+        const attempt = canonicalAttempts[i];
+        try {
+          const results = await runAtomicBatch(db as unknown as CanonicalD1Database, buildCanonicalStmts(attempt));
+          const changes = results[0]?.meta?.changes;
+          if (signedQty < 0 && typeof changes === 'number' && changes === 0) {
+            return c.json({ success: false, error: 'Insufficient stock' }, 400);
+          }
+          applied = true;
+          break;
+        } catch (err) {
+          if (isCasConflictError(err)) {
+            return c.json({ success: false, error: 'Insufficient stock' }, 400);
+          }
+          if (isSchemaCompatError(err) && i < canonicalAttempts.length - 1) {
+            continue;
+          }
+          return c.json({ success: false, error: 'Failed to update stock for tenant' }, 500);
         }
-        await db.prepare(
-          `INSERT INTO inventory_transactions (
-            id, item_id, type, quantity, reference_type, reference_id, notes, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(
-          id,
-          body.ingredientId,
-          canonicalTxType,
-          signedQty,
-          canonicalRefType,
-          body.referenceId || null,
-          body.notes || body.type || null,
-          now
-        ).run();
+      }
+      if (!applied) {
+        return c.json({ success: false, error: 'Failed to update stock for tenant' }, 500);
       }
     }
 
@@ -756,9 +558,6 @@ export function registerMovementHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
               // Ignore audit log error
             }
           }
-          await db.prepare(
-            "UPDATE audit_logs SET tenant_id = ? WHERE (entity_id = ? OR resource_id = ?) AND action = 'stock_movement_create' AND created_at = ?"
-          ).bind(auditTenant, id, id, now).run().catch(() => {});
         }
       }
     }

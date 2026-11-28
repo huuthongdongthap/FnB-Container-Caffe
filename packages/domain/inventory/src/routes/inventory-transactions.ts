@@ -1,6 +1,14 @@
 import { Hono } from 'hono';
 import { getTenantId, matchesTenantRow } from 'worker/src/lib/db';
 import { inventoryTransactionSchema } from '../model/inventory-schemas';
+import {
+  buildStockGuardStmt,
+  isCasConflictError,
+  isSchemaCompatError,
+  runAtomicBatch,
+  type CanonicalD1Database,
+  type CanonicalD1Statement,
+} from '../policies/canonical-ledger';
 
 interface D1Database {
   prepare: (sql: string) => {
@@ -51,7 +59,7 @@ function verifyTransactionTenant(
   }
 
   const rawRole = String(user.role || '').trim().toLowerCase();
-  const isStaff = ['owner', 'admin', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'kitchen', 'barista', 'chef'].includes(rawRole);
+  const isStaff = ['owner', 'admin', 'manager', 'supervisor', 'warehouse', 'staff', 'waiter', 'cashier', 'kitchen', 'barista', 'chef'].includes(rawRole);
   if (!isStaff) {
     return { ok: false };
   }
@@ -64,7 +72,7 @@ function verifyTransactionTenant(
       ? contextTenant
       : 'default');
   const isHqAdmin =
-    (user.role === 'owner' || user.role === 'admin') &&
+    (rawRole === 'owner' || rawRole === 'admin') &&
     (userTenant.toLowerCase() === 'hq' || userTenant === '*');
 
   if (isHqAdmin) {
@@ -169,7 +177,11 @@ export function inventoryTransactions(app: Hono<AppContext>) {
   app.post('/:id/transactions', async (c) => {
     const INVENTORY_MUTATION_ROLES = ['owner', 'manager', 'supervisor', 'admin'];
     const INVENTORY_OUTBOUND_ROLES = [...INVENTORY_MUTATION_ROLES, 'kitchen', 'barista', 'chef'];
-    const userRole = (c as unknown as { get?: (k: string) => { role?: string } | undefined }).get?.('user')?.role;
+    const userRole = String(
+      (c as unknown as { get?: (k: string) => { role?: string } | undefined }).get?.('user')?.role || ''
+    )
+      .trim()
+      .toLowerCase();
     if (!userRole || !INVENTORY_OUTBOUND_ROLES.includes(userRole)) {
       return c.json({ success: false, error: 'Insufficient permissions for stock adjustment' }, 403);
     }
@@ -209,7 +221,16 @@ export function inventoryTransactions(app: Hono<AppContext>) {
     const item = await db
       .prepare('SELECT * FROM inventory_items WHERE id = ? AND active = 1')
       .bind(itemId)
-      .first<{ id: string; sku: string; name: string; current_stock: number; unit: string; min_stock: number; tenant_id?: string | null }>();
+      .first<{
+        id: string;
+        sku: string;
+        name: string;
+        current_stock: number;
+        unit: string;
+        min_stock: number;
+        cost_per_unit?: number | null;
+        tenant_id?: string | null;
+      }>();
 
     if (!item || !matchesTenantRow(item as unknown as Record<string, unknown>, tenantId)) {
       return c.json({ success: false, error: 'Item không tồn tại / Item not found' }, 404);
@@ -319,87 +340,182 @@ export function inventoryTransactions(app: Hono<AppContext>) {
       }
     }
 
-    let stockUpdateResult: { meta?: { changes?: number } } | undefined;
-    const wrapStockUpdate = (stmt: { run: () => Promise<{ meta: { changes: number } }> }) => {
-      if (typeof stmt?.run === 'function') {
-        const origRun = stmt.run.bind(stmt);
-        stmt.run = async () => {
-          const res = await origRun();
-          stockUpdateResult = res;
-          return res;
-        };
+    const now = new Date().toISOString();
+    const movId = crypto.randomUUID();
+    const userId = String((c as unknown as { get?: (k: string) => { id?: string } | undefined }).get?.('user')?.id || 'system');
+    const unitCost = Number(item.cost_per_unit ?? 0);
+    const movementType =
+      input.type === 'out' || input.type === 'reserve'
+        ? 'consumption'
+        : input.type === 'adjust'
+          ? 'adjustment'
+          : input.type;
+
+    const buildTxBatchStmts = (opts: {
+      withGuard: boolean;
+      withTenant: boolean;
+      withCanonical: boolean;
+      withUnitCost: boolean;
+    }): CanonicalD1Statement[] => {
+      const stmts: CanonicalD1Statement[] = [];
+      const tenantWhere = opts.withTenant
+        ? " AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+        : '';
+      const floorWhere = qty < 0 ? ' AND COALESCE(current_stock, 0) + ? >= 0' : '';
+      const invBinds: unknown[] = [qty, now, itemId];
+      if (opts.withTenant) invBinds.push(effectiveTenant);
+      if (qty < 0) invBinds.push(qty);
+
+      stmts.push(
+        db
+          .prepare(
+            `UPDATE inventory_items SET current_stock = MAX(0, COALESCE(current_stock, 0) + ?), updated_at = ? WHERE id = ?${tenantWhere}${floorWhere}`
+          )
+          .bind(...invBinds) as unknown as CanonicalD1Statement
+      );
+
+      if (opts.withGuard) {
+        stmts.push(buildStockGuardStmt(db as unknown as CanonicalD1Database));
       }
-      return stmt;
+
+      if (opts.withTenant) {
+        stmts.push(
+          db
+            .prepare(
+              'INSERT INTO inventory_transactions (id, item_id, type, quantity, reference_id, reference_type, notes, tenant_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+            )
+            .bind(
+              id,
+              itemId,
+              input.type,
+              qty,
+              input.reference_id || null,
+              input.reference_type || null,
+              input.notes || null,
+              effectiveTenant
+            ) as unknown as CanonicalD1Statement
+        );
+      } else {
+        stmts.push(
+          db
+            .prepare(
+              'INSERT INTO inventory_transactions (id, item_id, type, quantity, reference_id, reference_type, notes) VALUES (?, ?, ?, ?, ?, ?, ?)'
+            )
+            .bind(
+              id,
+              itemId,
+              input.type,
+              qty,
+              input.reference_id || null,
+              input.reference_type || null,
+              input.notes || null
+            ) as unknown as CanonicalD1Statement
+        );
+      }
+
+      if (opts.withCanonical) {
+        const ingBinds: unknown[] = [qty, now, itemId];
+        if (opts.withTenant) ingBinds.push(effectiveTenant);
+        stmts.push(
+          db
+            .prepare(
+              `UPDATE ingredients SET current_stock = MAX(0, COALESCE(current_stock, 0) + ?), updated_at = ? WHERE id = ?${tenantWhere}`
+            )
+            .bind(...ingBinds) as unknown as CanonicalD1Statement
+        );
+
+        if (opts.withTenant && opts.withUnitCost) {
+          stmts.push(
+            db
+              .prepare(
+                `INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_by, tenant_id, unit_cost, created_at)
+                 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                 WHERE EXISTS (SELECT 1 FROM ingredients WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)`
+              )
+              .bind(
+                movId,
+                itemId,
+                movementType,
+                qty,
+                input.reference_id || null,
+                input.reference_type || null,
+                input.notes || null,
+                userId,
+                effectiveTenant,
+                unitCost,
+                now,
+                itemId,
+                effectiveTenant
+              ) as unknown as CanonicalD1Statement
+          );
+        } else if (opts.withTenant) {
+          stmts.push(
+            db
+              .prepare(
+                `INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_by, tenant_id, created_at)
+                 SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                 WHERE EXISTS (SELECT 1 FROM ingredients WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)`
+              )
+              .bind(
+                movId,
+                itemId,
+                movementType,
+                qty,
+                input.reference_id || null,
+                input.reference_type || null,
+                input.notes || null,
+                userId,
+                effectiveTenant,
+                now,
+                itemId,
+                effectiveTenant
+              ) as unknown as CanonicalD1Statement
+          );
+        }
+      }
+      return stmts;
     };
 
-    let batchRes: any[] | undefined;
-    try {
-      const primaryStockUpdateStmt =
-        qty < 0
-          ? db
-              .prepare(
-                "UPDATE inventory_items SET current_stock = MAX(0, COALESCE(current_stock, 0) + ?), updated_at = datetime('now') WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND COALESCE(current_stock, 0) + ? >= 0"
-              )
-              .bind(qty, itemId, effectiveTenant, qty)
-          : db
-              .prepare(
-                "UPDATE inventory_items SET current_stock = MAX(0, COALESCE(current_stock, 0) + ?), updated_at = datetime('now') WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-              )
-              .bind(qty, itemId, effectiveTenant);
-
-      batchRes = await db.batch([
-        db
-          .prepare(
-            'INSERT INTO inventory_transactions (id, item_id, type, quantity, reference_id, reference_type, notes, tenant_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-          )
-          .bind(id, itemId, input.type, qty, input.reference_id || null, input.reference_type || null, input.notes || null, effectiveTenant),
-        wrapStockUpdate(primaryStockUpdateStmt),
-      ]);
-    } catch (err) {
-      if (effectiveTenant !== 'default') {
-        throw err;
-      }
-      stockUpdateResult = undefined;
-      const fallbackStockUpdateStmt =
-        qty < 0
-          ? db
-              .prepare(
-                "UPDATE inventory_items SET current_stock = MAX(0, COALESCE(current_stock, 0) + ?), updated_at = datetime('now') WHERE id = ? AND COALESCE(current_stock, 0) + ? >= 0"
-              )
-              .bind(qty, itemId, qty)
-          : db
-              .prepare(
-                "UPDATE inventory_items SET current_stock = MAX(0, COALESCE(current_stock, 0) + ?), updated_at = datetime('now') WHERE id = ?"
-              )
-              .bind(qty, itemId);
-
-      batchRes = await db.batch([
-        db
-          .prepare(
-            'INSERT INTO inventory_transactions (id, item_id, type, quantity, reference_id, reference_type, notes) VALUES (?, ?, ?, ?, ?, ?, ?)'
-          )
-          .bind(id, itemId, input.type, qty, input.reference_id || null, input.reference_type || null, input.notes || null),
-        wrapStockUpdate(fallbackStockUpdateStmt),
-      ]);
-      await db
-        .prepare('UPDATE inventory_transactions SET tenant_id = ? WHERE id = ?')
-        .bind(effectiveTenant, id)
-        .run()
-        .catch(() => {});
+    const attempts: Array<{ withGuard: boolean; withTenant: boolean; withCanonical: boolean; withUnitCost: boolean }> = [
+      { withGuard: true, withTenant: true, withCanonical: true, withUnitCost: true },
+      { withGuard: true, withTenant: true, withCanonical: true, withUnitCost: false },
+      { withGuard: true, withTenant: true, withCanonical: false, withUnitCost: false },
+      { withGuard: false, withTenant: true, withCanonical: true, withUnitCost: false },
+      { withGuard: false, withTenant: true, withCanonical: false, withUnitCost: false },
+    ];
+    if (effectiveTenant === 'default') {
+      attempts.push({ withGuard: false, withTenant: false, withCanonical: false, withUnitCost: false });
     }
 
-    const effectiveStockUpdate = stockUpdateResult ?? batchRes?.[1];
-    if (
-      qty < 0 &&
-      effectiveStockUpdate?.meta &&
-      typeof effectiveStockUpdate.meta.changes === 'number' &&
-      effectiveStockUpdate.meta.changes === 0
-    ) {
-      await db
-        .prepare('DELETE FROM inventory_transactions WHERE id = ?')
-        .bind(id)
-        .run()
-        .catch(() => {});
+    let batchRes: Array<{ meta?: { changes?: number } }> | undefined;
+    let usedGuard = false;
+    for (let i = 0; i < attempts.length; i++) {
+      const attempt = attempts[i];
+      try {
+        batchRes = await runAtomicBatch(db as unknown as CanonicalD1Database, buildTxBatchStmts(attempt));
+        usedGuard = attempt.withGuard;
+        break;
+      } catch (err) {
+        if (isCasConflictError(err)) {
+          return c.json(
+            {
+              success: false,
+              error: `Không đủ tồn kho / Insufficient stock (concurrent modification, available: ${currentStock}, requested: ${Math.abs(qty)})`,
+            },
+            409
+          );
+        }
+        if (isSchemaCompatError(err) && i < attempts.length - 1) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    const updateChanges = batchRes?.[0]?.meta?.changes;
+    if (!usedGuard && qty < 0 && typeof updateChanges === 'number' && updateChanges === 0) {
+      await db.prepare('DELETE FROM inventory_transactions WHERE id = ?').bind(id).run().catch(() => {});
+      await db.prepare('DELETE FROM stock_movements WHERE id = ?').bind(movId).run().catch(() => {});
       return c.json(
         {
           success: false,

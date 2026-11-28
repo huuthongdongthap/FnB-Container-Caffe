@@ -6,8 +6,6 @@ import {
   ErrorResponseSchema,
   LocaleEnum,
   DateTimeSchema,
-  MoneySchema,
-  ReferenceSchema,
 } from '../common';
 import { IdParamsSchema } from './common';
 
@@ -18,14 +16,14 @@ export const IngredientTranslationSchema = z.object({
 });
 
 export const IngredientCreateSchema = z.object({
-  sku: z.string().min(1).max(50).regex(/^[A-Z0-9-_]+$/).openapi({ example: 'COF-BEAN-001' }),
+  sku: z.string().min(1).max(50).regex(/^[A-Za-z0-9-_]+$/).openapi({ example: 'COF-BEAN-001' }),
   name: z.string().min(1).max(100),
   category: z.string().min(1).max(50).optional(),
   unit: z.string().min(1).max(20),
-  costPerUnit: MoneySchema,
-  currentStock: z.number().default(0),
-  minStock: z.number().int().nonnegative().default(10),
-  maxStock: z.number().int().nonnegative().optional(),
+  costPerUnit: z.number().nonnegative().openapi({ example: 45000 }),
+  currentStock: z.number().nonnegative().default(0),
+  minStock: z.number().nonnegative().default(10),
+  maxStock: z.number().nonnegative().optional(),
   isActive: z.boolean().optional(),
   locationId: z.string().min(1).optional(),
   supplierId: z.string().min(1).nullable().optional(),
@@ -34,14 +32,15 @@ export const IngredientCreateSchema = z.object({
 }).openapi('IngredientCreate');
 
 export const IngredientUpdateSchema = z.object({
-  sku: z.string().min(1).max(50).regex(/^[A-Z0-9-_]+$/).optional(),
+  sku: z.string().min(1).max(50).regex(/^[A-Za-z0-9-_]+$/).optional(),
   name: z.string().min(1).max(100).optional(),
   category: z.string().min(1).max(50).optional(),
   unit: z.string().min(1).max(20).optional(),
-  costPerUnit: MoneySchema.optional(),
+  costPerUnit: z.number().nonnegative().optional(),
   currentStock: z.number().optional(),
-  minStock: z.number().int().nonnegative().optional(),
-  maxStock: z.number().int().nonnegative().optional(),
+  current_stock: z.number().optional(),
+  minStock: z.number().nonnegative().optional(),
+  maxStock: z.number().nonnegative().optional(),
   isActive: z.boolean().optional(),
   locationId: z.string().min(1).optional(),
   supplierId: z.string().min(1).nullable().optional(),
@@ -51,25 +50,32 @@ export const IngredientUpdateSchema = z.object({
 
 export const IngredientResponseSchema = z.object({
   id: z.string().min(1),
-  sku: z.string(),
+  sku: z.string().nullable().optional(),
   name: z.string(),
+  category: z.string().nullable().optional(),
   unit: z.string(),
-  costPerUnit: MoneySchema,
-  currentStock: z.number(),
-  minStock: z.number().int().nonnegative(),
-  maxStock: z.number().int().nonnegative().nullable(),
-  locationId: z.string().min(1).nullable(),
-  location: ReferenceSchema.nullable().optional(),
-  supplierId: z.string().min(1).nullable(),
-  supplier: ReferenceSchema.nullable().optional(),
-  translations: z.array(IngredientTranslationSchema),
-  metadata: z.record(z.string(), z.unknown()).nullable(),
-  createdAt: DateTimeSchema,
-  updatedAt: DateTimeSchema,
-}).openapi('Ingredient');
+  cost_per_unit: z.number().nonnegative().optional(),
+  current_stock: z.number().optional(),
+  min_stock: z.number().nonnegative().optional(),
+  max_stock: z.number().nonnegative().nullable().optional(),
+  is_active: z.union([z.boolean(), z.number()]).optional(),
+  supplier_id: z.string().min(1).nullable().optional(),
+  supplier_name: z.string().nullable().optional(),
+  tenant_id: z.string().optional(),
+  created_at: DateTimeSchema.optional(),
+  updated_at: DateTimeSchema.optional(),
+}).passthrough().openapi('Ingredient');
+
+export const IngredientSummarySchema = z.object({
+  totalCount: z.number().int().nonnegative(),
+  lowStockCount: z.number().int().nonnegative(),
+  outOfStockCount: z.number().int().nonnegative(),
+  totalValuationVnd: z.number().nonnegative(),
+}).openapi('IngredientSummary');
 
 export const IngredientListResponseSchema = z.object({
   ingredients: z.array(IngredientResponseSchema),
+  summary: IngredientSummarySchema.optional(),
   meta: PaginationMetaSchema,
 }).openapi('IngredientListResponse');
 
