@@ -50,9 +50,13 @@ describe('D1 migration rollback runtime integrity and audit immutability', () =>
 
     expect(downFiles.length).toBeGreaterThanOrEqual(75);
 
+    // Replaying the 113KB bootstrap schema per file dominates runtime. Run every
+    // down file against one bootstrap, wrapping each in a transaction that is
+    // always rolled back so the next file sees the identical pristine schema.
+    let db = openBootstrapDb();
     const failures: string[] = [];
     for (const file of downFiles) {
-      const db = openBootstrapDb();
+      db.exec('BEGIN');
       const sql = readFileSync(join(MIGRATIONS_DIR, file), 'utf8');
       try {
         db.exec(sql);
@@ -63,9 +67,15 @@ describe('D1 migration rollback runtime integrity and audit immutability', () =>
       } catch (err) {
         failures.push(`${file}: ${(err as Error).message}`);
       } finally {
-        closeDb(db);
+        try {
+          db.exec('ROLLBACK');
+        } catch {
+          closeDb(db);
+          db = openBootstrapDb();
+        }
       }
     }
+    closeDb(db);
 
     expect(failures).toEqual([]);
   }, 30000);
