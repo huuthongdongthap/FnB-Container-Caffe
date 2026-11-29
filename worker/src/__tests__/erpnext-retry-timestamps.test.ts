@@ -1,15 +1,25 @@
 // @vitest-environment node
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { processErpnextRetryQueue } from '../routes/cron-handlers/erpnext-sync';
 
 // A fixed UTC SQLite clock makes same-day ordering deterministic in every locale.
 const NOW = '2026-11-21 12:00:00';
 
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
 for (const tenant of ['default', '*']) {
   for (const schema of ['joined', 'queue-only', 'legacy'] as const) {
     describe(`ERPNext retry timestamps: ${tenant}, ${schema}`, () => {
       it('selects elapsed ISO/SQLite and null retries without crossing tenant boundaries', async () => {
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+          new Response(JSON.stringify({ data: { name: 'SO-TEST-1' } }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
         const sqlite = new DatabaseSync(':memory:');
         const selected: string[] = [];
         let queryAttempts = 0;
@@ -18,13 +28,14 @@ for (const tenant of ['default', '*']) {
             CREATE TABLE erpnext_sync_queue (
               id TEXT PRIMARY KEY, entity_type TEXT, entity_id TEXT, action TEXT,
               payload TEXT, attempts INTEGER, next_retry_at TEXT, status TEXT,
+              error_message TEXT,
               created_at TEXT, updated_at TEXT${schema !== 'legacy' ? ', tenant_id TEXT' : ''}
             );
             ${schema === 'joined' ? 'CREATE TABLE orders (id TEXT, tenant_id TEXT, status TEXT, payment_status TEXT);' : ''}
           `);
           const insert = sqlite.prepare(`INSERT INTO erpnext_sync_queue
-            (id, entity_type, payload, attempts, next_retry_at, status, created_at${schema !== 'legacy' ? ', tenant_id' : ''})
-            VALUES (?, 'product', ?, 0, ?, ?, ?${schema !== 'legacy' ? ', ?' : ''})`);
+            (id, entity_type, entity_id, payload, attempts, next_retry_at, status, created_at${schema !== 'legacy' ? ', tenant_id' : ''})
+            VALUES (?, 'order', ?, ?, 0, ?, ?, ?${schema !== 'legacy' ? ', ?' : ''})`);
           const fixtures: Array<[string, string | null, string]> = [
             ['iso-past', '2026-11-21T11:59:00.000Z', 'pending'],
             ['iso-future', '2026-11-21T12:01:00.000Z', 'pending'],
@@ -35,13 +46,32 @@ for (const tenant of ['default', '*']) {
           ];
           for (const rowTenant of ['default', 'other']) {
             for (const [id, retry, status] of fixtures) {
+              const rowId = `${rowTenant}-${id}`;
               const args: SQLInputValue[] = [
-                `${rowTenant}-${id}`, JSON.stringify({ tenant_id: rowTenant }), retry, status, NOW,
+                rowId,
+                `ord-${rowId}`,
+                JSON.stringify({
+                  tenant_id: rowTenant,
+                  customer_name: 'Retry Guest',
+                  items: [{ name: 'Latte', quantity: 1, price: 45000 }],
+                  total: 45000,
+                }),
+                retry,
+                status,
+                NOW,
               ];
               if (schema !== 'legacy') args.push(rowTenant);
               insert.run(...args);
             }
           }
+          const kvStore: Record<string, string> = {
+            'erpnext:other:api_url': 'https://erp.other.invalid',
+            'erpnext:other:api_key': 'other-key',
+            'erpnext:other:api_secret': 'other-secret',
+          };
+          const authKv = {
+            get: async (key: string) => kvStore[key] ?? null,
+          };
           const db = {
             prepare(sql: string) {
               let bindings: SQLInputValue[] = [];
@@ -67,6 +97,7 @@ for (const tenant of ['default', '*']) {
           };
           const result = await processErpnextRetryQueue({
             AURA_DB: db,
+            AUTH_KV: authKv,
             ERPNEXT_URL: 'https://erp.example.invalid',
             ERPNEXT_API_KEY: 'test-key',
             ERPNEXT_API_SECRET: 'test-secret',

@@ -2,145 +2,30 @@ import type { OpenAPIHono } from '@hono/zod-openapi';
 import type { Env } from '../../types/env';
 import { InventoryRoutes } from '../../schemas/inventory';
 import { getDatabase } from '../../lib/db';
-import { authenticateRequest } from '../../middleware/auth';
-import { getTenantId, isHQSuperAdmin, matchesTenantRow } from '../../middleware/tenant';
+import { matchesTenantRow } from '../../middleware/tenant';
+import {
+  FORBIDDEN_TENANT_SENTINEL,
+  INVENTORY_MUTATION_ROLES,
+  INVENTORY_OUTBOUND_ROLES,
+  INVENTORY_READ_ROLES,
+  resolveInventoryTenant,
+  verifyInventoryAccess,
+} from './inventory-auth';
 import { applyStockMovement } from './movement-stock-write';
 
-const INVENTORY_READ_ROLES = ['owner', 'manager', 'supervisor', 'admin', 'staff', 'kitchen', 'barista', 'chef', 'cashier', 'waiter'];
-const INVENTORY_MUTATION_ROLES = ['owner', 'manager', 'admin'];
-const INVENTORY_OUTBOUND_ROLES = ['owner', 'manager', 'admin', 'kitchen', 'barista', 'chef'];
-
-export const FORBIDDEN_TENANT_SENTINEL = '__FORBIDDEN_TENANT__';
-
-function getOverrideCandidates(c: any): string[] {
-  return [
-    c?.req?.query?.('tenant_id'),
-    c?.req?.query?.('tenantId'),
-    c?.req?.query?.('store_id'),
-    c?.req?.query?.('storeId'),
-    c?.req?.header?.('X-Tenant-ID'),
-    c?.req?.header?.('x-tenant-id'),
-    c?.req?.header?.('X-Store-ID'),
-    c?.req?.header?.('x-store-id'),
-  ]
-    .map((v) => (typeof v === 'string' ? v.trim() : ''))
-    .filter(Boolean);
-}
+export { FORBIDDEN_TENANT_SENTINEL };
 
 export function resolveOpenApiIngredientTenant(c: any): string {
-  const candidates = getOverrideCandidates(c);
-  if (new Set(candidates).size > 1) {
-    return FORBIDDEN_TENANT_SENTINEL;
-  }
-  const reqTenant = candidates[0] || '';
-  const ctxTenant = (c?.get?.('tenantId') as string | undefined)?.trim() || '';
-  const user = c?.get?.('user') as { id?: string; role?: string; tenantId?: string; tenant_id?: string } | undefined;
-  const role = user?.role ? String(user.role).trim().toLowerCase() : '';
-  const userTenant = String(user?.tenantId ?? user?.tenant_id ?? '').trim();
-  const isWildcardHQ = (role === 'owner' || role === 'admin') && (userTenant === '*' || userTenant.toLowerCase() === 'hq');
-  const hqAdmin = isHQSuperAdmin(c) || isWildcardHQ;
-  const boundTenant = userTenant || 'default';
-  const resolved = getTenantId(c).trim() || 'default';
-
-  if (user) {
-    if (!hqAdmin) {
-      if (
-        boundTenant === '*' ||
-        boundTenant.toLowerCase() === 'hq' ||
-        (reqTenant && (reqTenant === '*' || reqTenant.toLowerCase() === 'hq' || reqTenant !== boundTenant)) ||
-        (ctxTenant && (ctxTenant === '*' || ctxTenant.toLowerCase() === 'hq' || ctxTenant !== boundTenant)) ||
-        resolved !== boundTenant
-      ) {
-        return FORBIDDEN_TENANT_SENTINEL;
-      }
-      return boundTenant;
-    }
-    if (!isWildcardHQ && ctxTenant && ctxTenant !== '*' && ctxTenant.toLowerCase() !== 'hq' && ctxTenant !== boundTenant && !reqTenant) {
-      return FORBIDDEN_TENANT_SENTINEL;
-    }
-  } else if (
-    (reqTenant && (reqTenant === '*' || reqTenant.toLowerCase() === 'hq')) ||
-    (ctxTenant && (ctxTenant === '*' || ctxTenant.toLowerCase() === 'hq'))
-  ) {
-    return FORBIDDEN_TENANT_SENTINEL;
-  }
-
-  if (reqTenant) {
-    return reqTenant.toLowerCase() === 'hq' ? '*' : reqTenant;
-  }
-  if (ctxTenant) {
-    return ctxTenant.toLowerCase() === 'hq' ? '*' : ctxTenant;
-  }
-  return resolved.toLowerCase() === 'hq' ? '*' : resolved;
+  return resolveInventoryTenant(c);
 }
 
 async function verifyMovementAccess(
   c: any,
-  allowedRoles: string[],
+  allowedRoles: readonly string[],
 ): Promise<{ user: { id: string; role: string; tenantId?: string }; errorResponse: null } | { user: null; errorResponse: Response }> {
-  let user = c.get?.('user') as { id?: string; role?: string; tenantId?: string; tenant_id?: string } | undefined;
-  if (!user && c.req?.raw && c.env?.JWT_SECRET && (c.req?.header?.('Authorization') || c.req?.header?.('authorization'))) {
-    const session = await authenticateRequest(c.req.raw, c.env, { optional: true }).catch(() => null);
-    if (session && 'payload' in session) {
-      user = {
-        id: session.payload.id,
-        role: session.payload.role,
-        tenantId: session.payload.tenantId,
-      };
-      c.set?.('user', user);
-    }
-  }
-  const role = user?.role ? String(user.role).toLowerCase() : '';
-  if (!user || !role) {
-    return {
-      user: null,
-      errorResponse: c.json({ success: false, error: 'Authentication required', code: 'UNAUTHORIZED' }, 401),
-    };
-  }
-  if (!allowedRoles.includes(role)) {
-    return {
-      user: null,
-      errorResponse: c.json({ success: false, error: 'Insufficient permissions', code: 'FORBIDDEN' }, 403),
-    };
-  }
-  const candidates = getOverrideCandidates(c);
-  if (new Set(candidates).size > 1) {
-    return {
-      user: null,
-      errorResponse: c.json({ success: false, error: 'Cross-tenant access denied', code: 'FORBIDDEN' }, 403),
-    };
-  }
-  const userTenant = String(user.tenantId ?? user.tenant_id ?? '').trim();
-  const isWildcardHQ = (role === 'owner' || role === 'admin') && (userTenant === '*' || userTenant.toLowerCase() === 'hq');
-  const hqAdmin = isHQSuperAdmin(c) || isWildcardHQ;
-  const boundTenant = userTenant || 'default';
-  const reqTenant = candidates[0] || '';
-  const ctxTenant = (c.get?.('tenantId') as string | undefined)?.trim() || '';
-  const resolvedTenant = getTenantId(c).trim() || 'default';
-
-  if (!hqAdmin) {
-    if (
-      boundTenant === '*' ||
-      boundTenant.toLowerCase() === 'hq' ||
-      (reqTenant && (reqTenant === '*' || reqTenant.toLowerCase() === 'hq' || reqTenant !== boundTenant)) ||
-      (ctxTenant && (ctxTenant === '*' || ctxTenant.toLowerCase() === 'hq' || ctxTenant !== boundTenant)) ||
-      resolvedTenant !== boundTenant
-    ) {
-      return {
-        user: null,
-        errorResponse: c.json({ success: false, error: 'Cross-tenant access denied', code: 'FORBIDDEN' }, 403),
-      };
-    }
-  } else if (!isWildcardHQ && ctxTenant && ctxTenant !== '*' && ctxTenant.toLowerCase() !== 'hq' && ctxTenant !== boundTenant && !reqTenant) {
-    return {
-      user: null,
-      errorResponse: c.json({ success: false, error: 'Cross-tenant access denied', code: 'FORBIDDEN' }, 403),
-    };
-  }
-  return {
-    user: { id: user.id || 'system', role, tenantId: userTenant || user.tenantId },
-    errorResponse: null,
-  };
+  const res = await verifyInventoryAccess(c, allowedRoles);
+  if (res.errorResponse) return { user: null, errorResponse: res.errorResponse };
+  return { user: res.user, errorResponse: null };
 }
 
 async function checkIngredientTenant(
@@ -223,9 +108,13 @@ export function registerMovementHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     let whereClause = '';
     const params: (string | number)[] = [];
 
-    if (query.ingredientId) {
+    const queryIngredientId = query.ingredientId ?? query.ingredient_id;
+    const queryDateFrom = query.dateFrom ?? query.date_from;
+    const queryDateTo = query.dateTo ?? query.date_to;
+
+    if (queryIngredientId) {
       whereClause += 'WHERE ingredient_id = ? ';
-      params.push(query.ingredientId);
+      params.push(queryIngredientId);
     }
 
     if (query.type) {
@@ -233,14 +122,14 @@ export function registerMovementHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       params.push(query.type);
     }
 
-    if (query.dateFrom) {
+    if (queryDateFrom) {
       whereClause += whereClause ? 'AND created_at >= ? ' : 'WHERE created_at >= ? ';
-      params.push(query.dateFrom);
+      params.push(queryDateFrom);
     }
 
-    if (query.dateTo) {
+    if (queryDateTo) {
       whereClause += whereClause ? 'AND created_at <= ? ' : 'WHERE created_at <= ? ';
-      params.push(query.dateTo);
+      params.push(queryDateTo);
     }
 
     let total = 0;
@@ -387,10 +276,13 @@ export function registerMovementHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         const ingId = String(row.ingredient_id || row.item_id || '').trim();
         return Boolean(ingId) && allowedIngredientIds.has(ingId);
       });
-      if (!sqlTenantScoped || checked.length !== itemsResults.length || (offset === 0 && checked.length < limit)) {
+      if (!sqlTenantScoped) {
         total = checked.length;
         itemsResults = checked.slice(offset, offset + limit);
       } else {
+        if (checked.length !== itemsResults.length) {
+          total = Math.max(0, total - (itemsResults.length - checked.length));
+        }
         itemsResults = checked;
       }
     }
@@ -513,12 +405,9 @@ export function registerMovementHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       return c.json({ success: false, error: 'Insufficient stock' }, 400);
     }
 
-    const movRand = new Uint8Array(4);
-    crypto.getRandomValues(movRand);
-    const id = `mov_${Date.now()}_${Array.from(movRand, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+    let id = `mov_${crypto.randomUUID()}`;
     const canonicalTxType = mapToCanonicalTxType(body.type, signedQty);
     const canonicalRefType = mapToCanonicalRefType(body.referenceType);
-
     const effectiveTenant = tenantId !== '*'
       ? tenantId
       : ((typeof ingredient?.tenant_id === 'string' && ingredient.tenant_id.trim() && ingredient.tenant_id.trim() !== '*' && ingredient.tenant_id.trim().toLowerCase() !== 'hq' ? ingredient.tenant_id.trim() : '') || 'default');

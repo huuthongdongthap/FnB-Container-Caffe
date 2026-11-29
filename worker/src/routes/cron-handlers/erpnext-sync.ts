@@ -3,7 +3,7 @@ import { resolvePilotStore } from '../../middleware/tenant';
 import { syncOrderToERPNext } from '../../tree/erpnext/sync.js';
 import { ErpnextClient } from '../../clients/erpnext-client';
 import { createErpnextProductClient, ErpnextProductClient } from '../../clients/erpnext-product-client';
-import { decryptTenantSecretOrPlaintext } from '../../lib/tenant-secrets';
+import { resolveTenantErpnextCredentialsDetailed } from '../../lib/erpnext-credentials';
 
 const MAX_RETRIES = 3;
 const log = createLogger({ route: 'cron:erpnext' });
@@ -55,81 +55,10 @@ async function resolveTenantErpnextCredentials(
   env: Record<string, unknown>,
   targetTenant: string,
 ): Promise<{ url: string; key: string; secret: string; decryptFailed?: false } | { url?: undefined; key?: undefined; secret?: undefined; decryptFailed: true } | null> {
-  const erpEnv = env as {
-    ERPNEXT_URL?: string;
-    ERPNEXT_API_KEY?: string;
-    ERPNEXT_API_SECRET?: string;
-    TENANT_SECRETS_KEY?: string;
-    JWT_SECRET?: string;
-  };
-  const kv = env.AUTH_KV as { get?: (_key: string) => Promise<string | null> } | undefined;
-  const normalizedTenant = !targetTenant || targetTenant === '*' ? 'default' : targetTenant.trim();
-  const masterKey = erpEnv.TENANT_SECRETS_KEY || erpEnv.JWT_SECRET;
-
-  if (kv && typeof kv.get === 'function') {
-    let foundUrl: string | null = null;
-    let foundKey: string | null = null;
-    let foundSecret: string | null = null;
-    let kvReadFailed = false;
-    try {
-      const [kvUrl, kvKey, kvSecret] = await Promise.all([
-        kv.get(`erpnext:${normalizedTenant}:api_url`),
-        kv.get(`erpnext:${normalizedTenant}:api_key`),
-        kv.get(`erpnext:${normalizedTenant}:api_secret`),
-      ]);
-      if (kvUrl && kvKey && kvSecret) {
-        foundUrl = kvUrl;
-        foundKey = kvKey;
-        foundSecret = kvSecret;
-      } else if (normalizedTenant === 'default') {
-        const [defUrl, defKey, defSecret] = await Promise.all([
-          kv.get('erpnext:api_url'),
-          kv.get('erpnext:api_key'),
-          kv.get('erpnext:api_secret'),
-        ]);
-        if (defUrl && defKey && defSecret) {
-          foundUrl = defUrl;
-          foundKey = defKey;
-          foundSecret = defSecret;
-        }
-      }
-    } catch {
-      kvReadFailed = true;
-      // Fall through to env credentials check when KV read itself is unavailable
-    }
-
-    if (!kvReadFailed && foundUrl && foundKey && foundSecret) {
-      try {
-        const [plainKey, plainSecret] = await Promise.all([
-          decryptTenantSecretOrPlaintext(foundKey, masterKey, normalizedTenant),
-          decryptTenantSecretOrPlaintext(foundSecret, masterKey, normalizedTenant),
-        ]);
-        return { url: foundUrl, key: plainKey, secret: plainSecret };
-      } catch {
-        // Fail closed when stored KV credentials cannot be decrypted.
-        return { decryptFailed: true };
-      }
-    }
-  }
-
-  if (normalizedTenant === 'default' || !kv || typeof kv.get !== 'function') {
-    const url = erpEnv.ERPNEXT_URL || '';
-    const key = erpEnv.ERPNEXT_API_KEY || '';
-    const secret = erpEnv.ERPNEXT_API_SECRET || '';
-    if (url && key && secret) {
-      try {
-        const [plainKey, plainSecret] = await Promise.all([
-          decryptTenantSecretOrPlaintext(key, masterKey, normalizedTenant),
-          decryptTenantSecretOrPlaintext(secret, masterKey, normalizedTenant),
-        ]);
-        return { url, key: plainKey, secret: plainSecret };
-      } catch {
-        return { decryptFailed: true };
-      }
-    }
-  }
-
-  return null;
+  const result = await resolveTenantErpnextCredentialsDetailed(env, targetTenant);
+  if (!result.credentials) return result.decryptFailed ? { decryptFailed: true } : null;
+  const creds = result.credentials;
+  return { url: creds.url, key: creds.apiKey, secret: creds.apiSecret };
 }
 
 export async function processErpnextRetryQueue(
@@ -308,6 +237,8 @@ export async function processErpnextRetryQueue(
         if (syncRes && typeof syncRes === 'object' && 'ok' in syncRes && (syncRes as { ok?: boolean }).ok === false) {
           throw new Error('ERPNext order sync failed');
         }
+      } else {
+        throw new Error(`Unsupported ERPNext sync entity_type: ${String(row.entity_type || 'unknown')}`);
       }
 
       try {
@@ -348,8 +279,10 @@ export async function processErpnextRetryQueue(
       succeeded++;
     } catch (err) {
       const errMsg = (err as Error)?.message ?? String(err);
-      const isPermanentOrderReject = errMsg.includes('Cannot sync cancelled, failed, or refunded order');
-      const attemptsLeft = isPermanentOrderReject ? 0 : MAX_RETRIES - attempts;
+      const isPermanentReject =
+        errMsg.includes('Cannot sync cancelled, failed, or refunded order') ||
+        errMsg.includes('Unsupported ERPNext sync entity_type');
+      const attemptsLeft = isPermanentReject ? 0 : MAX_RETRIES - attempts;
       const nextRetry = attemptsLeft > 0
         ? new Date(Date.now() + Math.min(5 * 60, 2 ** attempts * 30) * 1000).toISOString()
         : null;

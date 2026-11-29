@@ -749,6 +749,18 @@ describe('Phase 49 Slice AV3: Promotions, OpenAPI Inventory & Analytics/Export R
       };
       const poId = poBody.data.id;
 
+      // Transition draft PO to ordered before receiving stock
+      const orderPoRes = await mgrApp.request(
+        `/api/inventory/purchase-orders/${poId}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json', 'X-Tenant-ID': 'tenant_a' },
+          body: JSON.stringify({ status: 'ordered' }),
+        },
+        env
+      );
+      expect(orderPoRes.status).toBe(200);
+
       // First partial receipt of 4 kg -> status must be partially_received, received_quantity = 4
       const firstRecRes = await mgrApp.request(
         `/api/inventory/purchase-orders/${poId}/receive`,

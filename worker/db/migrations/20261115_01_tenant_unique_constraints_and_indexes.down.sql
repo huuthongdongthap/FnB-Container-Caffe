@@ -52,6 +52,8 @@ ALTER TABLE waste_log DROP COLUMN order_id;
 ALTER TABLE waste_log DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_stock_movements_tenant_id;
 DROP INDEX IF EXISTS idx_stock_movements_order_consumption_dedup;
+DROP INDEX IF EXISTS idx_stock_movements_order_dedup;
+DROP INDEX IF EXISTS idx_stock_movements_receipt_key_uniq;
 ALTER TABLE stock_movements DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_inventory_transactions_tenant_id;
 ALTER TABLE inventory_transactions DROP COLUMN tenant_id;

@@ -35,6 +35,7 @@ interface RequestLikeContext {
 }
 
 const PURCHASING_MUTATION_ROLES = new Set(['owner', 'manager', 'supervisor', 'admin']);
+const PURCHASING_RECEIVE_ROLES = new Set(['owner', 'manager', 'supervisor', 'admin', 'warehouse']);
 const PURCHASING_READ_ROLES = new Set([
   'owner',
   'admin',
@@ -49,6 +50,10 @@ const PURCHASING_READ_ROLES = new Set([
   'waiter',
   'warehouse',
 ]);
+
+function normalizePurchasingRole(role: unknown): string {
+  return typeof role === 'string' ? role.trim().toLowerCase() : '';
+}
 
 function verifyPurchasingTenant(
   c: RequestLikeContext,
@@ -83,6 +88,7 @@ function verifyPurchasingTenant(
     return { ok: true, tenantId: resolvedTenant };
   }
 
+  const normalizedRole = normalizePurchasingRole(user.role);
   const rawUserTenant = user.tenantId ?? user.tenant_id;
   const rawCtxTenant = c.get?.('tenantId');
   const contextTenant = typeof rawCtxTenant === 'string' ? rawCtxTenant.trim() : '';
@@ -90,7 +96,7 @@ function verifyPurchasingTenant(
     (rawUserTenant && String(rawUserTenant).trim()) ||
     (!requestedTenant && contextTenant ? contextTenant : 'default');
   const isHqAdmin =
-    (user.role === 'owner' || user.role === 'admin') &&
+    (normalizedRole === 'owner' || normalizedRole === 'admin') &&
     (userTenant === '*' || userTenant === 'hq' || userTenant.toLowerCase() === 'hq');
 
   if (isHqAdmin) {
@@ -163,7 +169,7 @@ function checkPurchasingReadAccess(c: RequestLikeContext): Response | null {
  */
 export function purchasing(app: Hono<AppContext>) {
   app.post('/purchase-orders', async (c) => {
-    const userRole = (c as unknown as { get?: (k: string) => { role?: string } | undefined }).get?.('user')?.role;
+    const userRole = normalizePurchasingRole((c as unknown as { get?: (k: string) => { role?: string } | undefined }).get?.('user')?.role);
     if (!userRole || !PURCHASING_MUTATION_ROLES.has(userRole)) {
       return c.json(
         { success: false, error: userRole ? 'Insufficient permissions' : 'Authentication required' },
@@ -201,8 +207,8 @@ export function purchasing(app: Hono<AppContext>) {
   });
 
   app.post('/purchase-orders/:id/receive', async (c) => {
-    const userRole = (c as unknown as { get?: (k: string) => { role?: string } | undefined }).get?.('user')?.role;
-    if (!userRole || !PURCHASING_MUTATION_ROLES.has(userRole)) {
+    const userRole = normalizePurchasingRole((c as unknown as { get?: (k: string) => { role?: string } | undefined }).get?.('user')?.role);
+    if (!userRole || !PURCHASING_RECEIVE_ROLES.has(userRole)) {
       return c.json(
         { success: false, error: userRole ? 'Insufficient permissions' : 'Authentication required' },
         userRole ? 403 : 401
@@ -215,16 +221,32 @@ export function purchasing(app: Hono<AppContext>) {
     const db = c.env.AURA_DB;
     const tenantId = tenantCheck.tenantId;
     const id = c.req.param('id');
-    const body = (await c.req.json().catch(() => null)) as { items?: Array<{ ingredient_id: string; quantity: number }>; receipt_id?: string } | null;
+    const body = (await c.req.json().catch(() => null)) as {
+      items?: Array<{ ingredient_id: string; quantity: number; unit_price?: number; unit_cost?: number }>;
+      receipt_id?: string;
+      receipt_key?: string;
+      idempotency_key?: string;
+    } | null;
     if (!body || !Array.isArray(body.items)) {
       return c.json({ success: false, error: 'Invalid receipt payload' }, 400);
     }
 
+    const receiptId =
+      c.req.header('Idempotency-Key') ||
+      c.req.header('idempotency-key') ||
+      body.receipt_id ||
+      body.receipt_key ||
+      body.idempotency_key;
+
     const result = await receivePurchaseOrder(
       db as unknown as Parameters<typeof receivePurchaseOrder>[0],
       id,
-      body.items.map(i => ({ ingredientId: i.ingredient_id, receivedQuantity: i.quantity })),
-      { receiptId: body.receipt_id, tenantId }
+      body.items.map(i => ({
+        ingredientId: i.ingredient_id,
+        receivedQuantity: i.quantity,
+        unitPrice: i.unit_price ?? i.unit_cost,
+      })),
+      { receiptId, tenantId }
     );
 
     if (!result.ok) {
@@ -234,7 +256,7 @@ export function purchasing(app: Hono<AppContext>) {
   });
 
   app.post('/purchase-orders/:id/cancel', async (c) => {
-    const userRole = (c as unknown as { get?: (k: string) => { role?: string } | undefined }).get?.('user')?.role;
+    const userRole = normalizePurchasingRole((c as unknown as { get?: (k: string) => { role?: string } | undefined }).get?.('user')?.role);
     if (!userRole || !PURCHASING_MUTATION_ROLES.has(userRole)) {
       return c.json(
         { success: false, error: userRole ? 'Insufficient permissions' : 'Authentication required' },

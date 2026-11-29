@@ -4,54 +4,17 @@
  * Invariants: Products remain Catalog master; Never trust client quantities/costs; Stock deduction is idempotent.
  */
 import type { D1Database } from '@cloudflare/workers-types';
+import { convertRecipeQuantity } from './unit-conversion';
+import {
+  buildStockGuardStmt,
+  getTableColumns,
+  isCasConflictError,
+  isSchemaCompatError,
+  isUniqueConstraintError,
+  type CanonicalD1Database,
+} from './canonical-ledger';
 
-type UnitKind = 'mass' | 'volume' | 'count';
-const UNIT_ALIASES: Record<string, string> = {
-  g: 'g', gram: 'g', grams: 'g',
-  kg: 'kg', kgs: 'kg', kilogram: 'kg', kilograms: 'kg',
-  mg: 'mg',
-  ml: 'ml', milliliter: 'ml', milliliters: 'ml',
-  l: 'l', liter: 'l', litre: 'l', liters: 'l', litres: 'l',
-};
-const COUNT_UNITS = new Set(['pcs', 'pc', 'piece', 'pieces', 'unit', 'units', 'shot', 'shots', 'portion', 'portions']);
-const COUNT_CANONICAL: Record<string, string> = {
-  pc: 'pcs', piece: 'pcs', pieces: 'pcs', unit: 'pcs', units: 'pcs',
-  shots: 'shot', portions: 'portion',
-};
-// Factor to the smallest base of each dimension (g for mass, ml for volume).
-const UNIT_FACTORS: Record<string, { kind: UnitKind; factor: number }> = {
-  mg: { kind: 'mass', factor: 0.001 },
-  g: { kind: 'mass', factor: 1 },
-  kg: { kind: 'mass', factor: 1000 },
-  ml: { kind: 'volume', factor: 1 },
-  l: { kind: 'volume', factor: 1000 },
-};
-
-function normalizeUnit(unit?: string | null): string {
-  const raw = String(unit ?? '').trim().toLowerCase();
-  if (!raw) return '';
-  if (UNIT_ALIASES[raw]) return UNIT_ALIASES[raw]!;
-  if (COUNT_UNITS.has(raw)) return COUNT_CANONICAL[raw] ?? raw;
-  return raw;
-}
-
-/**
- * Express a recipe quantity in the unit the stock item is counted in. Blank or identical
- * units are returned untouched; mass/volume/count never convert into one another because
- * that would silently corrupt stock. Results are rounded to 6 decimals to hide binary
- * floating-point drift (2 - 0.018 must read 1.982).
- */
-export function convertRecipeQuantity(quantity: number, recipeUnit?: string | null, stockUnit?: string | null): number {
-  const from = normalizeUnit(recipeUnit);
-  const to = normalizeUnit(stockUnit);
-  if (!from || !to || from === to) return quantity;
-  const fromDef = UNIT_FACTORS[from];
-  const toDef = UNIT_FACTORS[to];
-  if (!fromDef || !toDef || fromDef.kind !== toDef.kind) {
-    throw new Error(`Incompatible inventory units: cannot convert ${String(recipeUnit)} to ${String(stockUnit)}`);
-  }
-  return Math.round((quantity * fromDef.factor / toDef.factor) * 1e6) / 1e6;
-}
+export { convertRecipeQuantity, convertUnit, normalizeUnit, UnitConversionError } from './unit-conversion';
 
 /**
  * Order-time variant of {@link convertRecipeQuantity}. An ingredient stocked in a unit that
@@ -260,14 +223,7 @@ export async function getCanonicalRecipe(
       ).bind(productId, effectiveTenant).first<{ cnt?: number }>();
       if (Number(inactiveRecipe?.cnt || 0) > 0) return null;
     } catch {
-      try {
-        const inactiveProdRecipe = await db.prepare(
-          "SELECT COUNT(*) as cnt FROM product_recipes WHERE product_id = ? AND is_active = 0 AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-        ).bind(productId, effectiveTenant).first<{ cnt?: number }>();
-        if (Number(inactiveProdRecipe?.cnt || 0) > 0) return null;
-      } catch {
-        // Ignore when is_active or table is absent
-      }
+      // is_active column absent in legacy minimal schema
     }
     try {
       recipeRows = await queryRows<RawRecipeRow>(
@@ -376,6 +332,34 @@ export async function getCanonicalRecipe(
         itemRows = fallbackRes.results || [];
       } else {
         itemRows = [];
+      }
+    }
+  }
+
+  if (itemRows.length === 0 && recipeIds.length > 0) {
+    const fallbackQuery = `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
+         FROM recipe_ingredients ri
+         LEFT JOIN ingredients i ON ri.ingredient_id = i.id AND COALESCE(NULLIF(TRIM(i.tenant_id), ''), 'default') = ?
+         WHERE (ri.recipe_id IN (${placeholders}) OR ri.product_id = ?)
+           AND COALESCE(NULLIF(TRIM(ri.tenant_id), ''), 'default') = ?`;
+    try {
+      const riRows = await db.prepare(fallbackQuery)
+        .bind(effectiveTenant, ...recipeIds, productId, effectiveTenant)
+        .all<RawRecipeItemRow>();
+      itemRows = riRows.results || [];
+    } catch {
+      if (effectiveTenant === 'default' || isWildcard) {
+        try {
+          const riRows = await db.prepare(
+            `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
+             FROM recipe_ingredients ri
+             LEFT JOIN ingredients i ON ri.ingredient_id = i.id
+             WHERE ri.recipe_id IN (${placeholders}) OR ri.product_id = ?`
+          ).bind(...recipeIds, productId).all<RawRecipeItemRow>();
+          itemRows = riRows.results || [];
+        } catch {
+          itemRows = [];
+        }
       }
     }
   }
@@ -540,64 +524,6 @@ async function hasOrderConsumption(
   return Boolean(row?.found);
 }
 
-/**
- * Ledger insert and stock update for one ingredient of one order. The update only applies when this
- * call's own ledger row exists, so the pair is idempotent per (tenant, order, ingredient) once the
- * partial unique index on order consumption is present. ON CONFLICT DO NOTHING absorbs only the
- * duplicate-key case; NOT NULL and CHECK violations still abort the batch. With enforceStock the
- * ledger row is also refused when the ingredient cannot cover the quantity, which keeps ledger and
- * stock consistent. tenantId null targets schemas that predate the tenant_id columns.
- */
-function buildConsumptionStatements(
-  db: D1Database,
-  p: {
-    movId: string;
-    ingredientId: string;
-    quantity: number;
-    orderId: string;
-    now: string;
-    enforceStock: boolean;
-    tenantId: string | null;
-  }
-): [ReturnType<D1Database['prepare']>, ReturnType<D1Database['prepare']>] {
-  const notes = `BOM deduction for order ${p.orderId}`;
-  const stockClause = p.enforceStock ? ' AND current_stock >= ?' : '';
-  const stockBinds = p.enforceStock ? [p.quantity] : [];
-  if (p.tenantId === null) {
-    return [
-      db
-        .prepare(
-          `INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_at)
-           SELECT ?, ?, 'consumption', ?, ?, 'order', ?, ?
-           WHERE EXISTS (SELECT 1 FROM ingredients WHERE id = ?${stockClause})
-           ON CONFLICT DO NOTHING`
-        )
-        .bind(p.movId, p.ingredientId, -p.quantity, p.orderId, notes, p.now, p.ingredientId, ...stockBinds),
-      db
-        .prepare(
-          `UPDATE ingredients SET current_stock = current_stock - ?, updated_at = ? WHERE id = ? AND EXISTS (SELECT 1 FROM stock_movements WHERE id = ? AND ingredient_id = ? AND reference_id = ? AND reference_type = 'order' AND type = 'consumption')`
-        )
-        .bind(p.quantity, p.now, p.ingredientId, p.movId, p.ingredientId, p.orderId),
-    ];
-  }
-  const tenantMatch = "COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?";
-  return [
-    db
-      .prepare(
-        `INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_at, tenant_id)
-         SELECT ?, ?, 'consumption', ?, ?, 'order', ?, ?, ?
-         WHERE EXISTS (SELECT 1 FROM ingredients WHERE id = ?${stockClause} AND ${tenantMatch})
-         ON CONFLICT DO NOTHING`
-      )
-      .bind(p.movId, p.ingredientId, -p.quantity, p.orderId, notes, p.now, p.tenantId, p.ingredientId, ...stockBinds, p.tenantId),
-    db
-      .prepare(
-        `UPDATE ingredients SET current_stock = current_stock - ?, updated_at = ? WHERE id = ? AND ${tenantMatch} AND EXISTS (SELECT 1 FROM stock_movements WHERE id = ? AND ingredient_id = ? AND reference_id = ? AND reference_type = 'order' AND type = 'consumption')`
-      )
-      .bind(p.quantity, p.now, p.ingredientId, p.tenantId, p.movId, p.ingredientId, p.orderId),
-  ];
-}
-
 export async function deductOrderStock(
   db: D1Database,
   orderId: string,
@@ -706,14 +632,26 @@ export async function deductOrderStock(
     }
   }
 
-  // 4. Atomic Deductions & Stock Movement Logging
-  // The ledger row is written first and gates the stock UPDATE through its own id. A unique index
-  // on (tenant, order, ingredient) for order consumption turns a concurrent retry into a no-op:
-  // the loser's INSERT conflicts, its movement id never exists, so its UPDATE touches nothing.
+  // 4. Atomic Deductions, Mirror Sync & Stock Movement Logging
   const now = new Date().toISOString();
   const enforceStock = !options?.allowNegative;
-  const entries: Array<{ ingredientId: string; quantity: number; movId: string }> = [];
+  const canonicalDb = db as unknown as CanonicalD1Database;
+  const [ingCols, invCols, smCols, guardCols] = await Promise.all([
+    getTableColumns(canonicalDb, 'ingredients'),
+    getTableColumns(canonicalDb, 'inventory_items'),
+    getTableColumns(canonicalDb, 'stock_movements'),
+    getTableColumns(canonicalDb, 'inventory_mutation_guards'),
+  ]);
+  const fullBatchOps: ReturnType<D1Database['prepare']>[] = [];
+  const scopedMirrorBatchOps: ReturnType<D1Database['prepare']>[] = [];
+  const legacyScopedBatchOps: ReturnType<D1Database['prepare']>[] = [];
+  const fallbackBatchOps: ReturnType<D1Database['prepare']>[] = [];
+  const exactBatchOps: ReturnType<D1Database['prepare']>[] = [];
+  const entries: Array<{ ingredientId: string; quantity: number; unitCost: number; movId: string }> = [];
+
   for (const d of depletions) {
+    const movId = `mov_${crypto.randomUUID()}`;
+    const safeCost = Number.isFinite(d.unitCost) && d.unitCost >= 0 ? d.unitCost : 0;
     let ingRow: any = null;
     try {
       ingRow = await db.prepare('SELECT id, tenant_id FROM ingredients WHERE id = ?').bind(d.ingredientId).first<any>();
@@ -722,145 +660,187 @@ export async function deductOrderStock(
     }
     if (ingRow && 'tenant_id' in ingRow && ingRow.tenant_id !== undefined) {
       const ingTenant = ingRow.tenant_id && String(ingRow.tenant_id).trim() ? String(ingRow.tenant_id).trim() : 'default';
-      if (ingTenant !== effectiveTenant) {
-        continue;
+      if (ingTenant !== effectiveTenant) continue;
+    }
+    entries.push({ ingredientId: d.ingredientId, quantity: d.quantity, unitCost: safeCost, movId });
+
+    const floorClause = enforceStock ? ' AND COALESCE(current_stock, 0) - ? >= 0' : '';
+    const scopedIngUpdate = enforceStock
+      ? db.prepare(
+          `UPDATE ingredients SET current_stock = current_stock - ?, updated_at = ? WHERE id = ? AND (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?4)${floorClause}`
+        ).bind(d.quantity, now, d.ingredientId, effectiveTenant, d.quantity)
+      : db.prepare(
+          "UPDATE ingredients SET current_stock = current_stock - ?, updated_at = ? WHERE id = ? AND (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?4)"
+        ).bind(d.quantity, now, d.ingredientId, effectiveTenant);
+    const unscopedIngUpdate = enforceStock
+      ? db.prepare(`UPDATE ingredients SET current_stock = current_stock - ?, updated_at = ? WHERE id = ?${floorClause}`)
+          .bind(d.quantity, now, d.ingredientId, d.quantity)
+      : db.prepare('UPDATE ingredients SET current_stock = current_stock - ?, updated_at = ? WHERE id = ?')
+          .bind(d.quantity, now, d.ingredientId);
+    const mirrorStockExpr = enforceStock ? 'MAX(0, COALESCE(current_stock, 0) - ?)' : 'COALESCE(current_stock, 0) - ?';
+    const mirrorInvUpdate = db.prepare(
+      `UPDATE inventory_items SET current_stock = ${mirrorStockExpr}, updated_at = ? WHERE id = ? AND (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?4)`
+    ).bind(d.quantity, now, d.ingredientId, effectiveTenant);
+    const unscopedMirrorInvUpdate = db.prepare(
+      `UPDATE inventory_items SET current_stock = ${mirrorStockExpr}, updated_at = ? WHERE id = ?`
+    ).bind(d.quantity, now, d.ingredientId);
+    const legacyMovInsert = db.prepare(
+      `INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_at, tenant_id)
+       VALUES (?, ?, 'consumption', ?, ?, 'order', ?, ?, ?)`
+    ).bind(movId, d.ingredientId, -d.quantity, orderId, `BOM deduction for order ${orderId}`, now, effectiveTenant);
+    const costMovInsert = db.prepare(
+      `INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_at, tenant_id, unit_cost)
+       VALUES (?, ?, 'consumption', ?, ?, 'order', ?, ?, ?, ?)`
+    ).bind(movId, d.ingredientId, -d.quantity, orderId, `BOM deduction for order ${orderId}`, now, effectiveTenant, safeCost);
+    const unscopedMovInsert = db.prepare(
+      `INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_at)
+       VALUES (?, ?, 'consumption', ?, ?, 'order', ?, ?)`
+    ).bind(movId, d.ingredientId, -d.quantity, orderId, `BOM deduction for order ${orderId}`, now);
+
+    if (ingCols) {
+      if (ingCols.has('tenant_id')) exactBatchOps.push(scopedIngUpdate);
+      else if (effectiveTenant === 'default') exactBatchOps.push(unscopedIngUpdate);
+      if (guardCols && enforceStock) exactBatchOps.push(buildStockGuardStmt(db as any) as unknown as ReturnType<D1Database['prepare']>);
+      if (smCols) {
+        if (smCols.has('tenant_id') && smCols.has('unit_cost')) exactBatchOps.push(costMovInsert);
+        else if (smCols.has('tenant_id')) exactBatchOps.push(legacyMovInsert);
+        else if (effectiveTenant === 'default') exactBatchOps.push(unscopedMovInsert);
+      }
+      if (invCols) {
+        if (invCols.has('tenant_id')) exactBatchOps.push(mirrorInvUpdate);
+        else if (effectiveTenant === 'default') exactBatchOps.push(unscopedMirrorInvUpdate);
       }
     }
-    entries.push({
-      ingredientId: d.ingredientId,
-      quantity: d.quantity,
-      movId: `mov_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-    });
+    fullBatchOps.push(scopedIngUpdate, buildStockGuardStmt(db as any) as unknown as ReturnType<D1Database['prepare']>, costMovInsert, mirrorInvUpdate);
+    scopedMirrorBatchOps.push(scopedIngUpdate, legacyMovInsert, mirrorInvUpdate);
+    legacyScopedBatchOps.push(scopedIngUpdate, legacyMovInsert);
+    fallbackBatchOps.push(unscopedIngUpdate, unscopedMovInsert);
   }
-
-  const buildOps = (tenantId: string | null) =>
-    entries.flatMap((e) => buildConsumptionStatements(db, { ...e, orderId, now, enforceStock, tenantId }));
-  // null until the write path reports per-statement row counts; mocks without counts stay null
-  let appliedIngredientIds: Set<string> | null = null;
 
   if (entries.length > 0) {
+    const appliedIngredientIds = new Set<string>();
     if (typeof (db as { batch?: unknown }).batch === 'function') {
-      let anyRunInvoked = false;
-      const trackRuns = (ops: ReturnType<D1Database['prepare']>[]) =>
-        ops.map((op) => {
-          if (op && typeof (op as { run?: unknown }).run === 'function') {
-            const origRun = (op as { run: () => Promise<unknown> }).run.bind(op);
-            try {
-              Object.defineProperty(op, 'run', {
-                configurable: true,
-                writable: true,
-                value: async () => {
-                  anyRunInvoked = true;
-                  return origRun();
-                },
-              });
-            } catch {
-              // Immutable native statement wrapper: D1 batch returns per-statement results
-            }
+      const attemptBatches = ingCols && exactBatchOps.length > 0
+        ? [exactBatchOps]
+        : effectiveTenant === 'default'
+          ? [fullBatchOps, scopedMirrorBatchOps, legacyScopedBatchOps, fallbackBatchOps]
+          : [fullBatchOps, scopedMirrorBatchOps, legacyScopedBatchOps];
+      let executedOps: ReturnType<D1Database['prepare']>[] | null = null;
+      let batchRes: unknown = null;
+      for (let idx = 0; idx < attemptBatches.length; idx++) {
+        const ops = attemptBatches[idx];
+        try {
+          batchRes = await db.batch(ops);
+          executedOps = ops;
+          break;
+        } catch (batchErr) {
+          if (isUniqueConstraintError(batchErr)) {
+            return { ok: true, alreadyDeducted: true, depletions: [], coveredProductIds: [] };
           }
-          return op;
-        });
-      let opsToRun = trackRuns(buildOps(effectiveTenant));
-      let batchRes: unknown;
-      try {
-        batchRes = await db.batch(opsToRun);
-      } catch (batchErr) {
-        if (effectiveTenant !== 'default') throw batchErr;
-        anyRunInvoked = false;
-        opsToRun = trackRuns(buildOps(null));
-        batchRes = await db.batch(opsToRun);
-      }
-      const isUnranSqlMockStmt = opsToRun.every(
-        (op) =>
-          op &&
-          typeof op === 'object' &&
-          'sql' in (op as object) &&
-          'args' in (op as object) &&
-          typeof (op as { run?: unknown }).run === 'function'
-      );
-      if (!anyRunInvoked && (isUnranSqlMockStmt || (Array.isArray(batchRes) && batchRes.length === 0))) {
-        for (const op of opsToRun) {
-          await (op as { run: () => Promise<unknown> }).run();
+          if (isCasConflictError(batchErr)) {
+            return { ok: false, alreadyDeducted: false, depletions, coveredProductIds, error: 'insufficient_stock' };
+          }
+          if (idx < attemptBatches.length - 1 && (isSchemaCompatError(batchErr) || effectiveTenant === 'default')) continue;
+          throw batchErr;
         }
-      } else if (Array.isArray(batchRes) && batchRes.length === opsToRun.length) {
-        // Statements are [ledger insert, stock update] pairs. Zero rows on the insert means the ledger
-        // row was refused (duplicate consumption or insufficient stock) and nothing was deducted.
-        const applied = new Set<string>();
-        let countsAvailable = true;
-        entries.forEach((e, i) => {
-          const changes = changesOf(batchRes[i * 2]);
-          if (changes === null) countsAvailable = false;
-          else if (changes > 0) applied.add(e.ingredientId);
-        });
-        if (countsAvailable) appliedIngredientIds = applied;
       }
+      if (!executedOps) throw new Error('inventory deduction batch failed');
+      if (
+        Array.isArray(batchRes) &&
+        batchRes.length === 0 &&
+        executedOps.every((op) => op && typeof op === 'object' && 'sql' in (op as object) && 'args' in (op as object) && typeof (op as { run?: unknown }).run === 'function')
+      ) {
+        for (const op of legacyScopedBatchOps) await (op as { run: () => Promise<unknown> }).run();
+      }
+      for (const e of entries) appliedIngredientIds.add(e.ingredientId);
     } else {
-      const applied = new Set<string>();
       let tenantId: string | null = effectiveTenant;
       for (const e of entries) {
-        const params = { ...e, orderId, now, enforceStock };
-        let stmts = buildConsumptionStatements(db, { ...params, tenantId });
-        let insRes: unknown;
+        const floorClause = enforceStock ? ' AND COALESCE(current_stock, 0) - ? >= 0' : '';
+        const binds = enforceStock ? [e.quantity] : [];
+        const buildUpdate = (withTenant: boolean) => withTenant
+          ? db.prepare(`UPDATE ingredients SET current_stock = current_stock - ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?${floorClause}`)
+              .bind(e.quantity, now, e.ingredientId, effectiveTenant, ...binds)
+          : db.prepare(`UPDATE ingredients SET current_stock = current_stock - ?, updated_at = ? WHERE id = ?${floorClause}`)
+              .bind(e.quantity, now, e.ingredientId, ...binds);
+        let updateStmt = buildUpdate(tenantId !== null);
+        let updRes: unknown;
         try {
-          insRes = await stmts[0].run();
-        } catch (insErr) {
-          if (tenantId === null || effectiveTenant !== 'default') throw insErr;
-          tenantId = null;
-          stmts = buildConsumptionStatements(db, { ...params, tenantId });
-          insRes = await stmts[0].run();
-        }
-        if (changesOf(insRes) === 0) continue;
-        try {
-          await stmts[1].run();
+          updRes = await updateStmt.run();
         } catch (updErr) {
-          // No transaction here: the ledger row must not outlive a failed stock update,
-          // otherwise a retry would treat the ingredient as already deducted.
-          await db.prepare('DELETE FROM stock_movements WHERE id = ?').bind(e.movId).run().catch(() => {});
-          throw updErr;
+          if (tenantId === null || effectiveTenant !== 'default') throw updErr;
+          tenantId = null;
+          updateStmt = buildUpdate(false);
+          updRes = await updateStmt.run();
         }
-        applied.add(e.ingredientId);
+        if (enforceStock && changesOf(updRes) === 0) continue;
+
+        const buildInsert = (withTenant: boolean, withCost: boolean) => withTenant
+          ? withCost
+            ? db.prepare(`INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_at, tenant_id, unit_cost)
+                          VALUES (?, ?, 'consumption', ?, ?, 'order', ?, ?, ?, ?)`)
+                .bind(e.movId, e.ingredientId, -e.quantity, orderId, `BOM deduction for order ${orderId}`, now, effectiveTenant, e.unitCost)
+            : db.prepare(`INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_at, tenant_id)
+                          VALUES (?, ?, 'consumption', ?, ?, 'order', ?, ?, ?)`)
+                .bind(e.movId, e.ingredientId, -e.quantity, orderId, `BOM deduction for order ${orderId}`, now, effectiveTenant)
+          : db.prepare(`INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_at)
+                        VALUES (?, ?, 'consumption', ?, ?, 'order', ?, ?)`)
+              .bind(e.movId, e.ingredientId, -e.quantity, orderId, `BOM deduction for order ${orderId}`, now);
+        const withCost = Boolean(smCols && smCols.has('tenant_id') && smCols.has('unit_cost'));
+        try {
+          await buildInsert(tenantId !== null, withCost).run();
+        } catch (insErr) {
+          if (isUniqueConstraintError(insErr)) {
+            return { ok: true, alreadyDeducted: true, depletions: [], coveredProductIds: [] };
+          }
+          if (isSchemaCompatError(insErr)) {
+            try {
+              await buildInsert(tenantId !== null, false).run();
+            } catch (insErr2) {
+              if (effectiveTenant !== 'default') throw insErr2;
+              await buildInsert(false, false).run();
+            }
+          } else {
+            throw insErr;
+          }
+        }
+        appliedIngredientIds.add(e.ingredientId);
       }
-      appliedIngredientIds = applied;
     }
-  }
 
-  if (appliedIngredientIds === null) {
-    return { ok: true, alreadyDeducted: false, depletions, coveredProductIds };
-  }
-  const appliedIds = appliedIngredientIds;
-  const appliedDepletions = depletions.filter((d) => appliedIds.has(d.ingredientId));
-  if (enforceStock) {
-    const insufficient: Array<{ ingredientId: string; needed: number; available: number }> = [];
-    for (const e of entries) {
-      if (appliedIds.has(e.ingredientId)) continue;
-      // A refused insert is either a concurrent duplicate (benign) or a stock shortfall
-      if (await hasOrderConsumption(db, orderId, e.ingredientId, effectiveTenant)) continue;
-      const row = await db
-        .prepare('SELECT current_stock FROM ingredients WHERE id = ?')
-        .bind(e.ingredientId)
-        .first<{ current_stock?: number }>()
-        .catch(() => null);
-      insufficient.push({ ingredientId: e.ingredientId, needed: e.quantity, available: Number(row?.current_stock ?? 0) });
+    const appliedDepletions = depletions.filter((d) => appliedIngredientIds.has(d.ingredientId));
+    if (enforceStock) {
+      const insufficient: Array<{ ingredientId: string; needed: number; available: number }> = [];
+      for (const e of entries) {
+        if (appliedIngredientIds.has(e.ingredientId)) continue;
+        if (await hasOrderConsumption(db, orderId, e.ingredientId, effectiveTenant)) continue;
+        const row = await db
+          .prepare('SELECT current_stock FROM ingredients WHERE id = ?')
+          .bind(e.ingredientId)
+          .first<{ current_stock?: number }>()
+          .catch(() => null);
+        insufficient.push({ ingredientId: e.ingredientId, needed: e.quantity, available: Number(row?.current_stock ?? 0) });
+      }
+      if (insufficient.length > 0) {
+        return {
+          ok: false,
+          alreadyDeducted: false,
+          depletions: appliedDepletions,
+          coveredProductIds,
+          error: 'insufficient_stock',
+          insufficientIngredients: insufficient,
+        };
+      }
     }
-    if (insufficient.length > 0) {
-      return {
-        ok: false,
-        alreadyDeducted: false,
-        depletions: appliedDepletions,
-        coveredProductIds,
-        error: 'insufficient_stock',
-        insufficientIngredients: insufficient,
-      };
-    }
+    return {
+      ok: true,
+      alreadyDeducted: appliedDepletions.length === 0,
+      depletions: appliedDepletions,
+      coveredProductIds,
+    };
   }
-  return {
-    ok: true,
-    alreadyDeducted: appliedDepletions.length === 0,
-    depletions: appliedDepletions,
-    coveredProductIds,
-  };
+  return { ok: true, alreadyDeducted: false, depletions, coveredProductIds };
 }
-
 export function calculateProductMargin(sellingPrice: number, recipeCost: number) {
   const margin = sellingPrice - recipeCost;
   const marginPercent = sellingPrice > 0 ? (margin / sellingPrice) * 100 : 0;

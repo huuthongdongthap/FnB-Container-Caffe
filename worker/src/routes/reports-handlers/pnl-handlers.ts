@@ -218,37 +218,102 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
 
     // 2b. BOM Ingredient Stock Movements COGS & Waste (consumption net of cancelled-order restock/reversal + waste)
     let bomMovementRows: { date: string; cogs: number; waste_cost: number }[] = [];
+    const smTf = buildTenantClause(tenantId, 'sm');
+    const bomQueries = [
+      `SELECT DATE(datetime(sm.created_at, '+7 hours')) as date,
+              MAX(0, COALESCE(SUM(CASE
+                WHEN sm.type IN ('consumption', 'order_consumption', 'order_deduction', 'deduction', 'usage', 'sale', 'out')
+                  THEN ABS(sm.quantity) * COALESCE(NULLIF(sm.unit_cost, 0), ing.cost_per_unit, 0)
+                WHEN sm.type IN ('release', 'reversal', 'in_reversal')
+                  OR (sm.type = 'adjustment' AND sm.reference_type = 'order' AND sm.quantity > 0)
+                  OR (sm.type = 'waste' AND sm.reference_type = 'order')
+                  THEN -ABS(sm.quantity) * COALESCE(NULLIF(sm.unit_cost, 0), ing.cost_per_unit, 0)
+                ELSE 0 END), 0)) as cogs,
+              COALESCE(SUM(CASE
+                WHEN sm.type IN ('waste', 'spoilage', 'damage', 'expired')
+                  THEN ABS(sm.quantity) * COALESCE(NULLIF(sm.unit_cost, 0), ing.cost_per_unit, 0)
+                ELSE 0 END), 0) as waste_cost
+       FROM stock_movements sm
+       JOIN ingredients ing ON ing.id = sm.ingredient_id
+       WHERE DATE(datetime(sm.created_at, '+7 hours')) BETWEEN ? AND ?
+         AND (
+           sm.type IN ('consumption', 'order_consumption', 'order_deduction', 'deduction', 'usage', 'sale', 'out', 'release', 'reversal', 'in_reversal', 'waste', 'spoilage', 'damage', 'expired')
+           OR (sm.type = 'adjustment' AND sm.reference_type = 'order' AND sm.quantity > 0)
+         )${smTf.and}
+       GROUP BY DATE(datetime(sm.created_at, '+7 hours')) ORDER BY date`,
+      `SELECT DATE(datetime(sm.created_at, '+7 hours')) as date,
+              MAX(0, COALESCE(SUM(CASE
+                WHEN sm.type IN ('consumption', 'order_consumption', 'order_deduction', 'deduction', 'usage', 'sale', 'out')
+                  THEN ABS(sm.quantity) * COALESCE(ing.cost_per_unit, 0)
+                WHEN sm.type IN ('release', 'reversal', 'in_reversal')
+                  OR (sm.type = 'adjustment' AND sm.reference_type = 'order' AND sm.quantity > 0)
+                  OR (sm.type = 'waste' AND sm.reference_type = 'order')
+                  THEN -ABS(sm.quantity) * COALESCE(ing.cost_per_unit, 0)
+                ELSE 0 END), 0)) as cogs,
+              COALESCE(SUM(CASE
+                WHEN sm.type IN ('waste', 'spoilage', 'damage', 'expired')
+                  THEN ABS(sm.quantity) * COALESCE(ing.cost_per_unit, 0)
+                ELSE 0 END), 0) as waste_cost
+       FROM stock_movements sm
+       JOIN ingredients ing ON ing.id = sm.ingredient_id
+       WHERE DATE(datetime(sm.created_at, '+7 hours')) BETWEEN ? AND ?
+         AND (
+           sm.type IN ('consumption', 'order_consumption', 'order_deduction', 'deduction', 'usage', 'sale', 'out', 'release', 'reversal', 'in_reversal', 'waste', 'spoilage', 'damage', 'expired')
+           OR (sm.type = 'adjustment' AND sm.reference_type = 'order' AND sm.quantity > 0)
+         )${smTf.and}
+       GROUP BY DATE(datetime(sm.created_at, '+7 hours')) ORDER BY date`,
+      `SELECT DATE(datetime(sm.created_at, '+7 hours')) as date,
+              MAX(0, COALESCE(SUM(CASE
+                WHEN sm.type IN ('consumption', 'order_consumption', 'order_deduction', 'deduction', 'usage', 'sale', 'out')
+                  THEN ABS(sm.quantity) * COALESCE(ing.unit_cost, 0)
+                WHEN sm.type IN ('release', 'reversal', 'in_reversal')
+                  OR (sm.type = 'adjustment' AND sm.reference_type = 'order' AND sm.quantity > 0)
+                  OR (sm.type = 'waste' AND sm.reference_type = 'order')
+                  THEN -ABS(sm.quantity) * COALESCE(ing.unit_cost, 0)
+                ELSE 0 END), 0)) as cogs,
+              COALESCE(SUM(CASE
+                WHEN sm.type IN ('waste', 'spoilage', 'damage', 'expired')
+                  THEN ABS(sm.quantity) * COALESCE(ing.unit_cost, 0)
+                ELSE 0 END), 0) as waste_cost
+       FROM stock_movements sm
+       JOIN ingredients ing ON ing.id = sm.ingredient_id
+       WHERE DATE(datetime(sm.created_at, '+7 hours')) BETWEEN ? AND ?
+         AND (
+           sm.type IN ('consumption', 'order_consumption', 'order_deduction', 'deduction', 'usage', 'sale', 'out', 'release', 'reversal', 'in_reversal', 'waste', 'spoilage', 'damage', 'expired')
+           OR (sm.type = 'adjustment' AND sm.reference_type = 'order' AND sm.quantity > 0)
+         )${smTf.and}
+       GROUP BY DATE(datetime(sm.created_at, '+7 hours')) ORDER BY date`,
+    ];
+    for (const bomSql of bomQueries) {
+      try {
+        const smRes = await db
+          .prepare(bomSql)
+          .bind(from, to, ...smTf.binds)
+          .all<{ date: string; cogs: number; waste_cost: number }>();
+        bomMovementRows = smRes.results || [];
+        break;
+      } catch {
+        bomMovementRows = [];
+      }
+    }
+
+    // 2c. Dedicated waste_log fallback (used when waste is logged outside stock_movements/inventory_transactions)
+    let wasteLogRows: { date: string; waste_cost: number }[] = [];
     try {
-      const smTf = buildTenantClause(tenantId, 'sm');
-      const smRes = await db
+      const wlTf = buildTenantClause(tenantId, 'w');
+      const wlRes = await db
         .prepare(
-          `SELECT DATE(datetime(sm.created_at, '+7 hours')) as date,
-                  COALESCE(SUM(
-                    CASE
-                      WHEN sm.reference_type = 'order' AND sm.type IN ('consumption', 'order_consumption', 'order_deduction', 'deduction', 'out')
-                        THEN ABS(sm.quantity) * COALESCE(ing.cost_per_unit, 0)
-                      WHEN sm.reference_type = 'order' AND sm.type IN ('release', 'reversal', 'in_reversal', 'adjustment', 'waste')
-                        THEN -ABS(sm.quantity) * COALESCE(ing.cost_per_unit, 0)
-                      ELSE 0
-                    END
-                  ), 0) as cogs,
-                  COALESCE(SUM(
-                    CASE WHEN sm.type = 'waste' THEN ABS(sm.quantity) * COALESCE(ing.cost_per_unit, 0) ELSE 0 END
-                  ), 0) as waste_cost
-           FROM stock_movements sm
-           JOIN ingredients ing ON ing.id = sm.ingredient_id
-           WHERE DATE(datetime(sm.created_at, '+7 hours')) BETWEEN ? AND ?
-             AND (
-               (sm.reference_type = 'order' AND sm.type IN ('consumption', 'order_consumption', 'order_deduction', 'deduction', 'out', 'release', 'reversal', 'in_reversal', 'adjustment', 'waste'))
-               OR sm.type = 'waste'
-             )${smTf.and}
-           GROUP BY DATE(datetime(sm.created_at, '+7 hours')) ORDER BY date`
+          `SELECT DATE(datetime(w.created_at, '+7 hours')) as date,
+                  COALESCE(SUM(w.cost_vnd), 0) as waste_cost
+           FROM waste_log w
+           WHERE DATE(datetime(w.created_at, '+7 hours')) BETWEEN ? AND ?${wlTf.and}
+           GROUP BY DATE(datetime(w.created_at, '+7 hours')) ORDER BY date`
         )
-        .bind(from, to, ...smTf.binds)
-        .all<{ date: string; cogs: number; waste_cost: number }>();
-      bomMovementRows = smRes.results || [];
+        .bind(from, to, ...wlTf.binds)
+        .all<{ date: string; waste_cost: number }>();
+      wasteLogRows = wlRes.results || [];
     } catch {
-      bomMovementRows = [];
+      wasteLogRows = [];
     }
 
     // 3. Daily Refunds on recognized-revenue orders (per-tranche from payment_refund_transfers + legacy fallback)
@@ -359,12 +424,14 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
     for (const r of orderRows) if (r.date) dates.add(r.date);
     for (const r of invRows) if (r.date) dates.add(r.date);
     for (const r of bomMovementRows) if (r.date) dates.add(r.date);
+    for (const r of wasteLogRows) if (r.date) dates.add(r.date);
     for (const r of refundRows) if (r.date) dates.add(r.date);
     for (const r of payoutRows) if (r.date) dates.add(r.date);
 
     const orderMap = new Map(orderRows.map((r) => [r.date, r]));
     const invMap = new Map(invRows.map((r) => [r.date, r]));
     const bomMap = new Map(bomMovementRows.map((r) => [r.date, r]));
+    const wasteLogMap = new Map(wasteLogRows.map((r) => [r.date, r]));
     const refundMap = new Map(refundRows.map((r) => [r.date, r]));
     const payoutMap = new Map(payoutRows.map((r) => [r.date, r]));
 
@@ -372,6 +439,7 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
       const o = orderMap.get(date);
       const inv = invMap.get(date);
       const bom = bomMap.get(date);
+      const wl = wasteLogMap.get(date);
       const ref = refundMap.get(date);
       const pay = payoutMap.get(date);
       const orders = Number(o?.orders || 0);
@@ -389,7 +457,11 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
       const invCogs = Math.round(Number(inv?.cogs || 0));
       const bomCogs = Math.round(Number(bom?.cogs || 0));
       const cogs = invCogs + bomCogs;
-      const wasteCost = Math.round(Number(inv?.waste_cost || 0)) + Math.round(Number(bom?.waste_cost || 0));
+      const invWaste = Math.round(Number(inv?.waste_cost || 0));
+      const bomWaste = Math.round(Number(bom?.waste_cost || 0));
+      const logWaste = Math.round(Number(wl?.waste_cost || 0));
+      const ledgerWaste = invWaste + bomWaste;
+      const wasteCost = ledgerWaste > 0 ? ledgerWaste : logWaste;
       const grossProfit = netRevenue - cogs - wasteCost;
       const operatingProfit = grossProfit - cashPayouts;
       const grossMarginPct =

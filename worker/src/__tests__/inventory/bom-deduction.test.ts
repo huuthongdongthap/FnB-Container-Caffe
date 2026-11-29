@@ -81,6 +81,6 @@ describe('BOM deduction', () => {
     ]);
 
     expect(batchCalls.length).toBe(1);
-    expect(batchCalls[0].length).toBe(2); // UPDATE + INSERT
+    expect(batchCalls[0].length).toBe(4); // canonical ingredients UPDATE + stock_movements INSERT + inventory_items/transactions mirrors
   });
 });

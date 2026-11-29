@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { requireAuth } from '../../middleware/auth';
 import { getTenantId, matchesTenantRow } from '../../lib/db';
 import { isHQSuperAdmin } from '../../middleware/tenant';
-import { createErpnextClient, createErpnextClientWithKv } from '../../clients/erpnext-client';
+import { resolveTenantErpnextClient } from '../../lib/erpnext-credentials';
 import type { Env } from '../../types/env';
 
 export const FORBIDDEN_TENANT_SENTINEL = '__forbidden_tenant_override__';
@@ -211,15 +211,7 @@ export function customerRoutes(app: import('hono').Hono<{ Bindings: Env }>): voi
         });
       }
 
-      const isNonDefaultTenant = Boolean(effectiveTenant && effectiveTenant !== 'default' && effectiveTenant !== '*');
-      const envForKv = isNonDefaultTenant
-        ? { ...c.env, ERPNEXT_URL: undefined, ERPNEXT_API_KEY: undefined, ERPNEXT_API_SECRET: undefined }
-        : c.env;
-      const client =
-        c.env.AUTH_KV && typeof createErpnextClientWithKv === 'function'
-          ? (await createErpnextClientWithKv(envForKv, effectiveTenant)) ??
-            (isNonDefaultTenant ? null : createErpnextClient(c.env))
-          : createErpnextClient(c.env);
+      const client = await resolveTenantErpnextClient(c.env, effectiveTenant);
       if (!client) {
         return c.json({ success: false, error: 'ERPNext not configured' }, 503);
       }

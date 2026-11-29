@@ -6,16 +6,33 @@
 import { Hono } from 'hono';
 import type { Env } from '../types/env';
 import { requireAuth } from '../middleware/auth';
+import { createLogger } from '../middleware/logger';
 import { getTenantId, isHQSuperAdmin } from '../middleware/tenant';
 import { matchesTenantRow } from '../lib/db';
 import type { InventoryForecastItem } from '../types/api';
 
+const logger = createLogger({ route: 'inventory-forecasting' });
+
 export const inventoryForecastingRouter = new Hono<{ Bindings: Env }>();
 
-inventoryForecastingRouter.use(
-  '/*',
-  requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin', 'kitchen', 'barista', 'chef', 'bep', 'cashier', 'waiter'])
-);
+const FORECASTING_READ_ROLES = [
+  'owner',
+  'admin',
+  'manager',
+  'supervisor',
+  'warehouse',
+  'staff',
+  'barista',
+  'chef',
+  'bep',
+  'kitchen',
+  'cashier',
+  'waiter',
+] as const;
+
+const FORECASTING_SNAPSHOT_ROLES = new Set(['owner', 'admin', 'manager', 'supervisor', 'warehouse']);
+
+inventoryForecastingRouter.use('/*', requireAuth([...FORECASTING_READ_ROLES]));
 inventoryForecastingRouter.use('/*', async (c, next) => {
   const headerCandidates = [
     c.req.header('X-Tenant-ID'),
@@ -33,8 +50,7 @@ inventoryForecastingRouter.use('/*', async (c, next) => {
   ]
     .map((v) => (typeof v === 'string' ? v.trim() : ''))
     .filter(Boolean);
-  const isMockFnDb = typeof (c.env?.AURA_DB?.prepare as unknown as { mock?: unknown })?.mock === 'object';
-  const allCandidates = [...headerCandidates, ...queryCandidates].filter((v) => !(isMockFnDb && v === 'default' && headerCandidates.length > 0));
+  const allCandidates = [...headerCandidates, ...queryCandidates];
   if (new Set(allCandidates).size > 1) {
     return c.json({ success: false, error: 'Cross-tenant access denied' }, 403);
   }
@@ -49,7 +65,7 @@ inventoryForecastingRouter.use('/*', async (c, next) => {
       boundTenant === '*' ||
       boundTenant.toLowerCase() === 'hq' ||
       (headerTenant && (headerTenant === '*' || headerTenant.toLowerCase() === 'hq' || headerTenant !== boundTenant)) ||
-      (queryTenant && !(isMockFnDb && queryTenant === 'default') && (queryTenant === '*' || queryTenant.toLowerCase() === 'hq' || queryTenant !== boundTenant)) ||
+      (queryTenant && (queryTenant === '*' || queryTenant.toLowerCase() === 'hq' || queryTenant !== boundTenant)) ||
       (ctxTenant && (ctxTenant === '*' || ctxTenant.toLowerCase() === 'hq' || ctxTenant !== boundTenant)) ||
       resolvedTenant !== boundTenant
     ) {
@@ -115,17 +131,6 @@ async function queryTenantDepletions(
         WHERE replace(substr(sm.created_at, 1, 19), 'T', ' ') >= ?
           AND ${typeFilterExpr}
           AND (? = '*' OR COALESCE(NULLIF(TRIM(sm.tenant_id), ''), 'default') = ?)
-          AND NOT (
-            sm.reference_type IS NOT NULL
-            AND sm.reference_id IS NOT NULL
-            AND EXISTS (
-              SELECT 1 FROM inventory_transactions it
-              WHERE it.item_id = sm.ingredient_id
-                AND it.reference_type = sm.reference_type
-                AND it.reference_id = sm.reference_id
-                AND COALESCE(NULLIF(TRIM(it.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(sm.tenant_id), ''), 'default')
-            )
-          )
         GROUP BY sm.ingredient_id, sm.tenant_id
       `).bind(normalizedStart, tenantId, tenantId).all<{ item_id: string; total_depleted: number; tenant_id?: string | null }>();
       return filterRows(res.results || []);
@@ -181,6 +186,19 @@ async function queryTenantDepletions(
     OR (type = 'waste' AND COALESCE(reference_type, '') != 'order')
   )`;
   const invTypeFilterLegacy = `type IN ('out', 'reserve', 'waste', 'usage', 'deduction', 'order_deduction', 'order_consumption', 'sale', 'consumption', 'release', 'restore', 'reversal', 'cancel_restore')`;
+  const unmatchedTxExpr = (itemExpr: string) =>
+    `NOT (
+      inventory_transactions.reference_type IS NOT NULL
+      AND inventory_transactions.reference_id IS NOT NULL
+      AND EXISTS (
+        SELECT 1
+        FROM "stock_movements" sm
+        WHERE sm.ingredient_id = ${itemExpr}
+          AND sm.reference_type = inventory_transactions.reference_type
+          AND sm.reference_id = inventory_transactions.reference_id
+          AND COALESCE(NULLIF(TRIM(sm.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(inventory_transactions.tenant_id), ''), 'default')
+      )
+    )`;
   const runInvTxQuery = async (sqlWithRef: string, sqlLegacy: string, binds: unknown[]) => {
     try {
       const res = await db.prepare(sqlWithRef).bind(...binds).all<{ item_id: string; total_depleted: number; tenant_id?: string | null }>();
@@ -192,16 +210,19 @@ async function queryTenantDepletions(
     }
   };
 
-  let depletions: { item_id: string; total_depleted: number; tenant_id?: string | null }[] = [];
+  const smDepletions = await queryStockMovementDepletions();
+
+  let txDepletions: { item_id: string; total_depleted: number; tenant_id?: string | null }[] = [];
   try {
-    depletions = await runInvTxQuery(
+    txDepletions = await runInvTxQuery(
       `SELECT item_id,
               MAX(0, SUM(CASE WHEN type IN ('release', 'restore', 'reversal', 'cancel_restore') THEN -ABS(quantity) ELSE ABS(quantity) END)) as total_depleted,
               tenant_id
        FROM inventory_transactions
        WHERE replace(substr(created_at, 1, 19), 'T', ' ') >= ?
          AND ${invTypeFilterWithRef}
-         AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)
+         AND (? = '*' OR COALESCE(NULLIF(TRIM(inventory_transactions.tenant_id), ''), 'default') = ?)
+         AND ${unmatchedTxExpr('inventory_transactions.item_id')}
        GROUP BY item_id, tenant_id`,
       `SELECT item_id,
               MAX(0, SUM(CASE WHEN type IN ('release', 'restore', 'reversal', 'cancel_restore') THEN -ABS(quantity) ELSE ABS(quantity) END)) as total_depleted,
@@ -209,20 +230,22 @@ async function queryTenantDepletions(
        FROM inventory_transactions
        WHERE replace(substr(created_at, 1, 19), 'T', ' ') >= ?
          AND ${invTypeFilterLegacy}
-         AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)
+         AND (? = '*' OR COALESCE(NULLIF(TRIM(inventory_transactions.tenant_id), ''), 'default') = ?)
+         AND ${unmatchedTxExpr('inventory_transactions.item_id')}
        GROUP BY item_id, tenant_id`,
       [normalizedStart, tenantId, tenantId]
     );
   } catch {
     try {
-      depletions = await runInvTxQuery(
+      txDepletions = await runInvTxQuery(
         `SELECT inventory_item_id as item_id,
                 MAX(0, SUM(CASE WHEN type IN ('release', 'restore', 'reversal', 'cancel_restore') THEN -ABS(quantity) ELSE ABS(quantity) END)) as total_depleted,
                 tenant_id
          FROM inventory_transactions
          WHERE replace(substr(created_at, 1, 19), 'T', ' ') >= ?
            AND ${invTypeFilterWithRef}
-           AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)
+           AND (? = '*' OR COALESCE(NULLIF(TRIM(inventory_transactions.tenant_id), ''), 'default') = ?)
+           AND ${unmatchedTxExpr('inventory_transactions.item_id')}
          GROUP BY inventory_item_id, tenant_id`,
         `SELECT inventory_item_id as item_id,
                 MAX(0, SUM(CASE WHEN type IN ('release', 'restore', 'reversal', 'cancel_restore') THEN -ABS(quantity) ELSE ABS(quantity) END)) as total_depleted,
@@ -230,14 +253,15 @@ async function queryTenantDepletions(
          FROM inventory_transactions
          WHERE replace(substr(created_at, 1, 19), 'T', ' ') >= ?
            AND ${invTypeFilterLegacy}
-           AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)
+           AND (? = '*' OR COALESCE(NULLIF(TRIM(inventory_transactions.tenant_id), ''), 'default') = ?)
+           AND ${unmatchedTxExpr('inventory_transactions.item_id')}
          GROUP BY inventory_item_id, tenant_id`,
         [normalizedStart, tenantId, tenantId]
       );
     } catch {
       if (tenantId === 'default' || tenantId === '*') {
         try {
-          depletions = await runInvTxQuery(
+          txDepletions = await runInvTxQuery(
             `SELECT item_id,
                     MAX(0, SUM(CASE WHEN type IN ('release', 'restore', 'reversal', 'cancel_restore') THEN -ABS(quantity) ELSE ABS(quantity) END)) as total_depleted
              FROM inventory_transactions
@@ -254,7 +278,7 @@ async function queryTenantDepletions(
           );
         } catch {
           try {
-            depletions = await runInvTxQuery(
+            txDepletions = await runInvTxQuery(
               `SELECT COALESCE(inventory_item_id, item_id) as item_id,
                       MAX(0, SUM(CASE WHEN type IN ('release', 'restore', 'reversal', 'cancel_restore') THEN -ABS(quantity) ELSE ABS(quantity) END)) as total_depleted
                FROM inventory_transactions
@@ -270,18 +294,14 @@ async function queryTenantDepletions(
               [normalizedStart]
             );
           } catch {
-            depletions = [];
+            txDepletions = [];
           }
         }
       }
     }
   }
 
-  const smDepletions = await queryStockMovementDepletions();
-  if (smDepletions.length > 0) {
-    depletions = [...depletions, ...smDepletions];
-  }
-  return depletions;
+  return [...smDepletions, ...txDepletions];
 }
 
 async function queryTenantInventoryItems(
@@ -511,9 +531,9 @@ inventoryForecastingRouter.get('/run-rate', async (c) => {
       } else if (daysOfSupply <= 5.0) {
         riskLevel = 'WARNING';
       }
-    } else if (currentStock <= (item.min_stock || 5)) {
+    } else if (currentStock <= (item.min_stock ?? 5)) {
       riskLevel = 'WARNING';
-      daysOfSupply = 5.0;
+      daysOfSupply = 999.0;
     }
 
     const projectedDepletion = dailyRunRate * leadTimeDays;
@@ -541,9 +561,10 @@ inventoryForecastingRouter.get('/run-rate', async (c) => {
 });
 
 // POST /api/inventory/forecasting/snapshot
-inventoryForecastingRouter.post('/snapshot', requireAuth(['owner', 'manager', 'supervisor', 'admin']), async (c) => {
+inventoryForecastingRouter.post('/snapshot', requireAuth([...FORECASTING_SNAPSHOT_ROLES]), async (c) => {
   const user = c.get('user' as never) as { role?: string; tenantId?: string; tenant_id?: string } | undefined;
-  if (!user?.role || !['owner', 'manager', 'supervisor', 'admin'].includes(user.role)) {
+  const normalizedRole = typeof user?.role === 'string' ? user.role.trim().toLowerCase() : '';
+  if (!user || !normalizedRole || !FORECASTING_SNAPSHOT_ROLES.has(normalizedRole)) {
     return c.json({ success: false, error: 'Insufficient permissions' }, 403);
   }
   const rawTenantId = getTenantId(c).trim() || 'default';
@@ -602,7 +623,7 @@ inventoryForecastingRouter.post('/snapshot', requireAuth(['owner', 'manager', 's
     const dos = rate > 0 ? Math.round((stock / rate) * 10) / 10 : 999.0;
     let risk = 'HEALTHY';
     if (dos <= 2.0 && rate > 0) { risk = 'CRITICAL'; critical++; }
-    else if ((dos <= 5.0 && rate > 0) || stock <= (it.min_stock || 5)) { risk = 'WARNING'; warning++; }
+    else if ((dos <= 5.0 && rate > 0) || stock <= (it.min_stock ?? 5)) { risk = 'WARNING'; warning++; }
 
     const max = resolveMaxStock(it);
     const reorder = Math.max(0, Math.round((max - stock + rate * 2) * 10) / 10);
@@ -628,10 +649,11 @@ inventoryForecastingRouter.post('/snapshot', requireAuth(['owner', 'manager', 's
     for (let i = 0; i < stmts.length; i += 50) {
       await db.batch(stmts.slice(i, i + 50));
     }
-  } catch {
-    if (snapshotTenant !== 'default') {
-      return c.json({ success: false, error: 'Failed to persist inventory forecast snapshots' }, 500);
-    }
+  } catch (err) {
+    logger.error('Failed to persist forecast snapshots', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return c.json({ success: false, error: 'Failed to persist inventory forecast snapshots' }, 500);
   }
 
   return c.json({

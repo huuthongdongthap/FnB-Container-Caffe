@@ -9,7 +9,7 @@ import { z } from 'zod';
 import { requireAuth } from '../../middleware/auth';
 import { getTenantId, matchesTenantRow } from '../../lib/db';
 import { isHQSuperAdmin } from '../../middleware/tenant';
-import { createErpnextClient, createErpnextClientWithKv } from '../../clients/erpnext-client';
+import { resolveTenantErpnextClient } from '../../lib/erpnext-credentials';
 import type { Env } from '../../types/env';
 
 export const FORBIDDEN_TENANT_SENTINEL = '__forbidden_tenant_override__';
@@ -77,11 +77,12 @@ const ExpenseSyncSchema = z.object({
 
 const DATE_FILTER_REGEX = /^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/;
 
-const allow = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin']);
+const allowRead = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin']);
+const allowSync = requireAuth(['owner', 'admin', 'manager']);
 
 export function expenseRoutes(app: import('hono').Hono<{ Bindings: Env }>): void {
   // GET /api/erpnext/expenses — list expenses with date filter
-  app.get('/api/erpnext/expenses', allow, async(c) => {
+  app.get('/api/erpnext/expenses', allowRead, async(c) => {
     try {
       const tenantId = resolveErpnextTenant(c);
       if (tenantId === FORBIDDEN_TENANT_SENTINEL) {
@@ -111,7 +112,7 @@ export function expenseRoutes(app: import('hono').Hono<{ Bindings: Env }>): void
         binds.push(to);
       }
 
-      let results: Record<string, unknown>[] = [];
+      let results: any[] = [];
       try {
         if (tenantId !== '*') {
           try {
@@ -120,10 +121,14 @@ export function expenseRoutes(app: import('hono').Hono<{ Bindings: Env }>): void
             const res = await stmt.all<Record<string, unknown>>();
             results = (res.results || []).filter((r) => matchesTenantRow(r, tenantId));
           } catch {
-            const fallbackQuery = `${query} ORDER BY date DESC LIMIT ?`;
-            const stmt = db.prepare(fallbackQuery).bind(...binds, limit);
-            const res = await stmt.all<Record<string, unknown>>();
-            results = (res.results || []).filter((r) => matchesTenantRow(r, tenantId));
+            if (tenantId === 'default') {
+              const fallbackQuery = `${query} ORDER BY date DESC LIMIT ?`;
+              const stmt = db.prepare(fallbackQuery).bind(...binds, limit);
+              const res = await stmt.all<Record<string, unknown>>();
+              results = (res.results || []).filter((r) => matchesTenantRow(r, tenantId));
+            } else {
+              results = [];
+            }
           }
         } else {
           const wildcardQuery = `${query} ORDER BY date DESC LIMIT ?`;
@@ -142,7 +147,7 @@ export function expenseRoutes(app: import('hono').Hono<{ Bindings: Env }>): void
   });
 
   // POST /api/erpnext/expenses/sync — push expense to ERPNext
-  app.post('/api/erpnext/expenses/sync', allow, async(c) => {
+  app.post('/api/erpnext/expenses/sync', allowSync, async(c) => {
     try {
       const tenantId = resolveErpnextTenant(c);
       if (tenantId === FORBIDDEN_TENANT_SENTINEL) {
@@ -197,15 +202,7 @@ export function expenseRoutes(app: import('hono').Hono<{ Bindings: Env }>): void
         return c.json({ success: true, data: { name: mockErpId, mock: true, ...data }, synced: true });
       }
 
-      const isNonDefaultTenant = Boolean(effectiveTenant && effectiveTenant !== 'default' && effectiveTenant !== '*');
-      const envForKv = isNonDefaultTenant
-        ? { ...c.env, ERPNEXT_URL: undefined, ERPNEXT_API_KEY: undefined, ERPNEXT_API_SECRET: undefined }
-        : c.env;
-      const client =
-        c.env.AUTH_KV && typeof createErpnextClientWithKv === 'function'
-          ? (await createErpnextClientWithKv(envForKv, effectiveTenant)) ??
-            (isNonDefaultTenant ? null : createErpnextClient(c.env))
-          : createErpnextClient(c.env);
+      const client = await resolveTenantErpnextClient(c.env, effectiveTenant);
       if (!client) {
         return c.json({ success: false, error: 'ERPNext not configured' }, 503);
       }
@@ -229,8 +226,14 @@ export function expenseRoutes(app: import('hono').Hono<{ Bindings: Env }>): void
       }
       if (!resolvedEmployee) {
         try {
-          const empList = await client.list('Employee', { fields: ['name'], filters: [['status', '=', 'Active']], limit: 1 });
-          const firstEmp = Array.isArray(empList?.data) ? (empList.data[0] as Record<string, unknown> | undefined) : undefined;
+          const empList = await client.list('Employee', {
+            fields: ['name'],
+            filters: [['status', '=', 'Active']],
+            limit: 1,
+          });
+          const firstEmp = Array.isArray(empList?.data)
+            ? (empList.data[0] as Record<string, unknown> | undefined)
+            : undefined;
           if (firstEmp && typeof firstEmp.name === 'string' && firstEmp.name.trim()) {
             resolvedEmployee = firstEmp.name.trim();
           }
@@ -284,15 +287,7 @@ export function expenseRoutes(app: import('hono').Hono<{ Bindings: Env }>): void
                 `INSERT INTO expenses (id, amount, category, date, description, erpnext_id, sync_status, tenant_id)
                  VALUES (?, ?, ?, ?, ?, ?, 'synced', ?)`
               )
-              .bind(
-                existingExpenseId,
-                data.amount,
-                data.category,
-                data.date,
-                data.description || '',
-                erpnextName,
-                effectiveTenant
-              )
+              .bind(existingExpenseId, data.amount, data.category, data.date, data.description || '', erpnextName, effectiveTenant)
               .run()
               .catch(() => {});
           }
@@ -302,15 +297,7 @@ export function expenseRoutes(app: import('hono').Hono<{ Bindings: Env }>): void
               `INSERT INTO expenses (id, amount, category, date, description, erpnext_id, sync_status, tenant_id)
                VALUES (?, ?, ?, ?, ?, ?, 'synced', ?)`
             )
-            .bind(
-              targetExpenseId,
-              data.amount,
-              data.category,
-              data.date,
-              data.description || '',
-              erpnextName,
-              effectiveTenant
-            )
+            .bind(targetExpenseId, data.amount, data.category, data.date, data.description || '', erpnextName, effectiveTenant)
             .run()
             .catch(() => {});
         }

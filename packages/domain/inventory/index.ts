@@ -13,6 +13,33 @@ export { inventoryItemSchema, inventoryTransactionSchema } from './src/model/inv
 // routes
 export { inventoryCRUD, inventoryTransactions, inventorySnapshots } from './src/routes';
 // policies
+export {
+  UnitConversionError,
+  normalizeUnit,
+  convertUnit,
+  convertRecipeQuantity,
+} from './src/policies/unit-conversion';
+export {
+  escapeLikePattern,
+  calculateWeightedAverageCost,
+  mapMovementToTransactionType,
+  mapMovementReferenceType,
+  isSchemaCompatError,
+  isCasConflictError,
+  isUniqueConstraintError,
+  getTableColumns,
+  buildStockGuardStmt,
+  buildPoStateGuardStmt,
+  runAtomicBatch,
+  executeAtomicStockMutation,
+} from './src/policies/canonical-ledger';
+export type {
+  CanonicalD1Database,
+  CanonicalD1Statement,
+  AtomicStockMutationInput,
+  AtomicStockMutationResult,
+  MirrorItemSnapshot,
+} from './src/policies/canonical-ledger';
 export { deductInventoryForOrder, restoreInventoryForOrder } from './src/routes/order-deduction';
 export { deductIngredientsForOrder, calculateBomDepletion, getRecipeForProduct } from './src/policies/bom-policy';
 export {

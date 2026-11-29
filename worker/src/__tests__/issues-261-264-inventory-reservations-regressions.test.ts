@@ -276,12 +276,23 @@ describe('Issue #261: Inventory, BOM, Forecasting & Catalog regressions', () => 
     });
     inventoryCRUD(app as never);
 
+    const blockedPutRes = await app.request(
+      '/item-sync-1',
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ current_stock: 250 }),
+      },
+      { AURA_DB: d1 } as unknown as Env
+    );
+    expect(blockedPutRes.status).toBe(400);
+
     const putRes = await app.request(
       '/item-sync-1',
       {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ current_stock: 250, cost_per_unit: 220, name: 'Uji Matcha' }),
+        body: JSON.stringify({ cost_per_unit: 220, name: 'Uji Matcha' }),
       },
       { AURA_DB: d1 } as unknown as Env
     );
@@ -293,7 +304,7 @@ describe('Issue #261: Inventory, BOM, Forecasting & Catalog regressions', () => 
       cost_per_unit: number;
     };
     expect(ingAfterPut.name).toBe('Uji Matcha');
-    expect(ingAfterPut.current_stock).toBe(250);
+    expect(ingAfterPut.current_stock).toBe(100);
     expect(ingAfterPut.cost_per_unit).toBe(220);
 
     const delRes = await app.request('/item-sync-1', { method: 'DELETE' }, { AURA_DB: d1 } as unknown as Env);
