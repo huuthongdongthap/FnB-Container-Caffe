@@ -2,144 +2,54 @@ import type { OpenAPIHono } from '@hono/zod-openapi';
 import type { Env } from '../../types/env';
 import { InventoryRoutes } from '../../schemas/inventory';
 import { getDatabase, matchesTenantRow } from '../../lib/db';
-import { authenticateRequest } from '../../middleware/auth';
-import { getTenantId, isHQSuperAdmin } from '../../middleware/tenant';
 import { checkSupplierTenant } from './supplier-handlers';
+import {
+  FORBIDDEN_TENANT_SENTINEL,
+  INVENTORY_PO_RECEIVE_ROLES,
+  INVENTORY_READ_ROLES,
+  resolveInventoryTenant,
+  verifyInventoryAccess,
+} from './inventory-auth';
+import {
+  calculateWeightedAverageCost,
+  escapeLikePattern,
+  isSchemaCompatError,
+  isUniqueConstraintError,
+  runAtomicBatch,
+  type CanonicalD1Database,
+  type CanonicalD1Statement,
+} from '@aura/domain-inventory';
 
-const PO_READ_ROLES = ['owner', 'manager', 'supervisor', 'admin', 'staff', 'kitchen', 'barista', 'chef', 'cashier', 'waiter'];
+const PO_READ_ROLES = [...INVENTORY_READ_ROLES];
 const PO_MUTATION_ROLES = ['owner', 'manager', 'admin'];
+const PO_RECEIVE_ROLES = [...INVENTORY_PO_RECEIVE_ROLES];
 
-export const FORBIDDEN_TENANT_SENTINEL = '__FORBIDDEN_TENANT__';
-
-function getOverrideCandidates(c: any): string[] {
-  return [
-    c?.req?.query?.('tenant_id'),
-    c?.req?.query?.('tenantId'),
-    c?.req?.query?.('store_id'),
-    c?.req?.query?.('storeId'),
-    c?.req?.header?.('X-Tenant-ID'),
-    c?.req?.header?.('x-tenant-id'),
-    c?.req?.header?.('X-Store-ID'),
-    c?.req?.header?.('x-store-id'),
-  ]
-    .map((v) => (typeof v === 'string' ? v.trim() : ''))
-    .filter(Boolean);
+async function getTableColumns(db: any, tableName: string): Promise<Set<string>> {
+  try {
+    const res = await db.prepare(`PRAGMA table_info(${tableName})`).all();
+    const cols = new Set<string>();
+    for (const row of (res?.results || []) as Array<{ name?: string }>) {
+      if (row?.name) cols.add(String(row.name));
+    }
+    return cols;
+  } catch {
+    return new Set<string>();
+  }
 }
 
+export { FORBIDDEN_TENANT_SENTINEL };
+
 export function resolveOpenApiIngredientTenant(c: any): string {
-  const candidates = getOverrideCandidates(c);
-  if (new Set(candidates).size > 1) {
-    return FORBIDDEN_TENANT_SENTINEL;
-  }
-  const reqTenant = candidates[0] || '';
-  const ctxTenant = (c?.get?.('tenantId') as string | undefined)?.trim() || '';
-  const user = c?.get?.('user') as { id?: string; role?: string; tenantId?: string; tenant_id?: string } | undefined;
-  const role = user?.role ? String(user.role).trim().toLowerCase() : '';
-  const userTenant = String(user?.tenantId ?? user?.tenant_id ?? '').trim();
-  const isWildcardHQ = (role === 'owner' || role === 'admin') && (userTenant === '*' || userTenant.toLowerCase() === 'hq');
-  const hqAdmin = isHQSuperAdmin(c) || isWildcardHQ;
-  const boundTenant = userTenant || 'default';
-  const resolved = getTenantId(c).trim() || 'default';
-
-  if (user) {
-    if (!hqAdmin) {
-      if (
-        boundTenant === '*' ||
-        boundTenant.toLowerCase() === 'hq' ||
-        (reqTenant && (reqTenant === '*' || reqTenant.toLowerCase() === 'hq' || reqTenant !== boundTenant)) ||
-        (ctxTenant && (ctxTenant === '*' || ctxTenant.toLowerCase() === 'hq' || ctxTenant !== boundTenant)) ||
-        resolved !== boundTenant
-      ) {
-        return FORBIDDEN_TENANT_SENTINEL;
-      }
-      return boundTenant;
-    }
-    if (!isWildcardHQ && ctxTenant && ctxTenant !== '*' && ctxTenant.toLowerCase() !== 'hq' && ctxTenant !== boundTenant && !reqTenant) {
-      return FORBIDDEN_TENANT_SENTINEL;
-    }
-  } else if (
-    (reqTenant && (reqTenant === '*' || reqTenant.toLowerCase() === 'hq')) ||
-    (ctxTenant && (ctxTenant === '*' || ctxTenant.toLowerCase() === 'hq'))
-  ) {
-    return FORBIDDEN_TENANT_SENTINEL;
-  }
-
-  if (reqTenant) {
-    return reqTenant.toLowerCase() === 'hq' ? '*' : reqTenant;
-  }
-  if (ctxTenant) {
-    return ctxTenant.toLowerCase() === 'hq' ? '*' : ctxTenant;
-  }
-  return resolved.toLowerCase() === 'hq' ? '*' : resolved;
+  return resolveInventoryTenant(c);
 }
 
 async function verifyPurchaseOrderAccess(
   c: any,
-  allowedRoles: string[],
+  allowedRoles: readonly string[],
 ): Promise<{ user: { id: string; role: string; tenantId?: string }; errorResponse: null } | { user: null; errorResponse: Response }> {
-  let user = c.get?.('user') as { id?: string; role?: string; tenantId?: string; tenant_id?: string } | undefined;
-  if (!user && c.req?.raw && c.env?.JWT_SECRET && (c.req?.header?.('Authorization') || c.req?.header?.('authorization'))) {
-    const session = await authenticateRequest(c.req.raw, c.env, { optional: true }).catch(() => null);
-    if (session && 'payload' in session) {
-      user = {
-        id: session.payload.id,
-        role: session.payload.role,
-        tenantId: session.payload.tenantId,
-      };
-      c.set?.('user', user);
-    }
-  }
-  const role = user?.role ? String(user.role).toLowerCase() : '';
-  if (!user || !role) {
-    return {
-      user: null,
-      errorResponse: c.json({ success: false, error: 'Authentication required', code: 'UNAUTHORIZED' }, 401),
-    };
-  }
-  if (!allowedRoles.includes(role)) {
-    return {
-      user: null,
-      errorResponse: c.json({ success: false, error: 'Insufficient permissions', code: 'FORBIDDEN' }, 403),
-    };
-  }
-  const candidates = getOverrideCandidates(c);
-  if (new Set(candidates).size > 1) {
-    return {
-      user: null,
-      errorResponse: c.json({ success: false, error: 'Cross-tenant access denied', code: 'FORBIDDEN' }, 403),
-    };
-  }
-  const userTenant = String(user.tenantId ?? user.tenant_id ?? '').trim();
-  const isWildcardHQ = (role === 'owner' || role === 'admin') && (userTenant === '*' || userTenant.toLowerCase() === 'hq');
-  const hqAdmin = isHQSuperAdmin(c) || isWildcardHQ;
-  const boundTenant = userTenant || 'default';
-  const reqTenant = candidates[0] || '';
-  const ctxTenant = (c.get?.('tenantId') as string | undefined)?.trim() || '';
-  const resolvedTenant = getTenantId(c).trim() || 'default';
-
-  if (!hqAdmin) {
-    if (
-      boundTenant === '*' ||
-      boundTenant.toLowerCase() === 'hq' ||
-      (reqTenant && (reqTenant === '*' || reqTenant.toLowerCase() === 'hq' || reqTenant !== boundTenant)) ||
-      (ctxTenant && (ctxTenant === '*' || ctxTenant.toLowerCase() === 'hq' || ctxTenant !== boundTenant)) ||
-      resolvedTenant !== boundTenant
-    ) {
-      return {
-        user: null,
-        errorResponse: c.json({ success: false, error: 'Cross-tenant access denied', code: 'FORBIDDEN' }, 403),
-      };
-    }
-  } else if (!isWildcardHQ && ctxTenant && ctxTenant !== '*' && ctxTenant.toLowerCase() !== 'hq' && ctxTenant !== boundTenant && !reqTenant) {
-    return {
-      user: null,
-      errorResponse: c.json({ success: false, error: 'Cross-tenant access denied', code: 'FORBIDDEN' }, 403),
-    };
-  }
-  return {
-    user: { id: user.id || 'system', role, tenantId: userTenant || user.tenantId },
-    errorResponse: null,
-  };
+  const res = await verifyInventoryAccess(c, allowedRoles);
+  if (res.errorResponse) return { user: null, errorResponse: res.errorResponse };
+  return { user: res.user, errorResponse: null };
 }
 
 async function checkIngredientTenant(
@@ -405,6 +315,7 @@ interface ReceiveLineSpec {
   ingredientId: string;
   receiveQty: number;
   unitCost: number | null;
+  receiptKey: string | null;
   orderedItem?: Record<string, unknown>;
   ingredient: any;
   usingCanonical: boolean;
@@ -529,6 +440,8 @@ async function buildReceiveStatements(input: BuildReceiveStatementsInput): Promi
   // Ledger rows are addressed by primary key and linked to a tenant-verified PO + ingredient,
   // matching movement-stock-write.ts when a legacy ledger schema omits tenant_id.
   const movHasTenant = hasColumn(movShape, 'tenant_id');
+  const movHasUnitCost = movShape.known ? movShape.columns.has('unit_cost') : false;
+  const movHasReceiptKey = movShape.known ? movShape.columns.has('receipt_key') : false;
   const txTableExists = !pragmaSupported || txShape.known;
   const txHasTenant = hasColumn(txShape, 'tenant_id');
   const invTableExists = !pragmaSupported || invShape.known;
@@ -628,7 +541,7 @@ async function buildReceiveStatements(input: BuildReceiveStatementsInput): Promi
   // Step 3: Dependent ingredient WAC/stock, inventory_items mirror, and ledger inserts.
   for (const line of lines) {
     const movId = `mov_${Date.now()}_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
-    const { ingredientId, receiveQty, unitCost: effectiveUnitCost, ingredient, usingCanonical } = line;
+    const { ingredientId, receiveQty, unitCost: effectiveUnitCost, receiptKey, ingredient, usingCanonical } = line;
 
     if (!usingCanonical) {
       const ingHasTenant = requireTenantColumn(ingShape, 'ingredients', ingredient);
@@ -659,27 +572,29 @@ async function buildReceiveStatements(input: BuildReceiveStatementsInput): Promi
       }
       statements.push(guard());
 
+      const movementColumns = ['id', 'ingredient_id', 'type', 'quantity', 'reference_id', 'reference_type', 'notes', 'created_by'];
+      const movementValues: unknown[] = [movId, ingredientId, 'purchase_receipt', receiveQty, poId, 'purchase_order', `Received from PO ${poId}`, userId];
       if (movHasTenant) {
-        statements.push(
-          db
-            .prepare(
-              `INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_by, tenant_id, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-            )
-            .bind(movId, ingredientId, 'purchase_receipt', receiveQty, poId, 'purchase_order', `Received from PO ${poId}`, userId, tenant || 'default', now)
-        );
-        if (isConcreteTenant) {
-          statements.push(db.prepare('UPDATE stock_movements SET tenant_id = ? WHERE id = ?').bind(tenant, movId));
-        }
-      } else {
-        statements.push(
-          db
-            .prepare(
-              `INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_by, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-            )
-            .bind(movId, ingredientId, 'purchase_receipt', receiveQty, poId, 'purchase_order', `Received from PO ${poId}`, userId, now)
-        );
+        movementColumns.push('tenant_id');
+        movementValues.push(tenant || 'default');
+      }
+      if (movHasUnitCost) {
+        movementColumns.push('unit_cost');
+        movementValues.push(effectiveUnitCost ?? 0);
+      }
+      if (movHasReceiptKey) {
+        movementColumns.push('receipt_key');
+        movementValues.push(receiptKey);
+      }
+      movementColumns.push('created_at');
+      movementValues.push(now);
+      statements.push(
+        db
+          .prepare(`INSERT INTO stock_movements (${movementColumns.join(', ')}) VALUES (${movementColumns.map(() => '?').join(', ')})`)
+          .bind(...movementValues)
+      );
+      if (movHasTenant && isConcreteTenant) {
+        statements.push(db.prepare('UPDATE stock_movements SET tenant_id = ? WHERE id = ?').bind(tenant, movId));
       }
 
       if (invTableExists) {
@@ -811,9 +726,10 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
       }
     }
 
-    if (query.supplierId) {
+    const supplierFilter = query.supplierId || query.supplier_id;
+    if (supplierFilter) {
       whereClause += whereClause ? 'AND supplier_id = ? ' : 'WHERE supplier_id = ? ';
-      params.push(query.supplierId);
+      params.push(supplierFilter);
     }
 
     if (query.dateFrom) {
@@ -1001,8 +917,24 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
     if (tenantId === FORBIDDEN_TENANT_SENTINEL) {
       return c.json({ success: false, error: 'Cross-tenant access denied', code: 'FORBIDDEN' }, 403);
     }
-    const body = c.req.valid('json');
+    const rawCreateBody = await c.req.json().catch(() => ({}));
+    const validCreateBody = c.req.valid('json');
+    const body = { ...(rawCreateBody && typeof rawCreateBody === 'object' ? rawCreateBody : {}), ...validCreateBody };
+    if (!body.supplierId && body.supplier_id) {
+      body.supplierId = body.supplier_id;
+    }
     const now = new Date().toISOString();
+
+    const rawCreateShipping = body.shippingCost !== undefined ? body.shippingCost : (body.shipping_cost !== undefined ? body.shipping_cost : body.shipping);
+    const shippingCost = rawCreateShipping !== undefined && rawCreateShipping !== null ? Number(rawCreateShipping) : 0;
+    if (!Number.isFinite(shippingCost) || shippingCost < 0) {
+      return c.json({ success: false, error: 'Invalid shippingCost: must be a non-negative finite number' }, 400);
+    }
+    const rawCreateTax = body.taxAmount !== undefined ? body.taxAmount : (body.tax_amount !== undefined ? body.tax_amount : body.tax);
+    const taxAmount = rawCreateTax !== undefined && rawCreateTax !== null ? Number(rawCreateTax) : 0;
+    if (!Number.isFinite(taxAmount) || taxAmount < 0) {
+      return c.json({ success: false, error: 'Invalid taxAmount: must be a non-negative finite number' }, 400);
+    }
 
     let supplier: any = null;
     try {
@@ -1029,7 +961,12 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
     }> = [];
     let totalAmount = 0;
 
-    for (const item of body.items) {
+    for (const rawItem of body.items) {
+      const item = {
+        ...rawItem,
+        ingredientId: rawItem.ingredientId ?? rawItem.ingredient_id,
+        unitCost: rawItem.unitCost !== undefined ? rawItem.unitCost : rawItem.unit_cost,
+      };
       const ingKey = String(item.ingredientId || '').trim();
       if (!ingKey || seenIngredientIds.has(ingKey)) {
         return c.json({ success: false, error: `Duplicate or invalid ingredient ${item.ingredientId} in purchase order items` }, 400);
@@ -1070,167 +1007,226 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
       });
     }
 
-    const poRand = new Uint8Array(4);
-    crypto.getRandomValues(poRand);
-    const id = `po_${Date.now()}_${Array.from(poRand, (b) => b.toString(16).padStart(2, '0')).join('')}`;
-    const poNumber = `PO-${Date.now()}`;
-    const expectedDate = body.expectedDate || null;
+    const subtotalAmount = totalAmount;
+    const grandTotalAmount = subtotalAmount + shippingCost + taxAmount;
+    const id = `po_${crypto.randomUUID()}`;
+    const poNumber = `PO-${Date.now()}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
+    const expectedDate = body.expectedDate ?? body.expectedDeliveryDate ?? body.expected_delivery_date ?? null;
+    const orderDate = body.orderDate || body.order_date || now.split('T')[0];
 
-    let insertedPo = false;
-    try {
-      await db.prepare(
-        `INSERT INTO purchase_orders (id, po_number, supplier_id, order_date, expected_date, expected_delivery_date, status, total_amount, notes, created_by, tenant_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).bind(
-        id,
-        poNumber,
-        body.supplierId,
-        body.orderDate || now.split('T')[0],
-        expectedDate,
-        expectedDate,
-        'draft',
-        totalAmount,
-        body.notes || null,
-        user.id,
-        effectiveTenant,
-        now,
-        now
-      ).run();
-      insertedPo = true;
-      await db.prepare('UPDATE purchase_orders SET total = ? WHERE id = ?').bind(totalAmount, id).run().catch(() => {});
-    } catch (err) {
-      if (effectiveTenant !== 'default') throw err;
-      insertedPo = false;
-    }
-    if (!insertedPo) {
-      if (effectiveTenant !== 'default') {
+    const poCols = await getTableColumns(db, 'purchase_orders');
+    const poiCols = await getTableColumns(db, 'purchase_order_items');
+
+    const buildPoInsertFromCols = (cols: Set<string>): CanonicalD1Statement | null => {
+      if (cols.size === 0) return null;
+      if (effectiveTenant !== 'default' && !cols.has('tenant_id')) {
         throw new Error('Failed to insert tenant-scoped purchase order');
       }
-      try {
-        await db.prepare(
-          `INSERT INTO purchase_orders (id, po_number, supplier_id, order_date, expected_date, expected_delivery_date, status, total_amount, notes, created_by, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(
-          id,
-          poNumber,
-          body.supplierId,
-          body.orderDate || now.split('T')[0],
-          expectedDate,
-          expectedDate,
-          'draft',
-          totalAmount,
-          body.notes || null,
-          user.id,
-          now,
-          now
-        ).run();
-      } catch {
-        try {
-          await db.prepare(
-            `INSERT INTO purchase_orders (id, supplier_id, order_date, expected_date, status, notes, created_by, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).bind(
-            id,
-            body.supplierId,
-            body.orderDate || now.split('T')[0],
-            expectedDate,
-            'draft',
-            body.notes || null,
-            user.id,
-            now,
-            now
-          ).run();
-        } catch {
-          // Fallback for minimal default-tenant schema
-        }
-      }
-    }
+      const fieldVals: Array<[string, unknown]> = [
+        ['id', id],
+        ['po_number', poNumber],
+        ['supplier_id', body.supplierId],
+        ['order_date', orderDate],
+        ['expected_date', expectedDate],
+        ['expected_delivery_date', expectedDate],
+        ['status', 'draft'],
+        ['subtotal', subtotalAmount],
+        ['tax', taxAmount],
+        ['tax_amount', taxAmount],
+        ['shipping', shippingCost],
+        ['shipping_cost', shippingCost],
+        ['total', grandTotalAmount],
+        ['total_amount', grandTotalAmount],
+        ['notes', body.notes || null],
+        ['created_by', user.id],
+        ['tenant_id', effectiveTenant],
+        ['created_at', now],
+        ['updated_at', now],
+      ].filter(([col]) => cols.has(String(col))) as Array<[string, unknown]>;
+      const colNames = fieldVals.map(([col]) => col);
+      const placeholders = colNames.map(() => '?').join(', ');
+      const values = fieldVals.map(([, v]) => v);
+      return db
+        .prepare(`INSERT INTO purchase_orders (${colNames.join(', ')}) VALUES (${placeholders})`)
+        .bind(...values) as unknown as CanonicalD1Statement;
+    };
 
-    for (const resolvedItem of resolvedItemsToInsert) {
-      const itemRand = new Uint8Array(4);
-      crypto.getRandomValues(itemRand);
-      const itemId = `poi_${Date.now()}_${Array.from(itemRand, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+    const buildPoiInsertFromCols = (
+      cols: Set<string>,
+      resolvedItem: { ingredientId: string; quantity: number; unitCost: number; totalCost: number }
+    ): CanonicalD1Statement | null => {
+      if (cols.size === 0) return null;
+      const itemId = `poi_${crypto.randomUUID()}`;
+      const fieldVals: Array<[string, unknown]> = [
+        ['id', itemId],
+        ['purchase_order_id', id],
+        ['po_id', id],
+        ['ingredient_id', resolvedItem.ingredientId],
+        ['quantity', resolvedItem.quantity],
+        ['unit_cost', resolvedItem.unitCost],
+        ['unit_price', resolvedItem.unitCost],
+        ['total_cost', resolvedItem.totalCost],
+        ['total_price', resolvedItem.totalCost],
+        ['received_quantity', 0],
+        ['created_at', now],
+        ['tenant_id', effectiveTenant],
+      ].filter(([col]) => cols.has(String(col))) as Array<[string, unknown]>;
+      const colNames = fieldVals.map(([col]) => col);
+      const placeholders = colNames.map(() => '?').join(', ');
+      const values = fieldVals.map(([, v]) => v);
+      return db
+        .prepare(`INSERT INTO purchase_order_items (${colNames.join(', ')}) VALUES (${placeholders})`)
+        .bind(...values) as unknown as CanonicalD1Statement;
+    };
 
-      try {
-        await db.prepare(
-          `INSERT INTO purchase_order_items (id, purchase_order_id, po_id, ingredient_id, quantity, unit_cost, unit_price, total_cost, total_price, created_at, tenant_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(
-          itemId,
-          id,
-          id,
-          resolvedItem.ingredientId,
-          resolvedItem.quantity,
-          resolvedItem.unitCost,
-          resolvedItem.unitCost,
-          resolvedItem.totalCost,
-          resolvedItem.totalCost,
-          now,
-          effectiveTenant
-        ).run();
-      } catch {
-        try {
-          await db.prepare(
-            `INSERT INTO purchase_order_items (id, purchase_order_id, po_id, ingredient_id, quantity, unit_cost, unit_price, total_cost, total_price, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).bind(
-            itemId,
-            id,
-            id,
-            resolvedItem.ingredientId,
-            resolvedItem.quantity,
-            resolvedItem.unitCost,
-            resolvedItem.unitCost,
-            resolvedItem.totalCost,
-            resolvedItem.totalCost,
-            now
-          ).run();
-          await db.prepare('UPDATE purchase_order_items SET tenant_id = ? WHERE id = ?').bind(effectiveTenant, itemId).run().catch(() => {});
-        } catch {
-          try {
-            await db.prepare(
-              `INSERT INTO purchase_order_items (id, purchase_order_id, po_id, ingredient_id, quantity, unit_cost, unit_price, total_price, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-            ).bind(
-              itemId,
-              id,
-              id,
-              resolvedItem.ingredientId,
-              resolvedItem.quantity,
-              resolvedItem.unitCost,
-              resolvedItem.unitCost,
-              resolvedItem.totalCost,
-              now
-            ).run();
-            await db.prepare('UPDATE purchase_order_items SET tenant_id = ? WHERE id = ?').bind(effectiveTenant, itemId).run().catch(() => {});
-          } catch {
-            try {
-              await db.prepare(
+    const introspectedPoStmt = buildPoInsertFromCols(poCols);
+    const introspectedPoiStmts =
+      poiCols.size > 0
+        ? resolvedItemsToInsert
+            .map((it) => buildPoiInsertFromCols(poiCols, it))
+            .filter((s): s is CanonicalD1Statement => Boolean(s))
+        : [];
+
+    if (introspectedPoStmt && introspectedPoiStmts.length === resolvedItemsToInsert.length) {
+      await runAtomicBatch(db as unknown as CanonicalD1Database, [introspectedPoStmt, ...introspectedPoiStmts]);
+    } else {
+      const poVariants: Array<{ requireDefault?: boolean; build: () => CanonicalD1Statement }> = [
+        {
+          build: () =>
+            db
+              .prepare(
+                `INSERT INTO purchase_orders (id, po_number, supplier_id, order_date, expected_delivery_date, status, subtotal, tax, shipping, total, notes, created_by, tenant_id, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              )
+              .bind(id, poNumber, body.supplierId, orderDate, expectedDate, 'draft', subtotalAmount, taxAmount, shippingCost, grandTotalAmount, body.notes || null, user.id, effectiveTenant, now, now) as unknown as CanonicalD1Statement,
+        },
+        {
+          build: () =>
+            db
+              .prepare(
+                `INSERT INTO purchase_orders (id, po_number, supplier_id, order_date, expected_date, expected_delivery_date, status, total_amount, notes, created_by, tenant_id, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              )
+              .bind(id, poNumber, body.supplierId, orderDate, expectedDate, expectedDate, 'draft', grandTotalAmount, body.notes || null, user.id, effectiveTenant, now, now) as unknown as CanonicalD1Statement,
+        },
+        {
+          build: () =>
+            db
+              .prepare(
+                `INSERT INTO purchase_orders (id, po_number, supplier_id, order_date, expected_date, status, total_amount, notes, created_by, tenant_id, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              )
+              .bind(id, poNumber, body.supplierId, orderDate, expectedDate, 'draft', grandTotalAmount, body.notes || null, user.id, effectiveTenant, now, now) as unknown as CanonicalD1Statement,
+        },
+        {
+          requireDefault: true,
+          build: () =>
+            db
+              .prepare(
+                `INSERT INTO purchase_orders (id, po_number, supplier_id, order_date, expected_date, expected_delivery_date, status, total_amount, notes, created_by, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              )
+              .bind(id, poNumber, body.supplierId, orderDate, expectedDate, expectedDate, 'draft', grandTotalAmount, body.notes || null, user.id, now, now) as unknown as CanonicalD1Statement,
+        },
+        {
+          requireDefault: true,
+          build: () =>
+            db
+              .prepare(
+                `INSERT INTO purchase_orders (id, supplier_id, order_date, expected_date, status, notes, created_by, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              )
+              .bind(id, body.supplierId, orderDate, expectedDate, 'draft', body.notes || null, user.id, now, now) as unknown as CanonicalD1Statement,
+        },
+      ].filter((v) => !v.requireDefault || effectiveTenant === 'default');
+
+      type PoiLineInput = { ingredientId: string; quantity: number; unitCost: number; totalCost: number };
+      const allPoiVariants: Array<{
+        requireDefault?: boolean;
+        build: (it: PoiLineInput) => CanonicalD1Statement;
+      }> = [
+        {
+          build: (it: PoiLineInput) =>
+            db
+              .prepare(
+                `INSERT INTO purchase_order_items (id, purchase_order_id, ingredient_id, quantity, unit_price, total_price, tenant_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)`
+              )
+              .bind(`poi_${crypto.randomUUID()}`, id, it.ingredientId, it.quantity, it.unitCost, it.totalCost, effectiveTenant) as unknown as CanonicalD1Statement,
+        },
+        {
+          build: (it: PoiLineInput) =>
+            db
+              .prepare(
+                `INSERT INTO purchase_order_items (id, purchase_order_id, po_id, ingredient_id, quantity, unit_cost, unit_price, total_cost, total_price, created_at, tenant_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              )
+              .bind(`poi_${crypto.randomUUID()}`, id, id, it.ingredientId, it.quantity, it.unitCost, it.unitCost, it.totalCost, it.totalCost, now, effectiveTenant) as unknown as CanonicalD1Statement,
+        },
+        {
+          build: (it: PoiLineInput) =>
+            db
+              .prepare(
+                `INSERT INTO purchase_order_items (id, purchase_order_id, po_id, ingredient_id, quantity, unit_cost, unit_price, total_cost, total_price, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              )
+              .bind(`poi_${crypto.randomUUID()}`, id, id, it.ingredientId, it.quantity, it.unitCost, it.unitCost, it.totalCost, it.totalCost, now) as unknown as CanonicalD1Statement,
+        },
+        {
+          build: (it: PoiLineInput) =>
+            db
+              .prepare(
                 `INSERT INTO purchase_order_items (id, purchase_order_id, ingredient_id, quantity, unit_price, total_price)
                  VALUES (?, ?, ?, ?, ?, ?)`
-              ).bind(
-                itemId,
-                id,
-                resolvedItem.ingredientId,
-                resolvedItem.quantity,
-                resolvedItem.unitCost,
-                resolvedItem.totalCost
-              ).run();
-              await db.prepare('UPDATE purchase_order_items SET tenant_id = ? WHERE id = ?').bind(effectiveTenant, itemId).run().catch(() => {});
-            } catch (err) {
-              if (effectiveTenant !== 'default') throw err;
-              try {
-                await db.prepare(
-                  `INSERT INTO purchase_order_items (id, purchase_order_id, ingredient_id, quantity, unit_cost, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?)`
-                ).bind(itemId, id, resolvedItem.ingredientId, resolvedItem.quantity, resolvedItem.unitCost, now).run();
-                await db.prepare('UPDATE purchase_order_items SET tenant_id = ? WHERE id = ?').bind(effectiveTenant, itemId).run().catch(() => {});
-              } catch {
-                // Fallback for minimal default-tenant schema
-              }
-            }
+              )
+              .bind(`poi_${crypto.randomUUID()}`, id, it.ingredientId, it.quantity, it.unitCost, it.totalCost) as unknown as CanonicalD1Statement,
+        },
+        {
+          requireDefault: true,
+          build: (it: PoiLineInput) =>
+            db
+              .prepare(
+                `INSERT INTO purchase_order_items (id, purchase_order_id, ingredient_id, quantity, unit_cost, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?)`
+              )
+              .bind(`poi_${crypto.randomUUID()}`, id, it.ingredientId, it.quantity, it.unitCost, now) as unknown as CanonicalD1Statement,
+        },
+      ];
+      const poiVariants = allPoiVariants.filter((v) => !v.requireDefault || effectiveTenant === 'default');
+
+      let poIdx = 0;
+      let poiIdx = 0;
+      let created = false;
+      let lastErr: unknown = null;
+      while (poIdx < poVariants.length && poiIdx < poiVariants.length) {
+        try {
+          const stmts: CanonicalD1Statement[] = [
+            poVariants[poIdx].build(),
+            ...resolvedItemsToInsert.map((it) => poiVariants[poiIdx].build(it)),
+          ];
+          await runAtomicBatch(db as unknown as CanonicalD1Database, stmts);
+          created = true;
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (!isSchemaCompatError(err)) {
+            throw err;
+          }
+          const msg = String((err as Error)?.message ?? err ?? '').toLowerCase();
+          if (msg.includes('purchase_order_items')) {
+            poiIdx++;
+          } else if (msg.includes('purchase_orders')) {
+            poIdx++;
+          } else if (poiIdx + 1 < poiVariants.length) {
+            poiIdx++;
+          } else {
+            poIdx++;
+            poiIdx = 0;
           }
         }
+      }
+      if (!created) {
+        throw lastErr instanceof Error ? lastErr : new Error('Failed to create purchase order');
       }
     }
 
@@ -1246,10 +1242,15 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
         id,
         po_number: poNumber,
         supplier_id: body.supplierId,
-        order_date: body.orderDate || now.split('T')[0],
+        order_date: orderDate,
         expected_date: expectedDate,
+        expected_delivery_date: expectedDate,
         status: 'draft',
-        total_amount: totalAmount,
+        subtotal: subtotalAmount,
+        tax: taxAmount,
+        shipping: shippingCost,
+        total: grandTotalAmount,
+        total_amount: grandTotalAmount,
         notes: body.notes || null,
         items: body.items,
         created_at: now,
@@ -1299,14 +1300,24 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
         return c.json({ success: false, error: 'Purchase order items cannot be empty' }, 400);
       }
     }
-    const rawShippingCost = body.shippingCost !== undefined ? body.shippingCost : body.shipping_cost;
+    const rawShippingCost =
+      body.shippingCost !== undefined
+        ? body.shippingCost
+        : body.shipping_cost !== undefined
+          ? body.shipping_cost
+          : body.shipping;
     if (
       rawShippingCost !== undefined &&
       (typeof rawShippingCost !== 'number' || !Number.isFinite(rawShippingCost) || rawShippingCost < 0)
     ) {
       return c.json({ success: false, error: 'Invalid shippingCost: must be a non-negative finite number' }, 400);
     }
-    const rawTaxAmount = body.taxAmount !== undefined ? body.taxAmount : body.tax_amount;
+    const rawTaxAmount =
+      body.taxAmount !== undefined
+        ? body.taxAmount
+        : body.tax_amount !== undefined
+          ? body.tax_amount
+          : body.tax;
     if (
       rawTaxAmount !== undefined &&
       (typeof rawTaxAmount !== 'number' || !Number.isFinite(rawTaxAmount) || rawTaxAmount < 0)
@@ -1314,7 +1325,7 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
       return c.json({ success: false, error: 'Invalid taxAmount: must be a non-negative finite number' }, 400);
     }
 
-    if (currentStatus === 'partially_received' && body.items !== undefined) {
+    if ((currentStatus === 'partially_received' || currentStatus === 'partial') && body.items !== undefined) {
       return c.json(
         {
           success: false,
@@ -1326,9 +1337,11 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
     }
 
     const effectiveTenant = await resolvePurchaseOrderConcreteTenant(db, existing, tenantId);
+    const poCols = await getTableColumns(db, 'purchase_orders');
+    const poiCols = await getTableColumns(db, 'purchase_order_items');
 
     const updates: string[] = [];
-    const params: (string | number)[] = [];
+    const params: (string | number | null)[] = [];
 
     if (body.supplierId !== undefined) {
       let supplier: any = null;
@@ -1346,7 +1359,27 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
       updates.push('supplier_id = ?');
       params.push(body.supplierId);
     }
-    if (body.expectedDate !== undefined) { updates.push('expected_date = ?'); params.push(body.expectedDate); }
+    const expectedDateVal =
+      body.expectedDate !== undefined
+        ? body.expectedDate
+        : body.expectedDeliveryDate !== undefined
+          ? body.expectedDeliveryDate
+          : body.expected_delivery_date;
+    if (expectedDateVal !== undefined) {
+      if (poCols.size > 0) {
+        if (poCols.has('expected_delivery_date')) {
+          updates.push('expected_delivery_date = ?');
+          params.push(expectedDateVal);
+        }
+        if (poCols.has('expected_date')) {
+          updates.push('expected_date = ?');
+          params.push(expectedDateVal);
+        }
+      } else {
+        updates.push('expected_date = ?');
+        params.push(expectedDateVal);
+      }
+    }
     if (body.status !== undefined) {
       if (body.status === 'received' || (body.status === 'partially_received' && currentStatus !== 'partially_received')) {
         return c.json({ success: false, error: 'Use the receive endpoint to mark a purchase order as received' }, 400);
@@ -1372,32 +1405,23 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
       updates.push('status = ?');
       params.push(body.status);
     }
-    if (body.notes !== undefined) { updates.push('notes = ?'); params.push(body.notes); }
-
-    if (updates.length > 0) {
-      updates.push('updated_at = ?');
-      params.push(now);
-      params.push(id);
-
-      try {
-        await db.prepare(
-          `UPDATE purchase_orders SET ${updates.join(', ')} WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
-        ).bind(...params, effectiveTenant).run();
-      } catch (err) {
-        if (effectiveTenant !== 'default') throw err;
-        await db.prepare(`UPDATE purchase_orders SET ${updates.join(', ')} WHERE id = ?`).bind(...params).run();
-      }
+    if (body.notes !== undefined) {
+      updates.push('notes = ?');
+      params.push(body.notes);
     }
+
+    let resolvedPatchItems: Array<{
+      ingredientId: string;
+      quantity: number;
+      unitCost: number;
+      totalCost: number;
+    }> | null = null;
+    let recalculatedSubtotal: number | null = null;
 
     if (body.items) {
       const seenPatchIngredients = new Set<string>();
-      const resolvedPatchItems: Array<{
-        ingredientId: string;
-        quantity: number;
-        unitCost: number;
-        totalCost: number;
-      }> = [];
-      let recalculatedTotal = 0;
+      resolvedPatchItems = [];
+      let itemsTotal = 0;
 
       for (const item of body.items) {
         const ingKey = String(item.ingredientId || '').trim();
@@ -1431,7 +1455,7 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
           return c.json({ success: false, error: `Invalid quantity for ingredient ${item.ingredientId}` }, 400);
         }
         const itemTotal = quantity * unitCost;
-        recalculatedTotal += itemTotal;
+        itemsTotal += itemTotal;
         resolvedPatchItems.push({
           ingredientId: item.ingredientId,
           quantity,
@@ -1439,116 +1463,217 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
           totalCost: itemTotal,
         });
       }
+      recalculatedSubtotal = itemsTotal;
+    }
 
-      try {
-        await db
-          .prepare(
-            "DELETE FROM purchase_order_items WHERE purchase_order_id = ? AND (tenant_id = ? OR tenant_id IS NULL OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)"
-          )
-          .bind(id, effectiveTenant, effectiveTenant)
-          .run();
-      } catch {
-        await db.prepare('DELETE FROM purchase_order_items WHERE purchase_order_id = ?').bind(id).run();
+    const existingShipping = Number(existing.shipping ?? existing.shipping_cost ?? 0);
+    const existingTax = Number(existing.tax ?? existing.tax_amount ?? 0);
+    const nextShipping = rawShippingCost !== undefined ? Number(rawShippingCost) : existingShipping;
+    const nextTax = rawTaxAmount !== undefined ? Number(rawTaxAmount) : existingTax;
+
+    if (rawShippingCost !== undefined) {
+      if (poCols.size > 0) {
+        if (poCols.has('shipping')) {
+          updates.push('shipping = ?');
+          params.push(nextShipping);
+        }
+        if (poCols.has('shipping_cost')) {
+          updates.push('shipping_cost = ?');
+          params.push(nextShipping);
+        }
+      } else {
+        updates.push('shipping = ?');
+        params.push(nextShipping);
       }
+    }
+    if (rawTaxAmount !== undefined) {
+      if (poCols.size > 0) {
+        if (poCols.has('tax')) {
+          updates.push('tax = ?');
+          params.push(nextTax);
+        }
+        if (poCols.has('tax_amount')) {
+          updates.push('tax_amount = ?');
+          params.push(nextTax);
+        }
+      } else {
+        updates.push('tax = ?');
+        params.push(nextTax);
+      }
+    }
 
-      for (const resolvedItem of resolvedPatchItems) {
-        const itemRand = new Uint8Array(4);
-        crypto.getRandomValues(itemRand);
-        const itemId = `poi_${Date.now()}_${Array.from(itemRand, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+    const totalChanged = recalculatedSubtotal !== null || rawShippingCost !== undefined || rawTaxAmount !== undefined;
+    if (totalChanged) {
+      const effectiveSubtotal =
+        recalculatedSubtotal !== null
+          ? recalculatedSubtotal
+          : existing.subtotal !== undefined && existing.subtotal !== null
+            ? Number(existing.subtotal)
+            : Math.max(0, Number(existing.total ?? existing.total_amount ?? 0) - existingShipping - existingTax);
+      const nextGrandTotal = Math.max(0, effectiveSubtotal + nextShipping + nextTax);
 
-        try {
-          await db.prepare(
+      if (poCols.size > 0) {
+        if (poCols.has('subtotal')) {
+          updates.push('subtotal = ?');
+          params.push(effectiveSubtotal);
+        }
+        if (poCols.has('total')) {
+          updates.push('total = ?');
+          params.push(nextGrandTotal);
+        }
+        if (poCols.has('total_amount')) {
+          updates.push('total_amount = ?');
+          params.push(nextGrandTotal);
+        }
+      } else {
+        updates.push('total_amount = ?');
+        params.push(nextGrandTotal);
+      }
+    }
+
+    // Build atomic PATCH statements (header update + optional delete/re-insert of items)
+    const buildPatchPoiStmt = (
+      resolvedItem: { ingredientId: string; quantity: number; unitCost: number; totalCost: number },
+      variant: 'cols' | 'canonical_tenant' | 'dual_tenant' | 'dual' | 'canonical' | 'minimal'
+    ): CanonicalD1Statement => {
+      const itemId = `poi_${crypto.randomUUID()}`;
+      if (variant === 'cols' && poiCols.size > 0) {
+        const fieldVals: Array<[string, unknown]> = [
+          ['id', itemId],
+          ['purchase_order_id', id],
+          ['po_id', id],
+          ['ingredient_id', resolvedItem.ingredientId],
+          ['quantity', resolvedItem.quantity],
+          ['unit_cost', resolvedItem.unitCost],
+          ['unit_price', resolvedItem.unitCost],
+          ['total_cost', resolvedItem.totalCost],
+          ['total_price', resolvedItem.totalCost],
+          ['received_quantity', 0],
+          ['created_at', now],
+          ['tenant_id', effectiveTenant],
+        ].filter(([col]) => poiCols.has(String(col))) as Array<[string, unknown]>;
+        return db
+          .prepare(`INSERT INTO purchase_order_items (${fieldVals.map(([c]) => c).join(', ')}) VALUES (${fieldVals.map(() => '?').join(', ')})`)
+          .bind(...fieldVals.map(([, v]) => v)) as unknown as CanonicalD1Statement;
+      }
+      if (variant === 'canonical_tenant') {
+        return db
+          .prepare(
+            `INSERT INTO purchase_order_items (id, purchase_order_id, ingredient_id, quantity, unit_price, total_price, tenant_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(itemId, id, resolvedItem.ingredientId, resolvedItem.quantity, resolvedItem.unitCost, resolvedItem.totalCost, effectiveTenant) as unknown as CanonicalD1Statement;
+      }
+      if (variant === 'dual_tenant') {
+        return db
+          .prepare(
             `INSERT INTO purchase_order_items (id, purchase_order_id, po_id, ingredient_id, quantity, unit_cost, unit_price, total_cost, total_price, created_at, tenant_id)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).bind(
-            itemId,
-            id,
-            id,
-            resolvedItem.ingredientId,
-            resolvedItem.quantity,
-            resolvedItem.unitCost,
-            resolvedItem.unitCost,
-            resolvedItem.totalCost,
-            resolvedItem.totalCost,
-            now,
-            effectiveTenant
-          ).run();
-        } catch {
+          )
+          .bind(itemId, id, id, resolvedItem.ingredientId, resolvedItem.quantity, resolvedItem.unitCost, resolvedItem.unitCost, resolvedItem.totalCost, resolvedItem.totalCost, now, effectiveTenant) as unknown as CanonicalD1Statement;
+      }
+      if (variant === 'dual') {
+        return db
+          .prepare(
+            `INSERT INTO purchase_order_items (id, purchase_order_id, po_id, ingredient_id, quantity, unit_cost, unit_price, total_cost, total_price, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(itemId, id, id, resolvedItem.ingredientId, resolvedItem.quantity, resolvedItem.unitCost, resolvedItem.unitCost, resolvedItem.totalCost, resolvedItem.totalCost, now) as unknown as CanonicalD1Statement;
+      }
+      if (variant === 'canonical') {
+        return db
+          .prepare(
+            `INSERT INTO purchase_order_items (id, purchase_order_id, ingredient_id, quantity, unit_price, total_price)
+             VALUES (?, ?, ?, ?, ?, ?)`
+          )
+          .bind(itemId, id, resolvedItem.ingredientId, resolvedItem.quantity, resolvedItem.unitCost, resolvedItem.totalCost) as unknown as CanonicalD1Statement;
+      }
+      return db
+        .prepare(
+          `INSERT INTO purchase_order_items (id, purchase_order_id, ingredient_id, quantity, unit_cost, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        )
+        .bind(itemId, id, resolvedItem.ingredientId, resolvedItem.quantity, resolvedItem.unitCost, now) as unknown as CanonicalD1Statement;
+    };
+
+    const hasHeaderUpdates = updates.length > 0;
+    const hasItemUpdates = Boolean(resolvedPatchItems && resolvedPatchItems.length > 0);
+    if (hasHeaderUpdates || hasItemUpdates) {
+      const headerSetSql = hasHeaderUpdates ? `${updates.join(', ')}, updated_at = ?` : '';
+      const headerParams = hasHeaderUpdates ? [...params, now, id] : [];
+      const poiVariantsToTry: Array<'cols' | 'canonical_tenant' | 'dual_tenant' | 'dual' | 'canonical' | 'minimal'> =
+        poiCols.size > 0
+          ? ['cols']
+          : effectiveTenant === 'default'
+            ? ['canonical_tenant', 'dual_tenant', 'dual', 'canonical', 'minimal']
+            : ['canonical_tenant', 'dual_tenant', 'dual', 'canonical'];
+
+      const scopedOptions = poCols.size > 0
+        ? [poCols.has('tenant_id')]
+        : effectiveTenant === 'default'
+          ? [true, false]
+          : [true];
+
+      let patched = false;
+      let lastPatchErr: unknown = null;
+      for (const scoped of scopedOptions) {
+        if (!scoped && effectiveTenant !== 'default') continue;
+        for (const poiVariant of poiVariantsToTry) {
+          const stmts: CanonicalD1Statement[] = [];
+          if (hasHeaderUpdates) {
+            if (scoped) {
+              stmts.push(
+                db
+                  .prepare(
+                    `UPDATE purchase_orders SET ${headerSetSql} WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+                  )
+                  .bind(...headerParams, effectiveTenant) as unknown as CanonicalD1Statement
+              );
+            } else {
+              stmts.push(
+                db
+                  .prepare(`UPDATE purchase_orders SET ${headerSetSql} WHERE id = ?`)
+                  .bind(...headerParams) as unknown as CanonicalD1Statement
+              );
+            }
+          }
+          if (hasItemUpdates && resolvedPatchItems) {
+            const deleteHasTenant = poiCols.size > 0 ? poiCols.has('tenant_id') : scoped;
+            if (deleteHasTenant) {
+              stmts.push(
+                db
+                  .prepare(
+                    "DELETE FROM purchase_order_items WHERE purchase_order_id = ? AND (tenant_id = ? OR tenant_id IS NULL OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)"
+                  )
+                  .bind(id, effectiveTenant, effectiveTenant) as unknown as CanonicalD1Statement
+              );
+            } else {
+              stmts.push(
+                db
+                  .prepare('DELETE FROM purchase_order_items WHERE purchase_order_id = ?')
+                  .bind(id) as unknown as CanonicalD1Statement
+              );
+            }
+            for (const item of resolvedPatchItems) {
+              stmts.push(buildPatchPoiStmt(item, poiVariant));
+            }
+          }
+
           try {
-            await db.prepare(
-              `INSERT INTO purchase_order_items (id, purchase_order_id, po_id, ingredient_id, quantity, unit_cost, unit_price, total_cost, total_price, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-            ).bind(
-              itemId,
-              id,
-              id,
-              resolvedItem.ingredientId,
-              resolvedItem.quantity,
-              resolvedItem.unitCost,
-              resolvedItem.unitCost,
-              resolvedItem.totalCost,
-              resolvedItem.totalCost,
-              now
-            ).run();
-            await db.prepare('UPDATE purchase_order_items SET tenant_id = ? WHERE id = ?').bind(effectiveTenant, itemId).run().catch(() => {});
-          } catch {
-            try {
-              await db.prepare(
-                `INSERT INTO purchase_order_items (id, purchase_order_id, po_id, ingredient_id, quantity, unit_cost, unit_price, total_price, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-              ).bind(
-                itemId,
-                id,
-                id,
-                resolvedItem.ingredientId,
-                resolvedItem.quantity,
-                resolvedItem.unitCost,
-                resolvedItem.unitCost,
-                resolvedItem.totalCost,
-                now
-              ).run();
-              await db.prepare('UPDATE purchase_order_items SET tenant_id = ? WHERE id = ?').bind(effectiveTenant, itemId).run().catch(() => {});
-            } catch {
-              try {
-                await db.prepare(
-                  `INSERT INTO purchase_order_items (id, purchase_order_id, ingredient_id, quantity, unit_price, total_price)
-                   VALUES (?, ?, ?, ?, ?, ?)`
-                ).bind(
-                  itemId,
-                  id,
-                  resolvedItem.ingredientId,
-                  resolvedItem.quantity,
-                  resolvedItem.unitCost,
-                  resolvedItem.totalCost
-                ).run();
-                await db.prepare('UPDATE purchase_order_items SET tenant_id = ? WHERE id = ?').bind(effectiveTenant, itemId).run().catch(() => {});
-              } catch (err) {
-                if (effectiveTenant !== 'default') throw err;
-                await db.prepare(
-                  `INSERT INTO purchase_order_items (id, purchase_order_id, ingredient_id, quantity, unit_cost, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?)`
-                ).bind(itemId, id, resolvedItem.ingredientId, resolvedItem.quantity, resolvedItem.unitCost, now).run();
-                await db.prepare('UPDATE purchase_order_items SET tenant_id = ? WHERE id = ?').bind(effectiveTenant, itemId).run().catch(() => {});
-              }
+            await runAtomicBatch(db as unknown as CanonicalD1Database, stmts);
+            patched = true;
+            break;
+          } catch (err) {
+            lastPatchErr = err;
+            if (!isSchemaCompatError(err)) {
+              throw err;
             }
           }
         }
+        if (patched) break;
       }
-
-      try {
-        await db.prepare(
-          "UPDATE purchase_orders SET total_amount = ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-        ).bind(recalculatedTotal, now, id, effectiveTenant).run();
-        await db.prepare('UPDATE purchase_orders SET total = ? WHERE id = ?').bind(recalculatedTotal, id).run().catch(() => {});
-      } catch (err) {
-        if (effectiveTenant !== 'default') throw err;
-        try {
-          await db.prepare('UPDATE purchase_orders SET total_amount = ?, updated_at = ? WHERE id = ?')
-            .bind(recalculatedTotal, now, id).run();
-        } catch {
-          await db.prepare('UPDATE purchase_orders SET total = ?, updated_at = ? WHERE id = ?')
-            .bind(recalculatedTotal, now, id).run().catch(() => {});
-        }
+      if (!patched && lastPatchErr) {
+        throw lastPatchErr;
       }
     }
 
@@ -1563,7 +1688,7 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
 
   // POST /api/inventory/purchase-orders/{id}/receive - Receive purchase order items
   app.openapi(InventoryRoutes.purchaseOrders.receive as any, async (c: any) => {
-    const auth = await verifyPurchaseOrderAccess(c, PO_MUTATION_ROLES);
+    const auth = await verifyPurchaseOrderAccess(c, PO_RECEIVE_ROLES);
     if (auth.errorResponse) return auth.errorResponse;
     const user = auth.user;
 
@@ -1573,7 +1698,9 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
       return c.json({ success: false, error: 'Cross-tenant access denied', code: 'FORBIDDEN' }, 403);
     }
     const { id } = c.req.valid('param');
-    const body = c.req.valid('json');
+    const rawReceiveBody = await c.req.json().catch(() => ({}));
+    const validReceiveBody = c.req.valid('json');
+    const body = { ...(rawReceiveBody && typeof rawReceiveBody === 'object' ? rawReceiveBody : {}), ...validReceiveBody };
     const now = new Date().toISOString();
 
     const existing = (await db.prepare('SELECT * FROM purchase_orders WHERE id = ?').bind(id).first().catch(() => null)) as any;
@@ -1582,11 +1709,56 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
     }
     const effectiveTenant = await resolvePurchaseOrderConcreteTenant(db, existing, tenantId);
 
-    if (existing.status === 'received') {
-      return c.json({ success: false, error: 'Purchase order already received' }, 409);
+    if (existing.status === 'draft') {
+      return c.json(
+        {
+          success: false,
+          error: 'Cannot receive draft purchase order. Submit or order the purchase order before receiving.',
+          code: 'DRAFT_PURCHASE_ORDER',
+        },
+        409
+      );
     }
     if (existing.status === 'cancelled') {
       return c.json({ success: false, error: 'Cannot receive cancelled purchase order' }, 409);
+    }
+
+    const rawReceiptKey = String(
+      c.req.header('Idempotency-Key') ||
+        c.req.header('idempotency-key') ||
+        body.idempotencyKey ||
+        body.idempotency_key ||
+        body.receiptKey ||
+        body.receipt_key ||
+        ''
+    ).trim();
+
+    // Early idempotency check must run before terminal-status and over-receive guards
+    // so retrying a completed or partial receipt with the same key returns 200 idempotently.
+    if (rawReceiptKey) {
+      const exactPrefix = `${id}:${rawReceiptKey}`;
+      const likePrefix = `${escapeLikePattern(exactPrefix)}:%`;
+      let existingReceipt: Record<string, unknown> | null = null;
+      try {
+        existingReceipt = await db
+          .prepare(
+            "SELECT id FROM stock_movements WHERE (receipt_key = ? OR receipt_key LIKE ? ESCAPE '\\') AND reference_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
+          )
+          .bind(exactPrefix, likePrefix, id, effectiveTenant)
+          .first<Record<string, unknown>>();
+      } catch {
+        existingReceipt = null;
+      }
+      if (existingReceipt) {
+        const po = (await db.prepare('SELECT * FROM purchase_orders WHERE id = ?').bind(id).first()) as any;
+        const items = await fetchTenantScopedPoItems(db, id, effectiveTenant);
+        if (po) po.items = items;
+        return c.json({ success: true, data: po, idempotent: true });
+      }
+    }
+
+    if (existing.status === 'received') {
+      return c.json({ success: false, error: 'Purchase order already received' }, 409);
     }
 
     let poItems: Array<Record<string, unknown>> = [];
@@ -1602,7 +1774,7 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
       try {
         const poItemsRes = await db
           .prepare(
-            'SELECT id, ingredient_id, quantity, received_quantity, tenant_id FROM purchase_order_items WHERE purchase_order_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), \'\'), ?) = ?'
+            'SELECT id, ingredient_id, quantity, unit_cost, received_quantity, tenant_id FROM purchase_order_items WHERE purchase_order_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), \'\'), ?) = ?'
           )
           .bind(id, effectiveTenant, effectiveTenant)
           .all();
@@ -1611,25 +1783,44 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
         try {
           const poItemsRes = await db
             .prepare(
-              'SELECT id, ingredient_id, quantity, unit_price, received_quantity FROM purchase_order_items WHERE purchase_order_id = ?'
+              'SELECT id, ingredient_id, quantity, received_quantity, tenant_id FROM purchase_order_items WHERE purchase_order_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), \'\'), ?) = ?'
             )
-            .bind(id)
+            .bind(id, effectiveTenant, effectiveTenant)
             .all();
           poItems = (poItemsRes?.results as Array<Record<string, unknown>> | undefined) || [];
         } catch {
           try {
-            const poItemsRes = await db.prepare('SELECT id, ingredient_id, quantity, received_quantity FROM purchase_order_items WHERE purchase_order_id = ?').bind(id).all();
+            const poItemsRes = await db
+              .prepare(
+                'SELECT id, ingredient_id, quantity, unit_price, received_quantity FROM purchase_order_items WHERE purchase_order_id = ?'
+              )
+              .bind(id)
+              .all();
             poItems = (poItemsRes?.results as Array<Record<string, unknown>> | undefined) || [];
           } catch {
             try {
-              const poItemsRes = await db.prepare('SELECT ingredient_id, quantity FROM purchase_order_items WHERE purchase_order_id = ?').bind(id).all();
+              const poItemsRes = await db
+                .prepare('SELECT id, ingredient_id, quantity, received_quantity FROM purchase_order_items WHERE purchase_order_id = ?')
+                .bind(id)
+                .all();
               poItems = (poItemsRes?.results as Array<Record<string, unknown>> | undefined) || [];
             } catch {
               try {
-                const poItemsRes = await db.prepare('SELECT ingredient_id FROM purchase_order_items WHERE purchase_order_id = ?').bind(id).all();
+                const poItemsRes = await db
+                  .prepare('SELECT ingredient_id, quantity FROM purchase_order_items WHERE purchase_order_id = ?')
+                  .bind(id)
+                  .all();
                 poItems = (poItemsRes?.results as Array<Record<string, unknown>> | undefined) || [];
               } catch {
-                poItems = [];
+                try {
+                  const poItemsRes = await db
+                    .prepare('SELECT ingredient_id FROM purchase_order_items WHERE purchase_order_id = ?')
+                    .bind(id)
+                    .all();
+                  poItems = (poItemsRes?.results as Array<Record<string, unknown>> | undefined) || [];
+                } catch {
+                  poItems = [];
+                }
               }
             }
           }
@@ -1681,6 +1872,10 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
       receiveQty: number;
       ingredient: any;
       usingCanonical: boolean;
+      prevCost: number;
+      receiptUnitCost: number;
+      newCostPerUnit: number;
+      receiptKey: string | null;
     }> = [];
     for (const item of uniqueItems) {
       const receiveQty = Number(item.receivedQuantity ?? item.received_quantity);
@@ -1713,7 +1908,39 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
       if (!ingredient || !(await checkIngredientTenant(db, item.ingredientId, ingredient, effectiveTenant))) {
         return c.json({ success: false, error: `Ingredient ${item.ingredientId} not found` }, 400);
       }
-      resolvedItems.push({ item, orderedItem, receiveQty, ingredient, usingCanonical });
+
+      const prevStock = Number(ingredient.current_stock ?? 0);
+      const prevCost = Number(ingredient.cost_per_unit ?? ingredient.unit_cost ?? ingredient.unit_price ?? 0);
+      const explicitUnitCost =
+        item.unitCost !== undefined && item.unitCost !== null
+          ? Number(item.unitCost)
+          : item.unit_cost !== undefined && item.unit_cost !== null
+            ? Number(item.unit_cost)
+            : null;
+      const orderedUnitCost =
+        orderedItem?.unit_price !== undefined && orderedItem?.unit_price !== null
+          ? Number(orderedItem.unit_price)
+          : orderedItem?.unit_cost !== undefined && orderedItem?.unit_cost !== null
+            ? Number(orderedItem.unit_cost)
+            : null;
+      const receiptUnitCost = explicitUnitCost !== null ? explicitUnitCost : orderedUnitCost !== null ? orderedUnitCost : prevCost;
+      if (!Number.isFinite(receiptUnitCost) || receiptUnitCost < 0) {
+        return c.json({ success: false, error: `Invalid unitCost for ingredient ${item.ingredientId}` }, 400);
+      }
+      const newCostPerUnit = calculateWeightedAverageCost(prevStock, prevCost, receiveQty, receiptUnitCost);
+      const itemReceiptKey = rawReceiptKey ? `${id}:${rawReceiptKey}:${item.ingredientId}` : null;
+
+      resolvedItems.push({
+        item,
+        orderedItem,
+        receiveQty,
+        ingredient,
+        usingCanonical,
+        prevCost,
+        receiptUnitCost,
+        newCostPerUnit,
+        receiptKey: itemReceiptKey,
+      });
     }
 
     if (!resolvedItems.some((r) => r.receiveQty > 0)) {
@@ -1747,24 +1974,25 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
       poItems,
       lines: resolvedItems
         .filter((r) => r.receiveQty > 0)
-        .map(({ item, orderedItem, receiveQty, ingredient, usingCanonical }) => {
-          const rawUnitCost = item.unitCost ?? item.unit_cost ?? orderedItem?.unit_cost ?? orderedItem?.unit_price;
-          return {
-            ingredientId: String(item.ingredientId),
-            receiveQty,
-            unitCost:
-              rawUnitCost !== undefined && rawUnitCost !== null && Number.isFinite(Number(rawUnitCost)) && Number(rawUnitCost) >= 0
-                ? Number(rawUnitCost)
-                : null,
-            orderedItem,
-            ingredient,
-            usingCanonical,
-          };
-        }),
+        .map(({ item, orderedItem, receiveQty, ingredient, usingCanonical, receiptUnitCost, receiptKey }) => ({
+          ingredientId: String(item.ingredientId),
+          receiveQty,
+          unitCost: receiptUnitCost,
+          receiptKey,
+          orderedItem,
+          ingredient,
+          usingCanonical,
+        })),
     });
     try {
       await db.batch(statements);
     } catch (err) {
+      if (rawReceiptKey && isUniqueConstraintError(err)) {
+        const po = (await db.prepare('SELECT * FROM purchase_orders WHERE id = ?').bind(id).first()) as any;
+        const items = await fetchTenantScopedPoItems(db, id, effectiveTenant);
+        if (po) po.items = items;
+        return c.json({ success: true, data: po, idempotent: true });
+      }
       if (RECEIVE_CONFLICT_ERROR.test(String((err as Error)?.message ?? err))) {
         return c.json(
           { success: false, error: 'Concurrent receive conflict: purchase order changed since it was read, reload and retry' },

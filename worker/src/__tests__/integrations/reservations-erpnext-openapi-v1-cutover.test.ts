@@ -846,6 +846,7 @@ describe('Floor Plan, Cal.com Bookings, ERPNext & OpenAPI v1 Cutover (20261029_0
 
     const jwtSecret = 'pilot-production-secret-32chars-minimum!';
     const calSecret = 'cal-webhook-secret-test-32chars!!';
+    const erpWebhookSecret = 'erpnext-webhook-secret-test-32chars!';
     const env = {
       AURA_DB: db,
       DB: db,
@@ -853,6 +854,7 @@ describe('Floor Plan, Cal.com Bookings, ERPNext & OpenAPI v1 Cutover (20261029_0
       STAFF_SESSION_SECRET: jwtSecret,
       JWT_SECRET: jwtSecret,
       CAL_WEBHOOK_SECRET: calSecret,
+      ERPNEXT_WEBHOOK_SECRET: erpWebhookSecret,
       ERPNEXT_MOCK: 'true',
     } as unknown as Env;
 

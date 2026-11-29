@@ -3,12 +3,12 @@
  * Sales order creation, product availability, webhooks.
  */
 
-import { createErpnextClient, createErpnextClientWithKv, ErpnextClient } from '../clients/erpnext-client';
+import { ErpnextClient } from '../clients/erpnext-client';
 import {
-  createErpnextProductClient,
-  createErpnextProductClientWithKv,
+  ErpnextProductClient,
   type ProductEnv,
 } from '../clients/erpnext-product-client';
+import { resolveTenantErpnextClient } from '../lib/erpnext-credentials';
 import { cookieWriteBlockReason, getAuthToken, verifyJWT } from '../lib/jwt';
 import { StaffSessionError, validateStaffSession, type StaffSession } from '../lib/staff-session';
 import { isHQSuperAdmin, resolvePilotStore } from '../middleware/tenant';
@@ -126,19 +126,7 @@ interface _SalesOrderInput { // eslint-disable-line no-unused-vars
 }
 
 async function getClient(env: PosEnv, tenantId?: string): Promise<ErpnextClient | null> {
-  const isNonDefaultTenant = Boolean(tenantId && tenantId !== 'default' && tenantId !== '*');
-  if (env.AUTH_KV && typeof createErpnextClientWithKv === 'function') {
-    const envForKv = isNonDefaultTenant
-      ? { ...env, ERPNEXT_URL: undefined, ERPNEXT_API_KEY: undefined, ERPNEXT_API_SECRET: undefined }
-      : env;
-    const kvClient = await createErpnextClientWithKv(
-      envForKv as unknown as Parameters<typeof createErpnextClientWithKv>[0],
-      tenantId
-    );
-    if (kvClient) return kvClient;
-    if (isNonDefaultTenant) return null;
-  }
-  return createErpnextClient(env);
+  return resolveTenantErpnextClient(env as unknown as Record<string, unknown>, tenantId);
 }
 
 const PRODUCT_SYNC_ALLOWED_ROLES = new Set(['owner', 'admin', 'manager', 'supervisor']);
@@ -326,20 +314,10 @@ async function extractRequestRole(
   };
 }
 
-async function getProductClient(env: PosEnv, tenantId?: string) {
-  const isNonDefaultTenant = Boolean(tenantId && tenantId !== 'default' && tenantId !== '*');
-  if (env.AUTH_KV && typeof createErpnextProductClientWithKv === 'function') {
-    const envForKv = isNonDefaultTenant
-      ? { ...env, ERPNEXT_URL: undefined, ERPNEXT_API_KEY: undefined, ERPNEXT_API_SECRET: undefined }
-      : env;
-    const kvProductClient = await createErpnextProductClientWithKv(
-      envForKv as unknown as Parameters<typeof createErpnextProductClientWithKv>[0],
-      tenantId
-    );
-    if (kvProductClient) return kvProductClient;
-    if (isNonDefaultTenant) return null;
-  }
-  return createErpnextProductClient(env as unknown as ProductEnv);
+async function getProductClient(env: PosEnv, tenantId?: string): Promise<ErpnextProductClient | null> {
+  const client = await resolveTenantErpnextClient(env as unknown as Record<string, unknown>, tenantId);
+  if (!client) return null;
+  return new ErpnextProductClient(client, env as unknown as ProductEnv);
 }
 
 export async function handleErpnextPosRequest(

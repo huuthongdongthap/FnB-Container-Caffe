@@ -382,7 +382,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       const endpoints = [
         '/api/edge/containers/status?tenant_id=default',
         '/api/pricing/dynamic/rules?tenant_id=default',
-        '/api/inventory/forecasting/run-rate?tenant_id=default',
+        '/api/inventory/forecasting/run-rate',
         '/api/admin/metrics/forecast?tenant_id=default'
       ];
 
@@ -391,6 +391,13 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         const res = await app.fetch(req, env);
         expect(res.status).toBe(200);
       }
+
+      // Inventory forecasting explicitly rejects cross-tenant query overrides with 403
+      const crossTenantForecastRes = await app.fetch(
+        await authRequest('GET', '/api/inventory/forecasting/run-rate?tenant_id=default', 'manager', 'tenant_sadec_02'),
+        env
+      );
+      expect(crossTenantForecastRes.status).toBe(403);
 
       expect(boundTenants).toEqual([
         'tenant_sadec_02',
@@ -3247,7 +3254,8 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       });
 
       // Supervisor parity checks across inner sub-routers (previously 403 Forbidden)
-      expect((await app.fetch(await authRequest('GET', '/api/erpnext/sync/inventory', 'supervisor', 'tenant_sadec_02'), env)).status).toBe(200);
+      expect((await app.fetch(await authRequest('GET', '/api/erpnext/sync/inventory', 'supervisor', 'tenant_sadec_02'), env)).status).toBe(405);
+      expect((await app.fetch(await authRequest('POST', '/api/erpnext/sync/inventory', 'supervisor', 'tenant_sadec_02'), env)).status).toBe(200);
       expect((await app.fetch(await authRequest('GET', '/api/erpnext/customers', 'supervisor', 'tenant_sadec_02'), env)).status).toBe(200);
       expect((await app.fetch(await authRequest('GET', '/api/erpnext/vendors', 'supervisor', 'tenant_sadec_02'), env)).status).toBe(200);
       expect((await app.fetch(await authRequest('GET', '/api/erpnext/expenses', 'supervisor', 'tenant_sadec_02'), env)).status).toBe(200);
@@ -7705,8 +7713,10 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                 if (po) po.status = 'received';
                 return { success: true, meta: { changes: 1 } };
               }
-              if (/UPDATE ingredients SET current_stock = COALESCE\(current_stock,\s*0\)\s*\+\s*\?/i.test(sql)) {
-                const ing = ingredients.find((i) => i.id === args[2]);
+              if (/UPDATE ingredients SET current_stock = (?:COALESCE\(current_stock,\s*0\)|current_stock)\s*\+\s*\?/i.test(sql)) {
+                const beforeWhere = sql.split(/\bWHERE\b/i)[0] || sql;
+                const idIdx = (beforeWhere.match(/\?/g) || []).length;
+                const ing = ingredients.find((i) => i.id === args[idIdx]);
                 if (ing) ing.current_stock = Number(ing.current_stock || 0) + Number(args[0]);
                 return { success: true, meta: { changes: 1 } };
               }
@@ -7716,7 +7726,16 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                 return { success: true, meta: { changes: 1 } };
               }
               if (/INSERT INTO stock_movements/i.test(sql)) {
-                stockMovements.push({ id: args[0], ingredient_id: args[1], quantity: args[3], reference_id: args[4], tenant_id: 'default' });
+                const hasTenant = /tenant_id/i.test(sql);
+                const hasLiteralType = /'purchase_receipt'/i.test(sql);
+                const tenantArg = hasTenant ? (/receipt_key/i.test(sql) ? args[7] : args[args.length - 1]) : 'default';
+                stockMovements.push({
+                  id: args[0],
+                  ingredient_id: args[1],
+                  quantity: hasLiteralType ? args[2] : args[3],
+                  reference_id: hasLiteralType ? args[3] : args[4],
+                  tenant_id: tenantArg ?? 'default',
+                });
                 return { success: true, meta: { changes: 1 } };
               }
               if (/UPDATE stock_movements SET tenant_id = \? WHERE id = \?/i.test(sql)) {
@@ -7725,7 +7744,21 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                 return { success: true, meta: { changes: 1 } };
               }
               if (/INSERT OR IGNORE INTO inventory_transactions|INSERT INTO inventory_transactions/i.test(sql)) {
-                inventoryTransactions.push({ id: args[0], item_id: args[1], quantity: args[2], reference_id: args[3], tenant_id: 'default' });
+                const hasTenant = /tenant_id/i.test(sql);
+                const tenantArg = hasTenant
+                  ? /tenant_id,\s*created_at/i.test(sql)
+                    ? args[5]
+                    : /WHERE EXISTS/i.test(sql)
+                      ? args[6]
+                      : args[args.length - 1]
+                  : 'default';
+                inventoryTransactions.push({
+                  id: args[0],
+                  item_id: args[1],
+                  quantity: args[2],
+                  reference_id: args[3],
+                  tenant_id: tenantArg ?? 'default',
+                });
                 return { success: true, meta: { changes: 1 } };
               }
               if (/UPDATE inventory_transactions SET tenant_id = \? WHERE id = \?/i.test(sql)) {
@@ -10710,12 +10743,19 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
           }
           if (/INSERT INTO stock_movements/i.test(sql)) {
             const hasTenant = /tenant_id/i.test(sql);
+            const tenantArg = hasTenant
+              ? /receipt_key/i.test(sql)
+                ? args[7]
+                : /tenant_id,\s*unit_cost/i.test(sql)
+                  ? args[args.length - 2]
+                  : args[args.length - 1]
+              : 'default_unset';
             stockMovements.push({
               id: args[0],
               ingredient_id: args[1],
               quantity: args[2],
               reference_id: args[3],
-              tenant_id: hasTenant ? args[args.length - 1] : 'default_unset',
+              tenant_id: tenantArg,
             });
           }
           return { success: true, meta: { changes: 1 } };
@@ -10724,11 +10764,17 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
 
       const mockDb = {
         prepare: vi.fn((sql: string) => makeStmt(sql, [])),
-        batch: vi.fn(async (stmts: Array<{ sql: string; args: unknown[] }>) => {
+        batch: vi.fn(async (stmts: Array<{ sql: string; args: unknown[]; run?: () => Promise<unknown> }>) => {
+          const out: unknown[] = [];
           for (const s of stmts) {
-            executedSqls.push({ sql: s.sql, args: s.args });
+            if (typeof s.run === 'function') {
+              out.push(await s.run());
+            } else {
+              executedSqls.push({ sql: s.sql, args: s.args });
+              out.push({ success: true, meta: { changes: 1 } });
+            }
           }
-          return stmts.map(() => ({ success: true, meta: { changes: 1 } }));
+          return out;
         }),
       };
 
@@ -18212,8 +18258,12 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         { AURA_DB: mockInvDb } as unknown as Env
       );
       expect(putInvRes.status).toBe(200);
-      expect(invUpdateCalls).toHaveLength(1);
-      expect(invUpdateCalls[0].args[invUpdateCalls[0].args.length - 1]).toBe('sadec');
+      const itemUpdates = invUpdateCalls.filter((q) => /UPDATE inventory_items/i.test(q.sql));
+      const ingUpdates = invUpdateCalls.filter((q) => /UPDATE ingredients/i.test(q.sql));
+      expect(itemUpdates).toHaveLength(1);
+      expect(itemUpdates[0].args[itemUpdates[0].args.length - 1]).toBe('sadec');
+      expect(ingUpdates).toHaveLength(1);
+      expect(ingUpdates[0].args[ingUpdates[0].args.length - 1]).toBe('sadec');
 
       // 2. Purchasing routes reject cross-tenant store spoofing on both read and write (403)
       const purApp = new Hono();
@@ -19826,8 +19876,16 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             },
           };
         },
-        async batch() {
-          return [];
+        async batch(ops: Array<{ run?: () => Promise<unknown> }>) {
+          const results: unknown[] = [];
+          for (const op of ops || []) {
+            if (typeof op?.run === 'function') {
+              results.push(await op.run());
+            } else {
+              results.push({ meta: { changes: 1 } });
+            }
+          }
+          return results;
         },
       };
 
@@ -19850,8 +19908,8 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       const listBody = (await listRes.json()) as { data?: { items?: Array<{ id: string }> } };
       expect(listBody.data?.items?.map((i) => i.id)).toEqual(['inv-sadec-1', 'inv-cantho-1']);
 
-      // 2. HQ owner ('hq') updates 'sadec' item in write mode without 403 and binds 'sadec' on UPDATE
-      const putRes = await app.request(
+      // 2a. Direct current_stock mutation on PUT is rejected (400)
+      const directStockRes = await app.request(
         'http://localhost:3000/inv-sadec-1',
         {
           method: 'PUT',
@@ -19860,9 +19918,25 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         },
         { AURA_DB: invDb } as never
       );
+      expect(directStockRes.status).toBe(400);
+      expect(updatedItems).toHaveLength(0);
+
+      // 2b. HQ owner ('hq') updates 'sadec' item metadata in write mode without 403 and binds 'sadec' on UPDATE
+      const putRes = await app.request(
+        'http://localhost:3000/inv-sadec-1',
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ min_stock: 15, max_stock: 200 }),
+        },
+        { AURA_DB: invDb } as never
+      );
       expect(putRes.status).toBe(200);
       expect(updatedItems).toHaveLength(1);
-      expect(updatedItems[0].args).toEqual(['pcs', 65, 0, 1000, 0, 'inv-sadec-1', 'sadec']);
+      expect(updatedItems[0].args[0]).toBe(15);
+      expect(updatedItems[0].args[1]).toBe(200);
+      expect(updatedItems[0].args[updatedItems[0].args.length - 2]).toBe('inv-sadec-1');
+      expect(updatedItems[0].args[updatedItems[0].args.length - 1]).toBe('sadec');
 
       // 3. HQ owner ('hq') records snapshot on 'sadec' item in write mode and stamps 'sadec'
       const snapRes = await app.request(
@@ -21623,7 +21697,13 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             },
           }),
         }),
-        batch: async () => [],
+        batch: async (ops: Array<{ run?: () => Promise<unknown> }>) => {
+          const results: unknown[] = [];
+          for (const op of ops || []) {
+            if (typeof op?.run === 'function') results.push(await op.run());
+          }
+          return results;
+        },
       };
 
       await deductInventoryForOrder(

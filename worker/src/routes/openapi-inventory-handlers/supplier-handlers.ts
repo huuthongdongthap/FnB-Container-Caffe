@@ -2,101 +2,33 @@ import type { OpenAPIHono } from '@hono/zod-openapi';
 import type { Env } from '../../types/env';
 import { InventoryRoutes } from '../../schemas/inventory';
 import { getDatabase } from '../../lib/db';
-import { authenticateRequest } from '../../middleware/auth';
-import { getTenantId, isHQSuperAdmin, matchesTenantRow } from '../../middleware/tenant';
+import { matchesTenantRow } from '../../middleware/tenant';
+import {
+  escapeLikePattern,
+  getTableColumns,
+  type CanonicalD1Database,
+} from '@aura/domain-inventory';
+import {
+  INVENTORY_MUTATION_ROLES,
+  INVENTORY_READ_ROLES,
+  resolveInventoryTenant,
+  verifyInventoryAccess,
+} from './inventory-auth';
 
-const SUPPLIER_READ_ROLES = ['owner', 'manager', 'supervisor', 'admin', 'staff', 'kitchen', 'barista', 'chef', 'cashier', 'waiter'];
-const SUPPLIER_MUTATION_ROLES = ['owner', 'manager', 'admin'];
+const SUPPLIER_READ_ROLES = [...INVENTORY_READ_ROLES];
+const SUPPLIER_MUTATION_ROLES = [...INVENTORY_MUTATION_ROLES];
 
 async function verifySupplierAccess(
   c: any,
-  allowedRoles: string[],
+  allowedRoles: readonly string[],
 ): Promise<{ user: { id: string; role: string; tenantId?: string }; errorResponse: null } | { user: null; errorResponse: Response }> {
-  let user = c.get?.('user') as { id?: string; role?: string; tenantId?: string; tenant_id?: string } | undefined;
-  if (!user && c.req?.raw && c.env?.JWT_SECRET && (c.req?.header?.('Authorization') || c.req?.header?.('authorization'))) {
-    const session = await authenticateRequest(c.req.raw, c.env, { optional: true }).catch(() => null);
-    if (session && 'payload' in session) {
-      user = {
-        id: session.payload.id,
-        role: session.payload.role,
-        tenantId: session.payload.tenantId,
-      };
-      c.set?.('user', user);
-    }
-  }
-  const role = user?.role ? String(user.role).toLowerCase() : '';
-  if (!user || !role) {
-    return {
-      user: null,
-      errorResponse: c.json({ success: false, error: 'Authentication required', code: 'UNAUTHORIZED' }, 401),
-    };
-  }
-  if (!allowedRoles.includes(role)) {
-    return {
-      user: null,
-      errorResponse: c.json({ success: false, error: 'Insufficient permissions', code: 'FORBIDDEN' }, 403),
-    };
-  }
-  const userTenant = String(user.tenantId ?? user.tenant_id ?? '').trim();
-  const isWildcardHQ = (role === 'owner' || role === 'admin') && (userTenant === '*' || userTenant.toLowerCase() === 'hq');
-  const hqAdmin = isHQSuperAdmin(c) || isWildcardHQ;
-  const boundTenant = userTenant || 'default';
-  const reqTenant = (
-    c.req?.query?.('tenant_id') ||
-    c.req?.query?.('tenantId') ||
-    c.req?.query?.('store_id') ||
-    c.req?.query?.('storeId') ||
-    c.req?.header?.('X-Tenant-ID') ||
-    c.req?.header?.('x-tenant-id') ||
-    c.req?.header?.('X-Store-ID') ||
-    c.req?.header?.('x-store-id') ||
-    ''
-  ).trim();
-  const ctxTenant = (c.get?.('tenantId') as string | undefined)?.trim() || '';
-  const resolvedTenant = getTenantId(c).trim() || 'default';
-
-  if (!hqAdmin) {
-    if (
-      boundTenant === '*' ||
-      boundTenant.toLowerCase() === 'hq' ||
-      (reqTenant && (reqTenant === '*' || reqTenant.toLowerCase() === 'hq' || reqTenant !== boundTenant)) ||
-      (ctxTenant && (ctxTenant === '*' || ctxTenant.toLowerCase() === 'hq' || ctxTenant !== boundTenant)) ||
-      resolvedTenant !== boundTenant
-    ) {
-      return {
-        user: null,
-        errorResponse: c.json({ success: false, error: 'Cross-tenant access denied', code: 'FORBIDDEN' }, 403),
-      };
-    }
-  } else if (!isWildcardHQ && ctxTenant && ctxTenant !== '*' && ctxTenant.toLowerCase() !== 'hq' && ctxTenant !== boundTenant && !reqTenant) {
-    return {
-      user: null,
-      errorResponse: c.json({ success: false, error: 'Cross-tenant access denied', code: 'FORBIDDEN' }, 403),
-    };
-  }
-  return {
-    user: { id: user.id || 'system', role, tenantId: userTenant || user.tenantId },
-    errorResponse: null,
-  };
+  const res = await verifyInventoryAccess(c, allowedRoles);
+  if (res.errorResponse) return { user: null, errorResponse: res.errorResponse };
+  return { user: res.user, errorResponse: null };
 }
 
 function resolveOpenApiSupplierTenant(c: any): string {
-  const reqTenant = (
-    c.req?.query?.('tenant_id') ||
-    c.req?.query?.('tenantId') ||
-    c.req?.query?.('store_id') ||
-    c.req?.query?.('storeId') ||
-    c.req?.header?.('X-Tenant-ID') ||
-    c.req?.header?.('x-tenant-id') ||
-    c.req?.header?.('X-Store-ID') ||
-    c.req?.header?.('x-store-id') ||
-    ''
-  ).trim();
-  if (reqTenant) {
-    return reqTenant.toLowerCase() === 'hq' ? '*' : reqTenant;
-  }
-  const resolved = getTenantId(c).trim() || 'default';
-  return resolved.toLowerCase() === 'hq' ? '*' : resolved;
+  return resolveInventoryTenant(c);
 }
 
 export async function checkSupplierTenant(
@@ -230,13 +162,15 @@ export function registerSupplierHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     const params: (string | number)[] = [];
 
     if (query.search) {
-      whereClause += 'WHERE (name LIKE ? OR contact_person LIKE ? OR email LIKE ?) ';
-      params.push(`%${query.search}%`, `%${query.search}%`, `%${query.search}%`);
+      const escapedSearch = `%${escapeLikePattern(String(query.search))}%`;
+      whereClause += "WHERE (name LIKE ? ESCAPE '\\' OR contact_person LIKE ? ESCAPE '\\' OR email LIKE ? ESCAPE '\\') ";
+      params.push(escapedSearch, escapedSearch, escapedSearch);
     }
 
-    if (query.isActive !== undefined) {
+    const queryIsActive = query.isActive !== undefined ? query.isActive : query.is_active;
+    if (queryIsActive !== undefined) {
       whereClause += whereClause ? 'AND is_active = ? ' : 'WHERE is_active = ? ';
-      params.push(query.isActive ? 1 : 0);
+      params.push(queryIsActive ? 1 : 0);
     }
 
     const scopedWhere = `${whereClause ? whereClause : 'WHERE 1=1 '}AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`;
@@ -288,10 +222,13 @@ export function registerSupplierHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
             checked.push(row);
           }
         }
-        if (!sqlTenantScoped || checked.length !== rawItems.length || (offset === 0 && checked.length < limit)) {
+        if (!sqlTenantScoped) {
           total = checked.length;
           supplierResults = checked.slice(offset, offset + limit);
         } else {
+          if (checked.length !== rawItems.length) {
+            total = Math.max(0, total - (rawItems.length - checked.length));
+          }
           supplierResults = checked;
         }
       }
@@ -390,21 +327,82 @@ export function registerSupplierHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     crypto.getRandomValues(supRand);
     const id = `sup_${Date.now()}_${Array.from(supRand, (b) => b.toString(16).padStart(2, '0')).join('')}`;
 
-    let usingFallback = false;
-    try {
+    const contactPersonVal = body.contactName ?? body.contactPerson ?? body.contact_person ?? null;
+    const taxIdVal = typeof (body.taxId ?? body.tax_id) === 'string' ? String(body.taxId ?? body.tax_id).trim() || null : null;
+    const paymentTermsVal = body.paymentTerms ?? body.payment_terms ?? 30;
+    const rawIsActive = body.isActive !== undefined ? body.isActive : body.is_active;
+    const isActiveVal = rawIsActive !== false && rawIsActive !== 0 ? 1 : 0;
+    const emailVal = typeof body.email === 'string' && body.email.trim() ? body.email.trim() : null;
+    const phoneVal = body.phone || null;
+    const addressVal = body.address || null;
+    const notesVal = body.notes || null;
+
+    const supCols = await getTableColumns(db as unknown as CanonicalD1Database, 'suppliers');
+    if (supCols && !supCols.has('tenant_id') && tenantId !== 'default') {
+      return c.json({ success: false, error: 'Database schema missing tenant isolation for suppliers' }, 500);
+    }
+
+    // Check duplicate supplier name or tax_id within tenant scope
+    const trimmedName = String(body.name || '').trim();
+    if (trimmedName) {
+      const dupCandidates = (await db.prepare(
+        supCols?.has('tenant_id')
+          ? `SELECT * FROM suppliers WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+          : `SELECT * FROM suppliers WHERE LOWER(TRIM(name)) = LOWER(TRIM(?))`
+      ).bind(...(supCols?.has('tenant_id') ? [trimmedName, tenantId] : [trimmedName])).all().catch(() => ({ results: [] }))) as { results?: Array<Record<string, unknown>> };
+      for (const cand of dupCandidates.results || []) {
+        if (await checkSupplierTenant(db, cand, tenantId)) {
+          return c.json({ success: false, error: 'Supplier with this name already exists', code: 'DUPLICATE_SUPPLIER' }, 409);
+        }
+      }
+    }
+    if (taxIdVal && (!supCols || supCols.has('tax_id'))) {
+      const taxCandidates = (await db.prepare(
+        supCols?.has('tenant_id')
+          ? `SELECT * FROM suppliers WHERE LOWER(TRIM(tax_id)) = LOWER(TRIM(?)) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+          : `SELECT * FROM suppliers WHERE LOWER(TRIM(tax_id)) = LOWER(TRIM(?))`
+      ).bind(...(supCols?.has('tenant_id') ? [taxIdVal, tenantId] : [taxIdVal])).all().catch(() => ({ results: [] }))) as { results?: Array<Record<string, unknown>> };
+      for (const cand of taxCandidates.results || []) {
+        if (await checkSupplierTenant(db, cand, tenantId)) {
+          return c.json({ success: false, error: 'Supplier with this tax ID already exists', code: 'DUPLICATE_SUPPLIER' }, 409);
+        }
+      }
+    }
+
+    if (supCols) {
+      const entries: Array<[string, unknown]> = [
+        ['id', id],
+        ['name', trimmedName],
+        ['contact_person', contactPersonVal],
+        ['phone', phoneVal],
+        ['email', emailVal],
+        ['address', addressVal],
+        ['tax_id', taxIdVal],
+        ['payment_terms', paymentTermsVal],
+        ['notes', notesVal],
+        ['is_active', isActiveVal],
+        ['tenant_id', tenantId],
+        ['created_at', now],
+        ['updated_at', now],
+      ].filter(([col]) => supCols.has(col as string)) as Array<[string, unknown]>;
+      const colNames = entries.map(([col]) => col).join(', ');
+      const placeholders = entries.map(() => '?').join(', ');
+      const binds = entries.map(([, val]) => val);
+      await db.prepare(`INSERT INTO suppliers (${colNames}) VALUES (${placeholders})`).bind(...binds).run();
+    } else {
       try {
         await db.prepare(
           `INSERT INTO suppliers (id, name, contact_person, phone, email, address, payment_terms, is_active, tenant_id, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).bind(
           id,
-          body.name,
-          body.contactPerson || null,
-          body.phone || null,
-          body.email || null,
-          body.address || null,
-          body.paymentTerms || 30,
-          body.isActive !== false ? 1 : 0,
+          trimmedName,
+          contactPersonVal,
+          phoneVal,
+          emailVal,
+          addressVal,
+          paymentTermsVal,
+          isActiveVal,
           tenantId,
           now,
           now
@@ -416,41 +414,36 @@ export function registerSupplierHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).bind(
           id,
-          body.name,
-          body.contactPerson || null,
-          body.phone || null,
-          body.email || null,
-          body.address || null,
-          body.paymentTerms || 30,
-          body.isActive !== false ? 1 : 0,
+          trimmedName,
+          contactPersonVal,
+          phoneVal,
+          emailVal,
+          addressVal,
+          paymentTermsVal,
+          isActiveVal,
           now,
           now
         ).run();
       }
-    } catch (err) {
-      if (tenantId !== 'default') throw err;
-      usingFallback = true;
     }
 
     await writeSupplierAuditLog(db, user.id, 'supplier_create', id, JSON.stringify({ ...body, tenant_id: tenantId }), now, tenantId);
 
-    let supplier: any = null;
-    if (!usingFallback) {
-      supplier = await db.prepare('SELECT * FROM suppliers WHERE id = ?').bind(id).first();
-    } else {
-      supplier = {
-        id,
-        name: body.name,
-        contact_person: body.contactPerson || null,
-        phone: body.phone || null,
-        email: body.email || null,
-        address: body.address || null,
-        payment_terms: body.paymentTerms || 30,
-        is_active: body.isActive !== false ? 1 : 0,
-        created_at: now,
-        updated_at: now,
-      };
-    }
+    const supplier = (await db.prepare('SELECT * FROM suppliers WHERE id = ?').bind(id).first()) ?? {
+      id,
+      name: trimmedName,
+      contact_person: contactPersonVal,
+      phone: phoneVal,
+      email: emailVal,
+      address: addressVal,
+      tax_id: taxIdVal,
+      payment_terms: paymentTermsVal,
+      notes: notesVal,
+      is_active: isActiveVal,
+      tenant_id: tenantId,
+      created_at: now,
+      updated_at: now,
+    };
     return c.json({ success: true, data: supplier }, 201);
   });
 
@@ -468,23 +461,12 @@ export function registerSupplierHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     const now = new Date().toISOString();
 
     let existing: any = null;
-    let usingFallback = false;
     let hasVerifiedTenantOwnership = false;
-    try {
-      existing = await db.prepare('SELECT * FROM suppliers WHERE id = ?').bind(id).first();
-      if (existing) {
-        hasVerifiedTenantOwnership = await checkSupplierTenant(db, existing, tenantId);
-        if (!hasVerifiedTenantOwnership) {
-          existing = null;
-        }
-      }
-    } catch {
-      usingFallback = true;
-      const rows = (await db.prepare('SELECT supplier, tenant_id FROM inventory_items WHERE supplier = ?').bind(id).all().catch(() => ({ results: [] }))) as { results: Array<Record<string, unknown>> };
-      const matched = (rows.results || []).find((r) => matchesTenantRow(r, tenantId));
-      if (matched) {
-        existing = { id, name: id, is_active: 1 };
-        hasVerifiedTenantOwnership = true;
+    existing = await db.prepare('SELECT * FROM suppliers WHERE id = ?').bind(id).first().catch(() => null);
+    if (existing) {
+      hasVerifiedTenantOwnership = await checkSupplierTenant(db, existing, tenantId);
+      if (!hasVerifiedTenantOwnership) {
+        existing = null;
       }
     }
     if (!existing || !hasVerifiedTenantOwnership) {
@@ -540,57 +522,171 @@ export function registerSupplierHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       }
     }
     const effectiveWriteTenant = tenantId === '*' ? (rawExistingTenant || 'default') : writeTenant;
+    const supCols = await getTableColumns(db as unknown as CanonicalD1Database, 'suppliers');
+
+    // Duplicate check on name or tax_id change within tenant scope
+    if (body.name !== undefined && String(body.name).trim().toLowerCase() !== String(existing.name || '').trim().toLowerCase()) {
+      const dupCandidates = (await db.prepare(
+        supCols?.has('tenant_id')
+          ? `SELECT * FROM suppliers WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND id != ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+          : `SELECT * FROM suppliers WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) AND id != ?`
+      ).bind(...(supCols?.has('tenant_id') ? [String(body.name).trim(), id, effectiveWriteTenant] : [String(body.name).trim(), id])).all().catch(() => ({ results: [] }))) as { results?: Array<Record<string, unknown>> };
+      for (const cand of dupCandidates.results || []) {
+        if (await checkSupplierTenant(db, cand, effectiveWriteTenant)) {
+          return c.json({ success: false, error: 'Supplier with this name already exists', code: 'DUPLICATE_SUPPLIER' }, 409);
+        }
+      }
+    }
+    const patchTaxId = body.taxId !== undefined ? body.taxId : body.tax_id;
+    if (patchTaxId !== undefined && String(patchTaxId || '').trim() && (!supCols || supCols.has('tax_id'))) {
+      const taxCandidates = (await db.prepare(
+        supCols?.has('tenant_id')
+          ? `SELECT * FROM suppliers WHERE LOWER(TRIM(tax_id)) = LOWER(TRIM(?)) AND id != ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+          : `SELECT * FROM suppliers WHERE LOWER(TRIM(tax_id)) = LOWER(TRIM(?)) AND id != ?`
+      ).bind(...(supCols?.has('tenant_id') ? [String(patchTaxId).trim(), id, effectiveWriteTenant] : [String(patchTaxId).trim(), id])).all().catch(() => ({ results: [] }))) as { results?: Array<Record<string, unknown>> };
+      for (const cand of taxCandidates.results || []) {
+        if (await checkSupplierTenant(db, cand, effectiveWriteTenant)) {
+          return c.json({ success: false, error: 'Supplier with this tax ID already exists', code: 'DUPLICATE_SUPPLIER' }, 409);
+        }
+      }
+    }
 
     const updates: string[] = [];
-    const params: (string | number | boolean)[] = [];
+    const params: (string | number | boolean | null)[] = [];
+    const canWriteCol = (col: string) => !supCols || supCols.has(col);
 
-    if (body.name !== undefined) { updates.push('name = ?'); params.push(body.name); }
-    if (body.contactPerson !== undefined) { updates.push('contact_person = ?'); params.push(body.contactPerson); }
-    if (body.phone !== undefined) { updates.push('phone = ?'); params.push(body.phone); }
-    if (body.email !== undefined) { updates.push('email = ?'); params.push(body.email); }
-    if (body.address !== undefined) { updates.push('address = ?'); params.push(body.address); }
-    if (body.paymentTerms !== undefined) { updates.push('payment_terms = ?'); params.push(body.paymentTerms); }
-    if (body.isActive !== undefined) { updates.push('is_active = ?'); params.push(body.isActive ? 1 : 0); }
+    const patchContact = body.contactName !== undefined ? body.contactName : (body.contactPerson !== undefined ? body.contactPerson : body.contact_person);
+    const patchPaymentTerms = body.paymentTerms !== undefined ? body.paymentTerms : body.payment_terms;
+    const patchIsActive = body.isActive !== undefined ? body.isActive : body.is_active;
+
+    if (body.name !== undefined && canWriteCol('name')) { updates.push('name = ?'); params.push(String(body.name).trim()); }
+    if (patchContact !== undefined && canWriteCol('contact_person')) { updates.push('contact_person = ?'); params.push(patchContact); }
+    if (body.phone !== undefined && canWriteCol('phone')) { updates.push('phone = ?'); params.push(body.phone); }
+    if (body.email !== undefined && canWriteCol('email')) { updates.push('email = ?'); params.push(body.email || null); }
+    if (body.address !== undefined && canWriteCol('address')) { updates.push('address = ?'); params.push(body.address); }
+    if (patchTaxId !== undefined && canWriteCol('tax_id')) { updates.push('tax_id = ?'); params.push(String(patchTaxId).trim() || null); }
+    if (patchPaymentTerms !== undefined && canWriteCol('payment_terms')) { updates.push('payment_terms = ?'); params.push(patchPaymentTerms); }
+    if (body.notes !== undefined && canWriteCol('notes')) { updates.push('notes = ?'); params.push(body.notes); }
+    if (patchIsActive !== undefined && canWriteCol('is_active')) { updates.push('is_active = ?'); params.push(patchIsActive && patchIsActive !== 0 ? 1 : 0); }
 
     if (updates.length === 0) {
       return c.json({ success: true, data: existing });
     }
 
-    updates.push('updated_at = ?');
-    params.push(now);
+    if (canWriteCol('updated_at')) {
+      updates.push('updated_at = ?');
+      params.push(now);
+    }
     params.push(id);
 
-    if (!usingFallback) {
-      try {
-        const upd = await db.prepare(
-          `UPDATE suppliers SET ${updates.join(', ')} WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
-        ).bind(...params, effectiveWriteTenant).run();
-        if (upd?.meta && typeof upd.meta.changes === 'number' && upd.meta.changes === 0) {
-          if (isLegacyUnscopedRow && hasVerifiedTenantOwnership) {
-            await db.prepare(`UPDATE suppliers SET ${updates.join(', ')} WHERE id = ?`).bind(...params).run();
-            await db.prepare("UPDATE suppliers SET tenant_id = ? WHERE id = ? AND (tenant_id IS NULL OR TRIM(tenant_id) = '')")
-              .bind(effectiveWriteTenant, id).run().catch(() => null);
-          } else {
-            return c.json({ success: false, error: 'Supplier not found' }, 404);
-          }
-        }
-      } catch {
+    try {
+      const upd = await db.prepare(
+        `UPDATE suppliers SET ${updates.join(', ')} WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+      ).bind(...params, effectiveWriteTenant).run();
+      if (upd?.meta && typeof upd.meta.changes === 'number' && upd.meta.changes === 0) {
         if (isLegacyUnscopedRow && hasVerifiedTenantOwnership) {
           await db.prepare(`UPDATE suppliers SET ${updates.join(', ')} WHERE id = ?`).bind(...params).run();
+          await db.prepare("UPDATE suppliers SET tenant_id = ? WHERE id = ? AND (tenant_id IS NULL OR TRIM(tenant_id) = '')")
+            .bind(effectiveWriteTenant, id).run().catch(() => null);
         } else {
           return c.json({ success: false, error: 'Supplier not found' }, 404);
         }
+      }
+    } catch {
+      if (isLegacyUnscopedRow && hasVerifiedTenantOwnership) {
+        await db.prepare(`UPDATE suppliers SET ${updates.join(', ')} WHERE id = ?`).bind(...params).run();
+      } else {
+        return c.json({ success: false, error: 'Supplier not found' }, 404);
       }
     }
 
     await writeSupplierAuditLog(db, user.id, 'supplier_update', id, JSON.stringify({ ...body, tenant_id: effectiveWriteTenant }), now, effectiveWriteTenant);
 
-    let supplier: any = null;
-    if (!usingFallback) {
-      supplier = await db.prepare('SELECT * FROM suppliers WHERE id = ?').bind(id).first();
-    } else {
-      supplier = { ...existing, ...body, updated_at: now };
-    }
+    const supplier = await db.prepare('SELECT * FROM suppliers WHERE id = ?').bind(id).first();
     return c.json({ success: true, data: supplier });
+  });
+
+  // DELETE /api/inventory/suppliers/{id} - Soft-deactivate supplier
+  app.openapi(InventoryRoutes.suppliers.delete as any, async (c: any) => {
+    const auth = await verifySupplierAccess(c, SUPPLIER_MUTATION_ROLES);
+    if (auth.errorResponse) return auth.errorResponse;
+    const user = auth.user;
+
+    const db = getDatabase(c);
+    const tenantId = resolveOpenApiSupplierTenant(c);
+    const { id } = c.req.valid('param');
+    const now = new Date().toISOString();
+
+    const existing = (await db.prepare('SELECT * FROM suppliers WHERE id = ?').bind(id).first().catch(() => null)) as Record<string, unknown> | null;
+    if (!existing || !(await checkSupplierTenant(db, existing, tenantId))) {
+      return c.json({ success: false, error: 'Supplier not found' }, 404);
+    }
+
+    const rawExistingTenant = existing.tenant_id && String(existing.tenant_id).trim() && String(existing.tenant_id).trim() !== '*'
+      ? String(existing.tenant_id).trim()
+      : undefined;
+    const effectiveWriteTenant = tenantId === '*' ? (rawExistingTenant || 'default') : tenantId;
+
+    // Prevent deactivating supplier with open (unreceived, non-cancelled) purchase orders
+    let openPoCount = 0;
+    try {
+      const poRow = (await db.prepare(
+        `SELECT COUNT(*) as cnt FROM purchase_orders
+         WHERE supplier_id = ? AND status NOT IN ('received', 'cancelled')
+           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+      ).bind(id, effectiveWriteTenant).first()) as { cnt?: number } | null;
+      openPoCount = Number(poRow?.cnt || 0);
+    } catch {
+      const poRow = (await db.prepare(
+        `SELECT COUNT(*) as cnt FROM purchase_orders
+         WHERE supplier_id = ? AND status NOT IN ('received', 'cancelled')`
+      ).bind(id).first().catch(() => null)) as { cnt?: number } | null;
+      openPoCount = Number(poRow?.cnt || 0);
+    }
+    if (openPoCount > 0) {
+      return c.json(
+        {
+          success: false,
+          error: 'Cannot deactivate supplier with open purchase orders',
+          code: 'SUPPLIER_HAS_OPEN_POS',
+        },
+        409
+      );
+    }
+
+    const supCols = await getTableColumns(db as unknown as CanonicalD1Database, 'suppliers');
+    const isLegacyUnscopedRow =
+      existing.tenant_id === undefined || existing.tenant_id === null || String(existing.tenant_id).trim() === '';
+    const setSql = !supCols || supCols.has('updated_at')
+      ? 'is_active = 0, updated_at = ?'
+      : 'is_active = 0';
+    const setBinds = !supCols || supCols.has('updated_at') ? [now] : [];
+
+    if (!supCols || supCols.has('tenant_id')) {
+      const upd = await db.prepare(
+        `UPDATE suppliers SET ${setSql} WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+      ).bind(...setBinds, id, effectiveWriteTenant).run();
+      if (upd?.meta && typeof upd.meta.changes === 'number' && upd.meta.changes === 0) {
+        if (isLegacyUnscopedRow) {
+          await db.prepare(`UPDATE suppliers SET ${setSql} WHERE id = ?`).bind(...setBinds, id).run();
+        } else {
+          return c.json({ success: false, error: 'Supplier not found' }, 404);
+        }
+      }
+    } else {
+      await db.prepare(`UPDATE suppliers SET ${setSql} WHERE id = ?`).bind(...setBinds, id).run();
+    }
+
+    await writeSupplierAuditLog(
+      db,
+      user.id,
+      'supplier_deactivate',
+      id,
+      JSON.stringify({ id, is_active: 0, tenant_id: effectiveWriteTenant }),
+      now,
+      effectiveWriteTenant
+    );
+
+    return c.json({ success: true, data: { id, is_active: 0 } });
   });
 }

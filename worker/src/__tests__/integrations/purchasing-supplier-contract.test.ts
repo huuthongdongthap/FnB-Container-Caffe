@@ -155,13 +155,14 @@ describe('Purchasing / Supplier Contract', () => {
     expect(res.error).toBe('supplier_item_mismatch');
   });
 
-  it('7. incoming cost: incoming unit price updates master and records immutable ledger', async () => {
+  it('7. incoming cost: incoming unit price updates weighted average cost and records immutable ledger', async () => {
     const db = seedDb();
     const po = await createCanonicalPurchaseOrder(db as any, {
       supplierId: 'sup_viva', items: [{ ingredientId: 'ing_beans', quantity: 5, unitPrice: 115000 }],
     });
     await receivePurchaseOrder(db as any, po.id, [{ ingredientId: 'ing_beans', receivedQuantity: 5 }]);
-    expect(db.ingredients[0].cost_per_unit).toBe(115000);
+    // WAC: (50 * 120000 + 5 * 115000) / 55 = 119545.45
+    expect(db.ingredients[0].cost_per_unit).toBeCloseTo(119545.45, 2);
     expect(db.stock_movements[0].type).toBe('purchase_receipt');
   });
 

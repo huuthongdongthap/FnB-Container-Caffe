@@ -2,102 +2,36 @@ import type { OpenAPIHono } from '@hono/zod-openapi';
 import type { Env } from '../../types/env';
 import { InventoryRoutes } from '../../schemas/inventory';
 import { getDatabase, matchesTenantRow } from '../../lib/db';
-import { authenticateRequest } from '../../middleware/auth';
-import { getTenantId, isHQSuperAdmin } from '../../middleware/tenant';
+import {
+  INVENTORY_MUTATION_ROLES,
+  INVENTORY_READ_ROLES,
+  resolveInventoryTenant,
+  verifyInventoryAccess,
+} from './inventory-auth';
+import {
+  escapeLikePattern,
+  getTableColumns,
+  isSchemaCompatError,
+  isUniqueConstraintError,
+  runAtomicBatch,
+  type CanonicalD1Database,
+  type CanonicalD1Statement,
+} from '@aura/domain-inventory';
 
-const INGREDIENT_STAFF_ROLES = ['owner', 'manager', 'supervisor', 'admin'];
-const INGREDIENT_READ_ROLES = [...INGREDIENT_STAFF_ROLES, 'staff', 'kitchen', 'barista', 'chef', 'cashier', 'waiter'];
-const INGREDIENT_MUTATION_ROLES = ['owner', 'manager', 'admin'];
+const INGREDIENT_READ_ROLES = [...INVENTORY_READ_ROLES];
+const INGREDIENT_MUTATION_ROLES = [...INVENTORY_MUTATION_ROLES];
 
 async function verifyIngredientAccess(
   c: any,
   allowedRoles: string[],
 ): Promise<{ user: { id: string; role: string; tenantId?: string }; errorResponse: null } | { user: null; errorResponse: Response }> {
-  let user = c.get?.('user') as { id?: string; role?: string; tenantId?: string; tenant_id?: string } | undefined;
-  if (!user && c.req?.raw && c.env?.JWT_SECRET && (c.req?.header?.('Authorization') || c.req?.header?.('authorization'))) {
-    const session = await authenticateRequest(c.req.raw, c.env, { optional: true }).catch(() => null);
-    if (session && 'payload' in session) {
-      user = {
-        id: session.payload.id,
-        role: session.payload.role,
-        tenantId: session.payload.tenantId,
-      };
-      c.set?.('user', user);
-    }
-  }
-  const role = user?.role ? String(user.role).toLowerCase() : '';
-  if (!user || !role) {
-    return {
-      user: null,
-      errorResponse: c.json({ success: false, error: 'Authentication required', code: 'UNAUTHORIZED' }, 401),
-    };
-  }
-  if (!allowedRoles.includes(role)) {
-    return {
-      user: null,
-      errorResponse: c.json({ success: false, error: 'Insufficient permissions', code: 'FORBIDDEN' }, 403),
-    };
-  }
-  const userTenant = String(user.tenantId ?? user.tenant_id ?? '').trim();
-  const isWildcardHQ = (role === 'owner' || role === 'admin') && (userTenant === '*' || userTenant.toLowerCase() === 'hq');
-  const hqAdmin = isHQSuperAdmin(c) || isWildcardHQ;
-  const boundTenant = userTenant || 'default';
-  const reqTenant = (
-    c.req?.query?.('tenant_id') ||
-    c.req?.query?.('tenantId') ||
-    c.req?.query?.('store_id') ||
-    c.req?.query?.('storeId') ||
-    c.req?.header?.('X-Tenant-ID') ||
-    c.req?.header?.('x-tenant-id') ||
-    c.req?.header?.('X-Store-ID') ||
-    c.req?.header?.('x-store-id') ||
-    ''
-  ).trim();
-  const ctxTenant = (c.get?.('tenantId') as string | undefined)?.trim() || '';
-  const resolvedTenant = getTenantId(c).trim() || 'default';
-
-  if (!hqAdmin) {
-    if (
-      boundTenant === '*' ||
-      boundTenant.toLowerCase() === 'hq' ||
-      (reqTenant && (reqTenant === '*' || reqTenant.toLowerCase() === 'hq' || reqTenant !== boundTenant)) ||
-      (ctxTenant && (ctxTenant === '*' || ctxTenant.toLowerCase() === 'hq' || ctxTenant !== boundTenant)) ||
-      resolvedTenant !== boundTenant
-    ) {
-      return {
-        user: null,
-        errorResponse: c.json({ success: false, error: 'Cross-tenant access denied', code: 'FORBIDDEN' }, 403),
-      };
-    }
-  } else if (!isWildcardHQ && ctxTenant && ctxTenant !== '*' && ctxTenant.toLowerCase() !== 'hq' && ctxTenant !== boundTenant && !reqTenant) {
-    return {
-      user: null,
-      errorResponse: c.json({ success: false, error: 'Cross-tenant access denied', code: 'FORBIDDEN' }, 403),
-    };
-  }
-  return {
-    user: { id: user.id || 'system', role, tenantId: userTenant || user.tenantId },
-    errorResponse: null,
-  };
+  const res = await verifyInventoryAccess(c, allowedRoles);
+  if (res.errorResponse) return { user: null, errorResponse: res.errorResponse };
+  return { user: res.user, errorResponse: null };
 }
 
 function resolveOpenApiIngredientTenant(c: any): string {
-  const reqTenant = (
-    c.req?.query?.('tenant_id') ||
-    c.req?.query?.('tenantId') ||
-    c.req?.query?.('store_id') ||
-    c.req?.query?.('storeId') ||
-    c.req?.header?.('X-Tenant-ID') ||
-    c.req?.header?.('x-tenant-id') ||
-    c.req?.header?.('X-Store-ID') ||
-    c.req?.header?.('x-store-id') ||
-    ''
-  ).trim();
-  if (reqTenant) {
-    return reqTenant.toLowerCase() === 'hq' ? '*' : reqTenant;
-  }
-  const resolved = getTenantId(c).trim() || 'default';
-  return resolved.toLowerCase() === 'hq' ? '*' : resolved;
+  return resolveInventoryTenant(c);
 }
 
 export async function checkIngredientTenant(
@@ -224,8 +158,9 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
     const params: (string | number)[] = [];
 
     if (query.search) {
-      whereClause += 'WHERE (name LIKE ? OR sku LIKE ?) ';
-      params.push(`%${query.search}%`, `%${query.search}%`);
+      const escapedSearch = `%${escapeLikePattern(String(query.search))}%`;
+      whereClause += "WHERE (name LIKE ? ESCAPE '\\' OR sku LIKE ? ESCAPE '\\') ";
+      params.push(escapedSearch, escapedSearch);
     }
 
     if (query.category) {
@@ -255,13 +190,37 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
     let usedInventoryItemsFallback = false;
     let invWhere = '';
     const invParams: (string | number)[] = [];
+    let summary: {
+      lowStockCount: number;
+      outOfStockCount: number;
+      totalItems?: number;
+      totalValue?: number;
+      totalCount?: number;
+      totalValuationVnd?: number;
+    } | undefined;
     try {
       if (tenantId !== '*') {
         try {
           const scopedCount = (await db.prepare(
-            `SELECT COUNT(*) as total FROM ingredients ${scopedWhere}`
-          ).bind(...params, tenantId).first()) as { total?: number } | null;
+            `SELECT
+               COUNT(*) as total,
+               SUM(CASE WHEN COALESCE(current_stock, 0) > 0 AND COALESCE(current_stock, 0) <= COALESCE(min_stock, 0) THEN 1 ELSE 0 END) as low_stock_count,
+               SUM(CASE WHEN COALESCE(current_stock, 0) <= 0 THEN 1 ELSE 0 END) as out_of_stock_count,
+               COALESCE(SUM(MAX(0, COALESCE(current_stock, 0)) * COALESCE(cost_per_unit, 0)), 0) as total_valuation_vnd
+             FROM ingredients ${scopedWhere}`
+          ).bind(...params, tenantId).first()) as {
+            total?: number;
+            low_stock_count?: number;
+            out_of_stock_count?: number;
+            total_valuation_vnd?: number;
+          } | null;
           total = Number(scopedCount?.total || 0);
+          summary = {
+            totalCount: total,
+            lowStockCount: Number(scopedCount?.low_stock_count || 0),
+            outOfStockCount: Number(scopedCount?.out_of_stock_count || 0),
+            totalValuationVnd: Math.round(Number(scopedCount?.total_valuation_vnd || 0)),
+          };
 
           const scopedItems = await db.prepare(
             `SELECT * FROM ingredients ${scopedWhere} ORDER BY name ASC LIMIT ? OFFSET ?`
@@ -282,8 +241,26 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
           itemResults = [];
           total = 0;
         } else {
-          const countResult = (await db.prepare(`SELECT COUNT(*) as total FROM ingredients ${whereClause}`).bind(...params).first()) as { total?: number } | null;
+          const countResult = (await db.prepare(
+            `SELECT
+               COUNT(*) as total,
+               SUM(CASE WHEN COALESCE(current_stock, 0) > 0 AND COALESCE(current_stock, 0) <= COALESCE(min_stock, 0) THEN 1 ELSE 0 END) as low_stock_count,
+               SUM(CASE WHEN COALESCE(current_stock, 0) <= 0 THEN 1 ELSE 0 END) as out_of_stock_count,
+               COALESCE(SUM(MAX(0, COALESCE(current_stock, 0)) * COALESCE(cost_per_unit, 0)), 0) as total_valuation_vnd
+             FROM ingredients ${whereClause}`
+          ).bind(...params).first()) as {
+            total?: number;
+            low_stock_count?: number;
+            out_of_stock_count?: number;
+            total_valuation_vnd?: number;
+          } | null;
           total = Number(countResult?.total || 0);
+          summary = {
+            totalCount: total,
+            lowStockCount: Number(countResult?.low_stock_count || 0),
+            outOfStockCount: Number(countResult?.out_of_stock_count || 0),
+            totalValuationVnd: Math.round(Number(countResult?.total_valuation_vnd || 0)),
+          };
 
           const items = await db.prepare(
             `SELECT * FROM ingredients ${whereClause} ORDER BY name ASC LIMIT ? OFFSET ?`
@@ -293,16 +270,42 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
       }
     } catch {
       usedInventoryItemsFallback = true;
+      // inventory_items column sets differ across deployments (sku/active/cost_per_unit vs
+      // id/is_active/unit_cost). Resolve the available columns once so the fallback query works
+      // against either shape instead of failing with "no such column".
+      let invCols: Set<string> | null = null;
+      try {
+        const pragma = await db.prepare("PRAGMA table_info('inventory_items')").all();
+        invCols = new Set((pragma.results || []).map((r: any) => String(r.name)));
+      } catch {
+        invCols = null;
+      }
+      const invCostExpr = invCols
+        ? invCols.has('cost_per_unit')
+          ? 'COALESCE(cost_per_unit, 0)'
+          : invCols.has('unit_cost')
+            ? 'COALESCE(unit_cost, 0)'
+            : '0'
+        : 'COALESCE(cost_per_unit, 0)';
+      const invSkuExpr = invCols ? (invCols.has('sku') ? 'COALESCE(sku, id)' : 'id') : 'COALESCE(sku, id)';
+      const invActiveExpr = invCols
+        ? invCols.has('active')
+          ? 'COALESCE(active, 1)'
+          : invCols.has('is_active')
+            ? 'COALESCE(is_active, 1)'
+            : '1'
+        : 'COALESCE(active, 1)';
       if (query.search) {
-        invWhere += 'WHERE (name LIKE ? OR id LIKE ?) ';
-        invParams.push(`%${query.search}%`, `%${query.search}%`);
+        const escapedSearch = `%${escapeLikePattern(String(query.search))}%`;
+        invWhere += "WHERE (name LIKE ? ESCAPE '\\' OR id LIKE ? ESCAPE '\\') ";
+        invParams.push(escapedSearch, escapedSearch);
       }
       if (query.category) {
         invWhere += invWhere ? 'AND category = ? ' : 'WHERE category = ? ';
         invParams.push(query.category);
       }
       if (query.isActive !== undefined) {
-        invWhere += invWhere ? 'AND is_active = ? ' : 'WHERE is_active = ? ';
+        invWhere += invWhere ? `AND ${invActiveExpr} = ? ` : `WHERE ${invActiveExpr} = ? `;
         invParams.push(query.isActive ? 1 : 0);
       }
       if (query.lowStock === true) {
@@ -313,11 +316,29 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
       if (tenantId !== '*') {
         try {
           const scopedInvWhere = `${invWhere ? invWhere : 'WHERE 1=1 '}AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`;
-          const countResult = (await db.prepare(`SELECT COUNT(*) as total FROM inventory_items ${scopedInvWhere}`).bind(...invParams, tenantId).first()) as { total?: number } | null;
+          const countResult = (await db.prepare(
+            `SELECT
+               COUNT(*) as total,
+               SUM(CASE WHEN COALESCE(current_stock, 0) > 0 AND COALESCE(current_stock, 0) <= COALESCE(min_stock, 0) THEN 1 ELSE 0 END) as low_stock_count,
+               SUM(CASE WHEN COALESCE(current_stock, 0) <= 0 THEN 1 ELSE 0 END) as out_of_stock_count,
+               COALESCE(SUM(MAX(0, COALESCE(current_stock, 0)) * ${invCostExpr}), 0) as total_valuation_vnd
+             FROM inventory_items ${scopedInvWhere}`
+          ).bind(...invParams, tenantId).first()) as {
+            total?: number;
+            low_stock_count?: number;
+            out_of_stock_count?: number;
+            total_valuation_vnd?: number;
+          } | null;
           total = Number(countResult?.total || 0);
+          summary = {
+            totalCount: total,
+            lowStockCount: Number(countResult?.low_stock_count || 0),
+            outOfStockCount: Number(countResult?.out_of_stock_count || 0),
+            totalValuationVnd: Math.round(Number(countResult?.total_valuation_vnd || 0)),
+          };
 
           const items = await db.prepare(
-            `SELECT *, id as sku, unit_cost as cost_per_unit FROM inventory_items ${scopedInvWhere} ORDER BY name ASC LIMIT ? OFFSET ?`
+            `SELECT *, ${invSkuExpr} as sku, ${invCostExpr} as cost_per_unit FROM inventory_items ${scopedInvWhere} ORDER BY name ASC LIMIT ? OFFSET ?`
           ).bind(...invParams, tenantId, limit, offset).all();
           itemResults = items.results || [];
           sqlTenantScoped = true;
@@ -330,11 +351,29 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
           itemResults = [];
           total = 0;
         } else {
-          const countResult = (await db.prepare(`SELECT COUNT(*) as total FROM inventory_items ${invWhere}`).bind(...invParams).first()) as { total?: number } | null;
+          const countResult = (await db.prepare(
+            `SELECT
+               COUNT(*) as total,
+               SUM(CASE WHEN COALESCE(current_stock, 0) > 0 AND COALESCE(current_stock, 0) <= COALESCE(min_stock, 0) THEN 1 ELSE 0 END) as low_stock_count,
+               SUM(CASE WHEN COALESCE(current_stock, 0) <= 0 THEN 1 ELSE 0 END) as out_of_stock_count,
+               COALESCE(SUM(MAX(0, COALESCE(current_stock, 0)) * ${invCostExpr}), 0) as total_valuation_vnd
+             FROM inventory_items ${invWhere}`
+          ).bind(...invParams).first()) as {
+            total?: number;
+            low_stock_count?: number;
+            out_of_stock_count?: number;
+            total_valuation_vnd?: number;
+          } | null;
           total = Number(countResult?.total || 0);
+          summary = {
+            totalCount: total,
+            lowStockCount: Number(countResult?.low_stock_count || 0),
+            outOfStockCount: Number(countResult?.out_of_stock_count || 0),
+            totalValuationVnd: Math.round(Number(countResult?.total_valuation_vnd || 0)),
+          };
 
           const items = await db.prepare(
-            `SELECT *, id as sku, unit_cost as cost_per_unit FROM inventory_items ${invWhere} ORDER BY name ASC LIMIT ? OFFSET ?`
+            `SELECT *, ${invSkuExpr} as sku, ${invCostExpr} as cost_per_unit FROM inventory_items ${invWhere} ORDER BY name ASC LIMIT ? OFFSET ?`
           ).bind(...invParams, fetchLimit, fetchOffset).all();
           itemResults = items.results || [];
         }
@@ -352,14 +391,24 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
       tenantVerifiedRows = filtered;
       if (!sqlTenantScoped || filtered.length !== itemResults.length || (offset === 0 && filtered.length < limit)) {
         total = filtered.length;
+        summary = {
+          totalCount: filtered.length,
+          lowStockCount: filtered.filter((it) => Number(it.current_stock || 0) > 0 && Number(it.current_stock || 0) <= Number(it.min_stock || 0)).length,
+          outOfStockCount: filtered.filter((it) => Number(it.current_stock || 0) <= 0).length,
+          totalValuationVnd: Math.round(
+            filtered.reduce((acc, it) => acc + Math.max(0, Number(it.current_stock || 0)) * Number(it.cost_per_unit || 0), 0)
+          ),
+        };
         itemResults = filtered.slice(offset, offset + limit);
       } else {
+        if (filtered.length !== itemResults.length) {
+          total = Math.max(0, total - (itemResults.length - filtered.length));
+        }
         itemResults = filtered;
       }
     }
 
     // Compute full-catalog KPI summary across all matching rows (not limited to current page)
-    let summary: { totalItems: number; lowStockCount: number; outOfStockCount: number; totalValue: number } | undefined;
     if (!sqlTenantScoped && tenantId !== '*') {
       if (tenantId !== 'default') {
         summary = { totalItems: 0, lowStockCount: 0, outOfStockCount: 0, totalValue: 0 };
@@ -453,11 +502,29 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
       }
     }
 
+    // Legacy summary field names (`totalItems`/`totalValue`) remain the canonical response shape.
+    // Tenant-scoped callers also receive the multi-tenant aliases (`totalCount`/`totalValuationVnd`)
+    // so tenant dashboards can read the canonical names without breaking single-tenant clients.
+    const includeCanonicalAliases = tenantId !== '*' && tenantId !== 'default';
+    const apiSummary = summary
+      ? {
+          totalItems: summary.totalItems ?? summary.totalCount ?? 0,
+          lowStockCount: summary.lowStockCount,
+          outOfStockCount: summary.outOfStockCount,
+          totalValue: summary.totalValue ?? summary.totalValuationVnd ?? 0,
+          ...(includeCanonicalAliases
+            ? {
+                totalCount: summary.totalCount ?? summary.totalItems ?? 0,
+                totalValuationVnd: summary.totalValuationVnd ?? summary.totalValue ?? 0,
+              }
+            : {}),
+        }
+      : undefined;
     return c.json({
       success: true,
       data: itemResults,
       meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
-      ...(summary ? { summary } : {}),
+      ...(apiSummary ? { summary: apiSummary } : {}),
     });
   });
 
@@ -495,7 +562,11 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
 
     const db = getDatabase(c);
     const rawTenantId = resolveOpenApiIngredientTenant(c);
-    const body = c.req.valid('json');
+    const validBody = c.req.valid('json');
+    const body = {
+      ...validBody,
+      sku: typeof validBody.sku === 'string' ? validBody.sku.trim().toUpperCase() : validBody.sku,
+    };
     const rawBody = (await c.req?.json?.().catch(() => null)) as Record<string, unknown> | null;
     const bodyTenant =
       typeof (body?.tenant_id ?? body?.tenantId ?? body?.store_id ?? body?.storeId ?? rawBody?.tenant_id ?? rawBody?.tenantId ?? rawBody?.store_id ?? rawBody?.storeId) === 'string'
@@ -538,139 +609,391 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
       return c.json({ success: false, error: 'SKU already exists' }, 409);
     }
 
-    const id = `ing_${Date.now()}_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    const id = `ing_${crypto.randomUUID()}`;
     const isActiveInt = body.isActive !== false ? 1 : 0;
     const writeTenant = tenantId;
+    const openingStock = Number(body.currentStock || 0);
+    const openingCost = Number(body.costPerUnit ?? 0);
 
     if (!usingCanonical) {
+      const canonicalDb = db as unknown as CanonicalD1Database;
+      const [ingCols, invCols, smCols] = await Promise.all([
+        getTableColumns(canonicalDb, 'ingredients'),
+        getTableColumns(canonicalDb, 'inventory_items'),
+        getTableColumns(canonicalDb, 'stock_movements'),
+      ]);
+
+      const hasLegacyDualBridge = Boolean(
+        invCols?.has('tenant_id') && invCols?.has('unit_cost') && invCols?.has('is_active')
+      );
+      const hasTenantStorage = Boolean(ingCols?.has('tenant_id') || hasLegacyDualBridge);
+      if (ingCols && !hasTenantStorage && tenantId !== 'default') {
+        return c.json({ success: false, error: 'Database schema missing tenant isolation for ingredients' }, 500);
+      }
+
+      const buildDynamicInsert = (
+        table: string,
+        cols: Set<string>,
+        entries: Array<[string, unknown]>,
+        orIgnore = false
+      ): CanonicalD1Statement => {
+        const filtered = entries.filter(([col]) => cols.has(col));
+        const colList = filtered.map(([col]) => col).join(', ');
+        const placeholders = filtered.map(() => '?').join(', ');
+        const binds = filtered.map(([, val]) => val);
+        const verb = orIgnore ? 'INSERT OR IGNORE INTO' : 'INSERT INTO';
+        return db
+          .prepare(`${verb} ${table} (${colList}) VALUES (${placeholders})`)
+          .bind(...binds) as unknown as CanonicalD1Statement;
+      };
+
+      if (ingCols) {
+        const batchStmts: CanonicalD1Statement[] = [];
+        if (ingCols.has('tenant_id') || tenantId === 'default') {
+          batchStmts.push(
+            buildDynamicInsert('ingredients', ingCols, [
+              ['id', id],
+              ['name', body.name],
+              ['sku', body.sku],
+              ['category', body.category || 'raw'],
+              ['unit', body.unit],
+              ['cost_per_unit', openingCost],
+              ['current_stock', openingStock],
+              ['min_stock', body.minStock || 0],
+              ['max_stock', body.maxStock || 0],
+              ['is_active', isActiveInt],
+              ['supplier_id', body.supplierId || null],
+              ['tenant_id', writeTenant],
+              ['created_at', now],
+              ['updated_at', now],
+            ])
+          );
+        }
+        if (invCols && (invCols.has('tenant_id') || tenantId === 'default')) {
+          batchStmts.push(
+            buildDynamicInsert(
+              'inventory_items',
+              invCols,
+              [
+                ['id', id],
+                ['sku', body.sku],
+                ['tenant_id', writeTenant],
+                ['name', body.name],
+                ['category', body.category || 'raw_materials'],
+                ['unit', body.unit],
+                ['current_stock', openingStock],
+                ['min_stock', body.minStock || 0],
+                ['max_stock', body.maxStock || 0],
+                ['cost_per_unit', openingCost],
+                ['unit_cost', openingCost],
+                ['active', isActiveInt],
+                ['is_active', isActiveInt],
+                ['created_at', now],
+                ['updated_at', now],
+              ],
+              true
+            )
+          );
+        }
+        if (
+          openingStock > 0 &&
+          smCols &&
+          (ingCols.has('tenant_id') || tenantId === 'default') &&
+          (smCols.has('tenant_id') || tenantId === 'default')
+        ) {
+          const openMovId = `mov_${crypto.randomUUID()}`;
+          batchStmts.push(
+            buildDynamicInsert('stock_movements', smCols, [
+              ['id', openMovId],
+              ['ingredient_id', id],
+              ['type', 'in'],
+              ['quantity', openingStock],
+              ['reference_type', 'opening_balance'],
+              ['notes', 'Opening stock balance'],
+              ['created_by', user.id],
+              ['created_at', now],
+              ['tenant_id', writeTenant],
+              ['unit_cost', openingCost],
+            ])
+          );
+        }
+        try {
+          if (batchStmts.length > 0) {
+            await runAtomicBatch(canonicalDb, batchStmts);
+          }
+        } catch (err) {
+          if (isUniqueConstraintError(err)) {
+            return c.json({ success: false, error: 'SKU already exists' }, 409);
+          }
+          throw err;
+        }
+      } else {
+        const buildCreateStmts = (opts: {
+          withTenantCol: boolean;
+          withMirror: boolean;
+          withMirrorIsActive: boolean;
+          withOpeningMovement: boolean;
+        }): CanonicalD1Statement[] => {
+          const stmts: CanonicalD1Statement[] = [];
+          if (opts.withTenantCol) {
+            stmts.push(
+              db.prepare(
+                `INSERT INTO ingredients (id, name, sku, category, unit, cost_per_unit, current_stock, min_stock, max_stock, is_active, tenant_id, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              ).bind(
+                id,
+                body.name,
+                body.sku,
+                body.category || 'raw',
+                body.unit,
+                openingCost,
+                openingStock,
+                body.minStock || 0,
+                body.maxStock || 0,
+                isActiveInt,
+                writeTenant,
+                now,
+                now
+              ) as unknown as CanonicalD1Statement
+            );
+          } else {
+            stmts.push(
+              db.prepare(
+                `INSERT INTO ingredients (id, name, sku, category, unit, cost_per_unit, current_stock, min_stock, max_stock, is_active, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              ).bind(
+                id,
+                body.name,
+                body.sku,
+                body.category || 'raw',
+                body.unit,
+                openingCost,
+                openingStock,
+                body.minStock || 0,
+                body.maxStock || 0,
+                isActiveInt,
+                now,
+                now
+              ) as unknown as CanonicalD1Statement
+            );
+          }
+
+          if (opts.withMirror) {
+            if (opts.withMirrorIsActive) {
+              stmts.push(
+                db.prepare(
+                  `INSERT OR IGNORE INTO inventory_items (
+                    id, sku, tenant_id, name, category, unit, current_stock, min_stock, max_stock,
+                    cost_per_unit, active, is_active, created_at, updated_at
+                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                ).bind(
+                  id,
+                  body.sku,
+                  writeTenant,
+                  body.name,
+                  body.category || 'raw_materials',
+                  body.unit,
+                  openingStock,
+                  body.minStock || 0,
+                  body.maxStock || 0,
+                  openingCost,
+                  isActiveInt,
+                  isActiveInt,
+                  now,
+                  now
+                ) as unknown as CanonicalD1Statement
+              );
+            } else {
+              stmts.push(
+                db.prepare(
+                  `INSERT OR IGNORE INTO inventory_items (
+                    id, sku, tenant_id, name, category, unit, current_stock, min_stock, max_stock,
+                    cost_per_unit, active, created_at, updated_at
+                  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                ).bind(
+                  id,
+                  body.sku,
+                  writeTenant,
+                  body.name,
+                  body.category || 'raw_materials',
+                  body.unit,
+                  openingStock,
+                  body.minStock || 0,
+                  body.maxStock || 0,
+                  openingCost,
+                  isActiveInt,
+                  now,
+                  now
+                ) as unknown as CanonicalD1Statement
+              );
+            }
+          }
+
+          if (opts.withOpeningMovement && openingStock > 0) {
+            const openMovId = `mov_${crypto.randomUUID()}`;
+            if (opts.withTenantCol) {
+              stmts.push(
+                db.prepare(
+                  `INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_type, notes, created_by, created_at, tenant_id, unit_cost)
+                   VALUES (?, ?, 'in', ?, 'opening_balance', ?, ?, ?, ?, ?)`
+                ).bind(openMovId, id, openingStock, 'Opening stock balance', user.id, now, writeTenant, openingCost) as unknown as CanonicalD1Statement
+              );
+            } else {
+              stmts.push(
+                db.prepare(
+                  `INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_type, notes, created_by, created_at)
+                   VALUES (?, ?, 'in', ?, 'opening_balance', ?, ?, ?)`
+                ).bind(openMovId, id, openingStock, 'Opening stock balance', user.id, now) as unknown as CanonicalD1Statement
+              );
+            }
+          }
+
+          return stmts;
+        };
+
+        const createAttempts: Array<{
+          withTenantCol: boolean;
+          withMirror: boolean;
+          withMirrorIsActive: boolean;
+          withOpeningMovement: boolean;
+        }> = [
+          { withTenantCol: true, withMirror: true, withMirrorIsActive: false, withOpeningMovement: true },
+          { withTenantCol: true, withMirror: true, withMirrorIsActive: true, withOpeningMovement: false },
+          { withTenantCol: true, withMirror: true, withMirrorIsActive: false, withOpeningMovement: false },
+          { withTenantCol: true, withMirror: false, withMirrorIsActive: false, withOpeningMovement: false },
+        ];
+        if (tenantId === 'default') {
+          createAttempts.push(
+            { withTenantCol: false, withMirror: true, withMirrorIsActive: false, withOpeningMovement: false },
+            { withTenantCol: false, withMirror: false, withMirrorIsActive: false, withOpeningMovement: false }
+          );
+        }
+
+        let created = false;
+        let lastErr: unknown = null;
+        for (const attempt of createAttempts) {
+          try {
+            await runAtomicBatch(canonicalDb, buildCreateStmts(attempt));
+            created = true;
+            break;
+          } catch (err) {
+            lastErr = err;
+            if (isUniqueConstraintError(err)) {
+              return c.json({ success: false, error: 'SKU already exists' }, 409);
+            }
+            if (!isSchemaCompatError(err)) {
+              throw err;
+            }
+          }
+        }
+        if (!created) {
+          if (tenantId !== 'default') {
+            await runAtomicBatch(canonicalDb, [
+              db.prepare(
+                `INSERT INTO inventory_items (
+                  id, sku, tenant_id, name, category, unit, current_stock, min_stock, max_stock,
+                  cost_per_unit, active, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              ).bind(
+                id,
+                body.sku,
+                writeTenant,
+                body.name,
+                body.category || 'raw_materials',
+                body.unit,
+                openingStock,
+                body.minStock || 0,
+                body.maxStock || 0,
+                openingCost,
+                isActiveInt,
+                now,
+                now
+              ) as unknown as CanonicalD1Statement,
+              db.prepare(
+                `INSERT INTO ingredients (id, name, sku, category, unit, cost_per_unit, current_stock, min_stock, max_stock, is_active, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              ).bind(
+                id,
+                body.name,
+                body.sku,
+                body.category || 'raw',
+                body.unit,
+                openingCost,
+                openingStock,
+                body.minStock || 0,
+                body.maxStock || 0,
+                isActiveInt,
+                now,
+                now
+              ) as unknown as CanonicalD1Statement
+            ]);
+          } else {
+            throw lastErr;
+          }
+        }
+      }
+    } else {
       try {
         await db.prepare(
-          `INSERT INTO ingredients (id, name, sku, category, unit, cost_per_unit, current_stock, min_stock, max_stock, is_active, tenant_id, created_at, updated_at)
+          `INSERT INTO inventory_items (id, sku, tenant_id, name, unit, category, current_stock, min_stock, max_stock, cost_per_unit, active, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).bind(
           id,
-          body.name,
           body.sku,
-          body.category || 'raw',
+          tenantId,
+          body.name,
           body.unit,
-          body.costPerUnit ?? 0,
-          body.currentStock || 0,
+          body.category || 'general',
+          openingStock,
           body.minStock || 0,
           body.maxStock || 0,
+          openingCost,
           isActiveInt,
-          writeTenant,
           now,
           now
         ).run();
       } catch (err) {
-        if (tenantId !== 'default') {
-          try {
-            await db.prepare(
-              `INSERT INTO inventory_items (
-                id, sku, tenant_id, name, category, unit, current_stock, min_stock, max_stock,
-                cost_per_unit, unit_cost, active, is_active, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-            ).bind(
-              id,
-              body.sku,
-              tenantId,
-              body.name,
-              body.category || 'raw_materials',
-              body.unit,
-              body.currentStock || 0,
-              body.minStock || 0,
-              body.maxStock || 0,
-              body.costPerUnit || 0,
-              body.costPerUnit || 0,
-              isActiveInt,
-              isActiveInt,
-              now,
-              now
-            ).run();
-            usingCanonical = true;
-          } catch {
-            throw err;
-          }
-        } else {
+        if (isUniqueConstraintError(err)) {
+          return c.json({ success: false, error: 'SKU already exists' }, 409);
+        }
+        if (!isSchemaCompatError(err)) throw err;
+        try {
           await db.prepare(
-            `INSERT INTO ingredients (id, name, sku, category, unit, cost_per_unit, current_stock, min_stock, max_stock, is_active, created_at, updated_at)
+            `INSERT INTO inventory_items (id, tenant_id, name, unit, category, current_stock, min_stock, max_stock, unit_cost, is_active, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).bind(
             id,
+            tenantId,
             body.name,
-            body.sku,
-            body.category || 'raw',
             body.unit,
-            body.costPerUnit ?? 0,
-            body.currentStock || 0,
+            body.category || 'general',
+            openingStock,
             body.minStock || 0,
             body.maxStock || 0,
+            openingCost,
+            isActiveInt,
+            now,
+            now
+          ).run();
+        } catch (innerErr) {
+          if (tenantId !== 'default') throw innerErr;
+          await db.prepare(
+            `INSERT INTO inventory_items (id, name, unit, category, current_stock, min_stock, max_stock, unit_cost, is_active, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).bind(
+            id,
+            body.name,
+            body.unit,
+            body.category || 'general',
+            openingStock,
+            body.minStock || 0,
+            body.maxStock || 0,
+            openingCost,
             isActiveInt,
             now,
             now
           ).run();
         }
-      }
-
-      await db.prepare(
-        `INSERT OR IGNORE INTO inventory_items (
-          id, sku, tenant_id, name, category, unit, current_stock, min_stock, max_stock,
-          cost_per_unit, unit_cost, active, is_active, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).bind(
-        id,
-        body.sku,
-        tenantId,
-        body.name,
-        body.category || 'raw_materials',
-        body.unit,
-        body.currentStock || 0,
-        body.minStock || 0,
-        body.maxStock || 0,
-        body.costPerUnit || 0,
-        body.costPerUnit || 0,
-        isActiveInt,
-        isActiveInt,
-        now,
-        now
-      ).run().catch(() => {});
-    } else {
-      try {
-        await db.prepare(
-          `INSERT INTO inventory_items (id, tenant_id, name, unit, category, current_stock, min_stock, max_stock, unit_cost, is_active, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(
-          id,
-          tenantId,
-          body.name,
-          body.unit,
-          body.category || 'general',
-          body.currentStock || 0,
-          body.minStock || 0,
-          body.maxStock || 0,
-          body.costPerUnit || 0,
-          isActiveInt,
-          now,
-          now
-        ).run();
-      } catch (err) {
-        if (tenantId !== 'default') throw err;
-        await db.prepare(
-          `INSERT INTO inventory_items (id, name, unit, category, current_stock, min_stock, max_stock, unit_cost, is_active, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(
-          id,
-          body.name,
-          body.unit,
-          body.category || 'general',
-          body.currentStock || 0,
-          body.minStock || 0,
-          body.maxStock || 0,
-          body.costPerUnit || 0,
-          isActiveInt,
-          now,
-          now
-        ).run();
       }
     }
 
@@ -687,8 +1010,18 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
     let ingredient: any = null;
     if (!usingCanonical) {
       ingredient = await db.prepare('SELECT * FROM ingredients WHERE id = ?').bind(id).first();
-    } else {
-      ingredient = await db.prepare('SELECT *, id as sku, unit_cost as cost_per_unit FROM inventory_items WHERE id = ?').bind(id).first();
+    }
+    if (!ingredient) {
+      // Non-default tenants with a tenant-less legacy `ingredients` table only get an
+      // `inventory_items` row, so the response must read the mirror when the legacy lookup misses.
+      ingredient = await db
+        .prepare('SELECT *, COALESCE(sku, id) as sku, COALESCE(cost_per_unit, unit_cost, 0) as cost_per_unit FROM inventory_items WHERE id = ?')
+        .bind(id)
+        .first()
+        .catch(() => null);
+      if (!ingredient) {
+        ingredient = await db.prepare('SELECT * FROM inventory_items WHERE id = ?').bind(id).first().catch(() => null);
+      }
       if (ingredient) {
         ingredient = { ...ingredient, sku: body.sku };
       }
@@ -705,7 +1038,12 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
     const db = getDatabase(c);
     const tenantId = resolveOpenApiIngredientTenant(c);
     const { id } = c.req.valid('param');
-    const body = c.req.valid('json');
+    const rawBody = (await c.req?.json?.().catch(() => null)) as Record<string, unknown> | null;
+    const validPatchBody = c.req.valid('json');
+    const body = {
+      ...validPatchBody,
+      ...(typeof validPatchBody.sku === 'string' ? { sku: validPatchBody.sku.trim().toUpperCase() } : {}),
+    };
     const now = new Date().toISOString();
 
     let existing: any = null;
@@ -737,33 +1075,59 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
       body.expectedUpdatedAt !== undefined ||
       body.expectedCurrentStock !== undefined ||
       body.expectedCostPerUnit !== undefined;
+    const concurrentModification = (message: string) =>
+      c.json(
+        { success: false, error: message, code: 'INGREDIENT_CONCURRENT_MODIFICATION' },
+        409
+      );
     if (
       body.expectedUpdatedAt !== undefined &&
       existing.updated_at !== undefined &&
       existing.updated_at !== null &&
       String(existing.updated_at) !== String(body.expectedUpdatedAt)
     ) {
-      return c.json(
-        { success: false, error: 'Ingredient was modified concurrently. Please reload and try again.' },
-        409
-      );
+      return concurrentModification('Ingredient was modified concurrently. Please reload and try again.');
     }
     if (
       body.expectedCurrentStock !== undefined &&
       Number(existing.current_stock ?? 0) !== Number(body.expectedCurrentStock)
     ) {
-      return c.json(
-        { success: false, error: 'Ingredient stock changed concurrently. Please reload and try again.' },
-        409
-      );
+      return concurrentModification('Ingredient stock changed concurrently. Please reload and try again.');
     }
     if (
       body.expectedCostPerUnit !== undefined &&
-      Number(existing.cost_per_unit ?? 0) !== Number(body.expectedCostPerUnit)
+      Number(existing.cost_per_unit ?? existing.unit_cost ?? 0) !== Number(body.expectedCostPerUnit)
+    ) {
+      return concurrentModification('Ingredient cost changed concurrently. Please reload and try again.');
+    }
+    const buildPreconditionWhere = (): string => {
+      const clauses: string[] = [];
+      if (body.expectedUpdatedAt !== undefined) clauses.push('updated_at = ?');
+      if (body.expectedCurrentStock !== undefined) clauses.push('COALESCE(current_stock, 0) = ?');
+      if (body.expectedCostPerUnit !== undefined) clauses.push('COALESCE(cost_per_unit, unit_cost, 0) = ?');
+      return clauses.length ? ` AND ${clauses.join(' AND ')}` : '';
+    };
+    const preconditionParams = (): (string | number)[] => {
+      const values: (string | number)[] = [];
+      if (body.expectedUpdatedAt !== undefined) values.push(String(body.expectedUpdatedAt));
+      if (body.expectedCurrentStock !== undefined) values.push(Number(body.expectedCurrentStock));
+      if (body.expectedCostPerUnit !== undefined) values.push(Number(body.expectedCostPerUnit));
+      return values;
+    };
+
+    // Reject direct stock balance overrides after tenant authorization check
+    if (
+      body.currentStock !== undefined ||
+      body.current_stock !== undefined ||
+      (rawBody && ('currentStock' in rawBody || 'current_stock' in rawBody))
     ) {
       return c.json(
-        { success: false, error: 'Ingredient cost changed concurrently. Please reload and try again.' },
-        409
+        {
+          success: false,
+          error: 'Direct stock mutation is forbidden; use POST /api/inventory/movements',
+          code: 'DIRECT_STOCK_MUTATION_FORBIDDEN',
+        },
+        400
       );
     }
     const isLegacyUnscopedRow =
@@ -819,11 +1183,11 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
     }
     if (body.costPerUnit !== undefined) {
       updates.push('cost_per_unit = ?'); params.push(body.costPerUnit);
-      canonicalUpdates.push('cost_per_unit = ?', 'unit_cost = ?'); canonicalParams.push(body.costPerUnit, body.costPerUnit);
-    }
-    if (body.currentStock !== undefined) {
-      updates.push('current_stock = ?'); params.push(body.currentStock);
-      canonicalUpdates.push('current_stock = ?'); canonicalParams.push(body.currentStock);
+      canonicalUpdates.push('cost_per_unit = ?'); canonicalParams.push(body.costPerUnit);
+      const invCols = await getTableColumns(db as unknown as CanonicalD1Database, 'inventory_items');
+      if (invCols && invCols.has('unit_cost')) {
+        canonicalUpdates.push('unit_cost = ?'); canonicalParams.push(body.costPerUnit);
+      }
     }
     if (body.minStock !== undefined) {
       updates.push('min_stock = ?'); params.push(body.minStock);
@@ -836,7 +1200,7 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
     if (body.isActive !== undefined) {
       const isActiveInt = body.isActive ? 1 : 0;
       updates.push('is_active = ?'); params.push(isActiveInt);
-      canonicalUpdates.push('active = ?', 'is_active = ?'); canonicalParams.push(isActiveInt, isActiveInt);
+      canonicalUpdates.push('active = ?'); canonicalParams.push(isActiveInt);
     }
 
     if (updates.length === 0) {
@@ -845,116 +1209,69 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
 
     updates.push('updated_at = ?');
     params.push(now, id);
+    canonicalUpdates.push('updated_at = ?');
+    canonicalParams.push(now, id);
 
-    const casClauses: string[] = [];
-    const canonicalCasClauses: string[] = [];
-    const casParams: (string | number)[] = [];
-    if (body.expectedCurrentStock !== undefined) {
-      casClauses.push('COALESCE(current_stock, 0) = ?');
-      canonicalCasClauses.push('COALESCE(current_stock, 0) = ?');
-      casParams.push(Number(body.expectedCurrentStock));
-    }
-    if (body.expectedCostPerUnit !== undefined) {
-      casClauses.push('COALESCE(cost_per_unit, 0) = ?');
-      canonicalCasClauses.push('COALESCE(cost_per_unit, unit_cost, 0) = ?');
-      casParams.push(Number(body.expectedCostPerUnit));
-    }
-    if (body.expectedUpdatedAt !== undefined && existing.updated_at !== undefined && existing.updated_at !== null) {
-      casClauses.push('updated_at = ?');
-      canonicalCasClauses.push('updated_at = ?');
-      casParams.push(String(body.expectedUpdatedAt));
-    }
-    const casSql = casClauses.length > 0 ? ` AND ${casClauses.join(' AND ')}` : '';
-    const canonicalCasSql = canonicalCasClauses.length > 0 ? ` AND ${canonicalCasClauses.join(' AND ')}` : '';
+    const buildUpdateStmts = (opts: { scoped: boolean; withMirror: boolean }): CanonicalD1Statement[] => {
+      const stmts: CanonicalD1Statement[] = [];
+      const tenantWhere = opts.scoped ? " AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?" : '';
+      const preconditionWhere = buildPreconditionWhere();
+      if (!usingCanonical) {
+        const ingBinds = opts.scoped
+          ? [...params, effectiveRowTenant, ...preconditionParams()]
+          : [...params, ...preconditionParams()];
+        stmts.push(
+          db.prepare(`UPDATE ingredients SET ${updates.join(', ')} WHERE id = ?${tenantWhere}${preconditionWhere}`).bind(...ingBinds) as unknown as CanonicalD1Statement
+        );
+      }
+      if (opts.withMirror || usingCanonical) {
+        const invBinds = opts.scoped
+          ? [...canonicalParams, effectiveRowTenant, ...preconditionParams()]
+          : [...canonicalParams, ...preconditionParams()];
+        stmts.push(
+          db.prepare(`UPDATE inventory_items SET ${canonicalUpdates.join(', ')} WHERE id = ?${tenantWhere}${preconditionWhere}`).bind(...invBinds) as unknown as CanonicalD1Statement
+        );
+      }
+      return stmts;
+    };
 
-    if (!usingCanonical) {
+    const updateAttempts: Array<{ scoped: boolean; withMirror: boolean }> = [
+      { scoped: true, withMirror: true },
+      { scoped: true, withMirror: false },
+    ];
+    if (isLegacyUnscopedRow && hasVerifiedTenantOwnership) {
+      updateAttempts.push({ scoped: false, withMirror: true }, { scoped: false, withMirror: false });
+    }
+
+    let updated = false;
+    for (let i = 0; i < updateAttempts.length; i++) {
+      const attempt = updateAttempts[i];
       try {
-        const upd = await db.prepare(
-          `UPDATE ingredients SET ${updates.join(', ')} WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?${casSql}`
-        ).bind(...params, effectiveRowTenant, ...casParams).run();
-        if (upd?.meta && typeof upd.meta.changes === 'number' && upd.meta.changes === 0) {
+        const results = await runAtomicBatch(db as unknown as CanonicalD1Database, buildUpdateStmts(attempt));
+        const primaryChanges = results[0]?.meta?.changes;
+        if (typeof primaryChanges === 'number' && primaryChanges === 0) {
           if (hasPrecondition) {
-            return c.json(
-              { success: false, error: 'Ingredient was modified concurrently. Please reload and try again.' },
-              409
-            );
+            return concurrentModification('Ingredient was modified concurrently. Please reload and try again.');
           }
-          if (isLegacyUnscopedRow && hasVerifiedTenantOwnership) {
-            await db.prepare(`UPDATE ingredients SET ${updates.join(', ')} WHERE id = ?`).bind(...params).run();
-          } else {
-            return c.json({ success: false, error: 'Ingredient not found' }, 404);
+          if (attempt.scoped && isLegacyUnscopedRow && hasVerifiedTenantOwnership) {
+            continue;
           }
-        }
-      } catch {
-        if (isLegacyUnscopedRow && hasVerifiedTenantOwnership) {
-          const fallbackUpd = await db.prepare(`UPDATE ingredients SET ${updates.join(', ')} WHERE id = ?${casSql}`).bind(...params, ...casParams).run();
-          if (hasPrecondition && fallbackUpd?.meta && typeof fallbackUpd.meta.changes === 'number' && fallbackUpd.meta.changes === 0) {
-            return c.json(
-              { success: false, error: 'Ingredient was modified concurrently. Please reload and try again.' },
-              409
-            );
-          }
-        } else {
           return c.json({ success: false, error: 'Ingredient not found' }, 404);
         }
+        updated = true;
+        break;
+      } catch (err) {
+        if (isSchemaCompatError(err) && i < updateAttempts.length - 1) {
+          continue;
+        }
+        if (attempt.scoped && isLegacyUnscopedRow && hasVerifiedTenantOwnership && i < updateAttempts.length - 1) {
+          continue;
+        }
+        return c.json({ success: false, error: 'Ingredient not found' }, 404);
       }
     }
-
-    if (canonicalUpdates.length > 0) {
-      canonicalUpdates.push('updated_at = ?');
-      canonicalParams.push(now, id);
-      if (usingCanonical) {
-        try {
-          const upd = await db.prepare(
-            `UPDATE inventory_items SET ${canonicalUpdates.join(', ')} WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?${canonicalCasSql}`
-          ).bind(...canonicalParams, effectiveRowTenant, ...casParams).run();
-          if (upd?.meta && typeof upd.meta.changes === 'number' && upd.meta.changes === 0) {
-            if (hasPrecondition) {
-              return c.json(
-                { success: false, error: 'Ingredient was modified concurrently. Please reload and try again.' },
-                409
-              );
-            }
-            if (isLegacyUnscopedRow && hasVerifiedTenantOwnership) {
-              const fallbackUpd = await db.prepare(
-                `UPDATE inventory_items SET ${canonicalUpdates.join(', ')} WHERE id = ?${canonicalCasSql}`
-              ).bind(...canonicalParams, ...casParams).run();
-              if (fallbackUpd?.meta && typeof fallbackUpd.meta.changes === 'number' && fallbackUpd.meta.changes === 0) {
-                return c.json({ success: false, error: 'Ingredient not found' }, 404);
-              }
-            } else {
-              return c.json({ success: false, error: 'Ingredient not found' }, 404);
-            }
-          }
-        } catch {
-          if (isLegacyUnscopedRow && hasVerifiedTenantOwnership) {
-            const fallbackUpd = await db.prepare(
-              `UPDATE inventory_items SET ${canonicalUpdates.join(', ')} WHERE id = ?${canonicalCasSql}`
-            ).bind(...canonicalParams, ...casParams).run();
-            if (fallbackUpd?.meta && typeof fallbackUpd.meta.changes === 'number' && fallbackUpd.meta.changes === 0) {
-              if (hasPrecondition) {
-                return c.json(
-                  { success: false, error: 'Ingredient was modified concurrently. Please reload and try again.' },
-                  409
-                );
-              }
-              return c.json({ success: false, error: 'Ingredient not found' }, 404);
-            }
-          } else {
-            return c.json({ success: false, error: 'Ingredient not found' }, 404);
-          }
-        }
-      } else {
-        try {
-          await db.prepare(
-            `UPDATE inventory_items SET ${canonicalUpdates.join(', ')} WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
-          ).bind(...canonicalParams, effectiveRowTenant).run();
-        } catch {
-          if (isLegacyUnscopedRow && hasVerifiedTenantOwnership) {
-            await db.prepare(`UPDATE inventory_items SET ${canonicalUpdates.join(', ')} WHERE id = ?`).bind(...canonicalParams).run().catch(() => {});
-          }
-        }
-      }
+    if (!updated) {
+      return c.json({ success: false, error: 'Ingredient not found' }, 404);
     }
 
     const writeTenant = effectiveRowTenant;
@@ -1095,39 +1412,64 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
       return c.json({ success: false, error: 'Cannot delete ingredient used in purchase orders' }, 409);
     }
 
-    if (!usingCanonical) {
+    // Soft-deactivate atomically across ingredients + inventory_items to preserve ledger and recipe history
+    const buildDeactivateStmts = (opts: { scoped: boolean; withMirror: boolean }): CanonicalD1Statement[] => {
+      const stmts: CanonicalD1Statement[] = [];
+      const tenantWhere = opts.scoped ? " AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?" : '';
+      if (!usingCanonical) {
+        const ingBinds = opts.scoped ? [now, id, effectiveRowTenant] : [now, id];
+        stmts.push(
+          db.prepare(`UPDATE ingredients SET is_active = 0, updated_at = ? WHERE id = ?${tenantWhere}`).bind(...ingBinds) as unknown as CanonicalD1Statement
+        );
+      }
+      if (opts.withMirror || usingCanonical) {
+        const invBinds = opts.scoped ? [now, id, effectiveRowTenant] : [now, id];
+        stmts.push(
+          db.prepare(`UPDATE inventory_items SET active = 0, updated_at = ? WHERE id = ?${tenantWhere}`).bind(...invBinds) as unknown as CanonicalD1Statement
+        );
+      }
+      return stmts;
+    };
+
+    const deleteAttempts: Array<{ scoped: boolean; withMirror: boolean }> = [
+      { scoped: true, withMirror: true },
+      { scoped: true, withMirror: false },
+    ];
+    if (isLegacyUnscopedRow && hasVerifiedTenantOwnership) {
+      deleteAttempts.push({ scoped: false, withMirror: true }, { scoped: false, withMirror: false });
+    }
+
+    let deactivated = false;
+    for (let i = 0; i < deleteAttempts.length; i++) {
+      const attempt = deleteAttempts[i];
       try {
-        const del = await db.prepare(
-          "DELETE FROM ingredients WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-        ).bind(id, effectiveRowTenant).run();
-        if (del?.meta && typeof del.meta.changes === 'number' && del.meta.changes === 0) {
-          if (isLegacyUnscopedRow && hasVerifiedTenantOwnership) {
-            await db.prepare('DELETE FROM ingredients WHERE id = ?').bind(id).run();
-          } else {
-            return c.json({ success: false, error: 'Ingredient not found' }, 404);
+        const results = await runAtomicBatch(db as unknown as CanonicalD1Database, buildDeactivateStmts(attempt));
+        const primaryChanges = results[0]?.meta?.changes;
+        if (typeof primaryChanges === 'number' && primaryChanges === 0) {
+          if (attempt.scoped && isLegacyUnscopedRow && hasVerifiedTenantOwnership) {
+            continue;
           }
-        }
-      } catch {
-        if (isLegacyUnscopedRow && hasVerifiedTenantOwnership) {
-          await db.prepare('DELETE FROM ingredients WHERE id = ?').bind(id).run();
-        } else {
           return c.json({ success: false, error: 'Ingredient not found' }, 404);
         }
+        deactivated = true;
+        break;
+      } catch (err) {
+        if (isSchemaCompatError(err) && i < deleteAttempts.length - 1) {
+          continue;
+        }
+        if (attempt.scoped && isLegacyUnscopedRow && hasVerifiedTenantOwnership && i < deleteAttempts.length - 1) {
+          continue;
+        }
+        return c.json({ success: false, error: 'Ingredient not found' }, 404);
       }
     }
-    try {
-      await db.prepare(
-        "DELETE FROM inventory_items WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-      ).bind(id, effectiveRowTenant).run();
-    } catch {
-      if (isLegacyUnscopedRow && hasVerifiedTenantOwnership) {
-        await db.prepare('DELETE FROM inventory_items WHERE id = ?').bind(id).run().catch(() => {});
-      }
+    if (!deactivated) {
+      return c.json({ success: false, error: 'Ingredient not found' }, 404);
     }
 
     const writeTenant = effectiveRowTenant;
-    await writeIngredientAuditLog(db, user.id, 'ingredient_delete', id, JSON.stringify({ tenant_id: writeTenant }), now, writeTenant);
+    await writeIngredientAuditLog(db, user.id, 'ingredient_delete', id, JSON.stringify({ tenant_id: writeTenant, soft_deactivated: true }), now, writeTenant);
 
-    return c.json({ success: true, data: { id, deleted: true } });
+    return c.json({ success: true, data: { id, deleted: true, is_active: 0 } });
   });
 }

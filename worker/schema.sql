@@ -1408,6 +1408,8 @@ CREATE TABLE IF NOT EXISTS stock_movements (
   reference_type TEXT,
   notes TEXT,
   created_by TEXT,
+  unit_cost REAL DEFAULT 0,
+  receipt_key TEXT,
   created_at TEXT DEFAULT (datetime('now')),
   FOREIGN KEY (ingredient_id) REFERENCES ingredients(id) ON DELETE CASCADE
 );
@@ -2471,3 +2473,20 @@ BEGIN
   SELECT RAISE(ABORT, 'saas_audit_logs is append-only and cannot be deleted');
 END;
 
+-- Inventory guards and tenant-scoped idempotency indexes
+CREATE TABLE IF NOT EXISTS inventory_mutation_guards (
+  stock_ok INTEGER NOT NULL DEFAULT 1 CONSTRAINT inv_stock_cas_conflict CHECK (stock_ok = 1),
+  po_state_ok INTEGER NOT NULL DEFAULT 1 CONSTRAINT inv_po_state_conflict CHECK (po_state_ok = 1)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_order_dedup
+  ON stock_movements(COALESCE(NULLIF(TRIM(tenant_id), ''), 'default'), reference_type, reference_id, ingredient_id, type)
+  WHERE reference_type = 'order' AND reference_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_receipt_key_uniq
+  ON stock_movements(COALESCE(NULLIF(TRIM(tenant_id), ''), 'default'), receipt_key)
+  WHERE receipt_key IS NOT NULL AND receipt_key != '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ingredients_tenant_sku
+  ON ingredients(tenant_id, sku);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_items_tenant_sku
+  ON inventory_items(tenant_id, sku);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_po_tenant_number
+  ON purchase_orders(tenant_id, po_number);

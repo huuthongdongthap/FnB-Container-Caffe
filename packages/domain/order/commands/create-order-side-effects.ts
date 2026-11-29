@@ -10,6 +10,7 @@ import { generateId } from '../model/helpers';
 import { notifyTelegram } from '../notifications/telegram';
 import { deductInventoryForOrder } from '@aura/domain-inventory';
 import { isHeldOutOfKds } from '@aura/domain-kitchen';
+import { resolveTenantErpnextCredentials } from 'worker/src/lib/erpnext-credentials';
 import { syncOrderToERPNext } from 'worker/src/tree/erpnext/sync.js';
 import type { OrderSnapshotResult } from '../policies/order-snapshot';
 import { sanitizeCustomerIdentity } from '../policies/loyalty-trigger';
@@ -217,29 +218,35 @@ export async function runPostOrderSideEffects(params: PostOrderParams): Promise<
   const isInitiallyPaid = ['paid', 'completed'].includes(String(params.initialPaymentStatus || '').trim().toLowerCase());
 
   if (ctx?.waitUntil && isInitiallyPaid) {
-    const mappedErpItems = snapshot.items.map((it) => ({
-      item_code: it.menuItemId,
-      product_id: it.menuItemId,
-      quantity: it.quantity,
-      unit_price: it.unitPriceCents,
-      rate: it.unitPriceCents,
-      subtotal: it.subtotalCents,
-      amount: it.subtotalCents,
-    }));
-    ctx.waitUntil(Promise.resolve(syncOrderToERPNext(
-      {
-        ERPNEXT_URL: (env as Record<string, string>).ERPNEXT_URL!,
-        ERPNEXT_API_KEY: (env as Record<string, string>).ERPNEXT_API_KEY!,
-        ERPNEXT_API_SECRET: (env as Record<string, string>).ERPNEXT_API_SECRET!
-      },
-      orderId,
-      {
-        customer_name: data.customer_name, customer_phone: data.customer_phone,
-        customer_id: undefined, table_id: resolvedTableId,
-        items: mappedErpItems,
-        total: snapshot.total, payment_method: validatedMethod, notes: data.notes ?? undefined
+    ctx.waitUntil((async () => {
+      const creds = await resolveTenantErpnextCredentials(env, effectiveTenant);
+      if (!creds) {
+        return;
       }
-    )));
+      const mappedErpItems = snapshot.items.map((it) => ({
+        item_code: it.menuItemId,
+        product_id: it.menuItemId,
+        quantity: it.quantity,
+        unit_price: it.unitPriceCents,
+        rate: it.unitPriceCents,
+        subtotal: it.subtotalCents,
+        amount: it.subtotalCents,
+      }));
+      await syncOrderToERPNext(
+        {
+          ERPNEXT_URL: creds.url,
+          ERPNEXT_API_KEY: creds.apiKey,
+          ERPNEXT_API_SECRET: creds.apiSecret,
+        },
+        orderId,
+        {
+          customer_name: data.customer_name, customer_phone: data.customer_phone,
+          customer_id: undefined, table_id: resolvedTableId,
+          items: mappedErpItems,
+          total: snapshot.total, payment_method: validatedMethod, notes: data.notes ?? undefined
+        }
+      );
+    })());
   }
 
   if (validatedMethod === 'cod') {
@@ -299,7 +306,20 @@ export async function runPostOrderSideEffects(params: PostOrderParams): Promise<
       effectiveTenant
     );
   } catch (e) {
-    log.warn('Inventory deduction failed for order', { orderId, message: (e as Error).message });
+    const errMsg = (e as Error).message;
+    log.warn('Inventory deduction failed for order', { orderId, tenantId: effectiveTenant, message: errMsg });
+    try {
+      const mc = createMetricsCollector(db);
+      const metricPromise = mc.recordMetric('inventory_deduction_failed', 1, {
+        order_id: orderId,
+        tenant_id: effectiveTenant,
+        error: errMsg,
+      });
+      if (ctx?.waitUntil) ctx.waitUntil(metricPromise);
+      else await metricPromise;
+    } catch {
+      // Non-blocking metrics fallback
+    }
   }
 
   if (validEmail) {
