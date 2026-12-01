@@ -23,10 +23,11 @@ export async function detectBirthdayCandidates(
     if (scoped && tenantId) {
       try {
         const { results } = await db.prepare(`
-          SELECT c.id, c.name, c.phone, c.email, c.loyalty_tier, c.date_of_birth, c.tenant_id
+          SELECT c.id, c.name, c.phone, c.email, c.loyalty_tier, c.tenant_id,
+                 COALESCE(c.birthday, c.date_of_birth) AS birthday
           FROM customers c
-          WHERE c.date_of_birth IS NOT NULL
-            AND substr(c.date_of_birth, 6, 2) = ?
+          WHERE COALESCE(c.birthday, c.date_of_birth) IS NOT NULL
+            AND substr(COALESCE(c.birthday, c.date_of_birth), 6, 2) = ?
             AND COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default') = ?
             AND (c.phone IS NOT NULL OR c.email IS NOT NULL)
             AND NOT EXISTS (
