@@ -729,39 +729,37 @@ adminQRRouter.post('/regenerate', requireAuth(['owner', 'manager', 'supervisor',
   const tenantSlugMap = await resolveVerifiedTenantSlugs(db, [tenantId]);
   try {
     if (tables.length > 0) {
-      try {
-        const scopedDeleteStmts = tables.map((t) =>
-          db
-            .prepare(
-              "DELETE FROM table_qr_codes WHERE table_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-            )
-            .bind(t.id, tenantId)
-        );
-        if (typeof db.batch === 'function') {
-          await db.batch(scopedDeleteStmts);
-        } else {
-          for (const stmt of scopedDeleteStmts) {
-            await stmt.run();
-          }
-        }
-      } catch (err) {
-        if (tenantId !== 'default') {
-          throw err;
-        }
-        const deleteStmts = tables.map((t) =>
-          db.prepare('DELETE FROM table_qr_codes WHERE table_id = ?').bind(t.id)
-        );
-        if (typeof db.batch === 'function') {
-          await db.batch(deleteStmts);
-        } else {
-          for (const stmt of deleteStmts) {
-            await stmt.run();
-          }
+      const scopedDeleteStmts = tables.map((t) =>
+        db
+          .prepare(
+            "DELETE FROM table_qr_codes WHERE table_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          )
+          .bind(t.id, tenantId)
+      );
+      if (typeof db.batch === 'function') {
+        await db.batch(scopedDeleteStmts);
+      } else {
+        for (const stmt of scopedDeleteStmts) {
+          await stmt.run();
         }
       }
     }
-  } catch {
-    // ignore if table_qr_codes is missing
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/no such column:\s*tenant_id/i.test(msg) && tenantId === 'default' && tables.length > 0) {
+      const deleteStmts = tables.map((t) =>
+        db.prepare('DELETE FROM table_qr_codes WHERE table_id = ?').bind(t.id)
+      );
+      if (typeof db.batch === 'function') {
+        await db.batch(deleteStmts);
+      } else {
+        for (const stmt of deleteStmts) {
+          await stmt.run();
+        }
+      }
+    } else if (!/no such table:\s*table_qr_codes/i.test(msg)) {
+      throw err;
+    }
   }
   await upsertTenantTableQrRows(db, tables, tenantSlugMap);
   return c.json({ success: true, message: 'All QR codes regenerated' });

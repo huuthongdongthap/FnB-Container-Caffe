@@ -135,9 +135,15 @@ export async function updateOrder(
       if (!persistedShipperId || !cleanActorId || persistedShipperId !== cleanActorId) {
         return errorResponse('Shippers may only update orders assigned to them', 403);
       }
-      if (body.payment_method !== undefined || body.assigned_shipper_id !== undefined) {
+      if (body.payment_method !== undefined || body.assigned_shipper_id !== undefined || body.shipper_name !== undefined) {
         return errorResponse('Shippers cannot modify payment_method or reassign shipper', 403);
       }
+    }
+    if (
+      ['kitchen', 'barista', 'chef', 'bep'].includes(normalizedRole) &&
+      (body.payment_method !== undefined || body.assigned_shipper_id !== undefined || body.shipper_name !== undefined)
+    ) {
+      return errorResponse('Kitchen roles cannot modify payment_method or shipper assignment', 403);
     }
     if (body.payment_method !== undefined) {
       const allowedMethods = ['payos', 'cod', 'cash', 'vietqr', 'bank_transfer', 'qr'];

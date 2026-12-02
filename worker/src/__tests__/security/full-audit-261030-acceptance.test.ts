@@ -7489,7 +7489,7 @@ describe('Phase 39 acceptance (AL1..AL4)', () => {
     );
 
     expect(spendCashbackSrc).toContain('Order is not eligible for cashback spend');
-    expect(spendCashbackSrc).toContain('total = MAX(0, total - ?)');
+    expect(spendCashbackSrc).toContain('total = MAX(0, COALESCE(total, 0) - ?)');
     expect(detectSrc).toContain('sevenDaysAgo');
     expect(warningsSrc).toContain('sevenDaysAgo');
     expect(tierHandlersSrc).not.toContain('body.birthday_discount ?? body.birthdayDiscount ?? body.birthday_bonus');
@@ -8824,7 +8824,7 @@ describe('Phase 49 (AV1..AV4) — Loyalty/Referrals, Mobile POS/Checkin/Admin Me
     expect(processRefSrc).toContain(
       "UPDATE referral_codes SET total_points_earned = total_points_earned + ? WHERE code = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
     );
-    expect(refCashbackSrc).toContain('referralClaimBatchIndex');
+    expect(refCashbackSrc).toContain('claimChanges === 0');
     expect(oaAdminSrc).toContain("const LOYALTY_POINT_ADJUST_ROLES = ['owner', 'manager', 'admin'];");
     expect(oaRewardSrc).toContain("const LOYALTY_REWARD_WRITE_ROLES = ['owner', 'manager', 'admin'];");
     expect(oaDbHelpersSrc).toContain('getVietnamMonthAndYear');
@@ -9491,7 +9491,7 @@ describe('Phase 52 (AY1..AY4) — Inventory/PO/BOM, Loyalty/Tiers/Cashback, CRM 
     expect(adminLoyaltySrc).toContain("userTenant === '*' || userTenant === 'hq'");
     expect(phoneAuthSrc).toContain('newCustomerVerified');
     expect(spendCashbackSrc).toContain('total = MAX(0, COALESCE(total, total_amount, 0) - ?)');
-    expect(spendCashbackSrc).toContain('UPDATE orders SET total_amount = total WHERE id = ?');
+    expect(spendCashbackSrc).toContain('total_amount = MAX(0, COALESCE(total, total_amount, 0) - ?)');
 
     // Runtime check: syncLoyaltyAccountAndCustomerBalance rejects negative overdraft when CAS returns 0 changes
     const zeroChangesDb = {
@@ -9771,7 +9771,7 @@ describe('Phase 53 (AZ1..AZ4) — Tenant Boundary Core, Payment Settlement Integ
       'utf8'
     );
 
-    expect(staffTipsSrc).toContain('SELECT ts.waiter_id FROM table_sessions ts');
+    expect(staffTipsSrc).toContain('SELECT ts.id FROM table_sessions ts');
     expect(staffTipsSrc).toContain('Cannot modify tip_amount on a paid or completed order');
     expect(staffHandlersSrc).toContain('resolveOpenApiStaffTenant');
     expect(staffAuthSrc).toContain('pin_lockout');

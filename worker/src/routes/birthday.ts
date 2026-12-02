@@ -148,7 +148,7 @@ async function findBirthdayCustomer(
     if (tenantId !== '*') {
       try {
         row = await db
-          .prepare(`SELECT *, date_of_birth AS birthday FROM customers WHERE ${col} = ? ORDER BY CASE WHEN COALESCE(NULLIF(tenant_id, ''), 'default') = ? THEN 0 ELSE 1 END`)
+          .prepare(`SELECT *, COALESCE(NULLIF(TRIM(birthday), ''), date_of_birth) AS birthday FROM customers WHERE ${col} = ? ORDER BY CASE WHEN COALESCE(NULLIF(tenant_id, ''), 'default') = ? THEN 0 ELSE 1 END`)
           .bind(val, tenantId)
           .first<BirthdayCustomerRow>();
       } catch {
@@ -158,10 +158,17 @@ async function findBirthdayCustomer(
           .first<BirthdayCustomerRow>();
       }
     } else {
-      row = await db
-        .prepare(`SELECT *, date_of_birth AS birthday FROM customers WHERE ${col} = ?`)
-        .bind(val)
-        .first<BirthdayCustomerRow>();
+      try {
+        row = await db
+          .prepare(`SELECT *, COALESCE(NULLIF(TRIM(birthday), ''), date_of_birth) AS birthday FROM customers WHERE ${col} = ?`)
+          .bind(val)
+          .first<BirthdayCustomerRow>();
+      } catch {
+        row = await db
+          .prepare(`SELECT * FROM customers WHERE ${col} = ?`)
+          .bind(val)
+          .first<BirthdayCustomerRow>();
+      }
     }
   } catch {
     if (normalizedTenant !== 'default' && normalizedTenant !== '*') {
@@ -169,7 +176,7 @@ async function findBirthdayCustomer(
     }
     try {
       row = await db
-        .prepare(`SELECT *, date_of_birth AS birthday FROM customers WHERE ${col} = ?`)
+        .prepare(`SELECT *, COALESCE(NULLIF(TRIM(birthday), ''), date_of_birth) AS birthday FROM customers WHERE ${col} = ?`)
         .bind(val)
         .first<BirthdayCustomerRow>();
     } catch {
@@ -180,7 +187,7 @@ async function findBirthdayCustomer(
     }
   }
   if (!row || !matchesTenantRow(row as unknown as Record<string, unknown>, tenantId)) return null;
-  const resolvedBirthday = row.birthday ?? row.date_of_birth ?? '';
+  const resolvedBirthday = (row.birthday && String(row.birthday).trim()) || (row.date_of_birth && String(row.date_of_birth).trim()) || '';
   const resolvedTenantId =
     row.tenant_id && String(row.tenant_id).trim() !== '' && String(row.tenant_id).trim() !== '*'
       ? String(row.tenant_id).trim()

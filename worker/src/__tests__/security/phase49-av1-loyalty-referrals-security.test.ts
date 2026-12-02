@@ -666,7 +666,7 @@ describe('Phase 49 Slice AV1 — Loyalty, Cashback, Referrals & Admin Loyalty Ha
     // 5b. Concurrent order transition to 'paid' after initial SELECT is blocked by atomic UPDATE orders guard (409) and refunds wallet
     const origPrepare = d1.prepare.bind(d1);
     vi.spyOn(d1, 'prepare').mockImplementation((query: string) => {
-      if (query.includes('UPDATE orders SET cashback_used = ?')) {
+      if (/UPDATE orders\s+SET cashback_used = \?/.test(query)) {
         sql.exec("UPDATE orders SET payment_status = 'paid' WHERE id = 'ord_race_paid'");
       }
       return origPrepare(query);

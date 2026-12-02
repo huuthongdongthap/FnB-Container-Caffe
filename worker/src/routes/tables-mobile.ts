@@ -44,12 +44,19 @@ function getRequestedTenantOverride(context: Context<{ Bindings: Env }>): string
 const VIEW_ROLES: string[] = ['owner', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'kitchen', 'barista', 'chef', 'bep', 'admin', 'cashier', 'shipper', 'rider'];
 const UPDATE_ROLES: string[] = ['owner', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'admin', 'cashier'];
 
-const D1_TO_MOBILE_STATUS: Record<string, 'free' | 'occupied' | 'reserved'> = {
+const D1_TO_MOBILE_STATUS: Record<string, 'free' | 'occupied' | 'reserved' | 'maintenance' | 'cleaning'> = {
   available: 'free',
   free: 'free',
   occupied: 'occupied',
   overdue: 'occupied',
   reserved: 'reserved',
+  maintenance: 'maintenance',
+  out_of_order: 'maintenance',
+  outoforder: 'maintenance',
+  disabled: 'maintenance',
+  inactive: 'maintenance',
+  cleaning: 'cleaning',
+  dirty: 'cleaning',
 };
 
 const MOBILE_TO_D1_STATUS: Record<'free' | 'occupied' | 'reserved', string> = {
@@ -59,8 +66,8 @@ const MOBILE_TO_D1_STATUS: Record<'free' | 'occupied' | 'reserved', string> = {
 };
 
 function normalizeMobileTableRow(row: Record<string, unknown>) {
-  const rawStatus = String(row.status ?? 'free').toLowerCase();
-  const status = D1_TO_MOBILE_STATUS[rawStatus] ?? 'free';
+  const rawStatus = String(row.status ?? 'free').trim().toLowerCase();
+  const status = D1_TO_MOBILE_STATUS[rawStatus] ?? 'maintenance';
   const rawTableNum = row.table_number ?? row.number;
   const parsedNum =
     typeof rawTableNum === 'number'

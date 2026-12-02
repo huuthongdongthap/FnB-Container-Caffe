@@ -516,19 +516,46 @@ export function registerTierHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     if (loyaltyTiersUpdates.length > 0) {
       loyaltyTiersUpdates.push('updated_at = ?');
       const scopedLoyaltyTiersParams = [...loyaltyTiersParams, now, tier, effectiveTenant];
-      await db
+      const ltUpdateRes = await db
         .prepare(`UPDATE loyalty_tiers SET ${loyaltyTiersUpdates.join(', ')} WHERE tier_name = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`)
         .bind(...scopedLoyaltyTiersParams)
         .run()
         .catch(async () => {
           if (allowUnscopedTierFallback) {
-            await db
+            return db
               .prepare(`UPDATE loyalty_tiers SET ${loyaltyTiersUpdates.join(', ')} WHERE tier_name = ?`)
               .bind(...loyaltyTiersParams, now, tier)
               .run()
-              .catch(() => {});
+              .catch(() => null);
           }
+          return null;
         });
+      const ltChanges = (ltUpdateRes as { meta?: { changes?: number } } | null)?.meta?.changes ?? 0;
+      if (ltChanges === 0 && !allowUnscopedTierFallback) {
+        await db
+          .prepare(
+            `INSERT OR IGNORE INTO loyalty_tiers (
+              tier_name, min_points, points_multiplier, cashback_rate, birthday_bonus, discount_percent, tenant_id, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            tier,
+            existing.min_points ?? 0,
+            existing.point_multiplier ?? existing.points_multiplier ?? 1,
+            existing.cashback_rate ?? 0.02,
+            existing.birthday_bonus ?? 0,
+            existing.discount_percent ?? 0,
+            effectiveTenant,
+            now
+          )
+          .run()
+          .catch(() => {});
+        await db
+          .prepare(`UPDATE loyalty_tiers SET ${loyaltyTiersUpdates.join(', ')} WHERE tier_name = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`)
+          .bind(...scopedLoyaltyTiersParams)
+          .run()
+          .catch(() => {});
+      }
     }
 
     let config: any = null;

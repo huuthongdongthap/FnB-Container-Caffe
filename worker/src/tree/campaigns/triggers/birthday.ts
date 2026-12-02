@@ -14,19 +14,19 @@ export async function detectBirthdayCandidates(
   tenantId?: string
 ): Promise<CampaignCustomer[]> {
   try {
-    const now = new Date();
-    const month = String(now.getMonth() + 1).padStart(2, '0');
-    const year = now.getFullYear();
+    const vnNow = new Date(Date.now() + 7 * 3600_000);
+    const month = String(vnNow.getUTCMonth() + 1).padStart(2, '0');
+    const year = vnNow.getUTCFullYear();
     const yearStart = `${year}-01-01`;
 
     const scoped = Boolean(tenantId && tenantId !== '*');
     if (scoped && tenantId) {
       try {
         const { results } = await db.prepare(`
-          SELECT c.id, c.name, c.phone, c.email, c.loyalty_tier, c.date_of_birth, c.tenant_id
+          SELECT c.id, c.name, c.phone, c.email, c.loyalty_tier, COALESCE(c.birthday, c.date_of_birth) AS date_of_birth, c.tenant_id
           FROM customers c
-          WHERE c.date_of_birth IS NOT NULL
-            AND substr(c.date_of_birth, 6, 2) = ?
+          WHERE COALESCE(c.birthday, c.date_of_birth) IS NOT NULL
+            AND substr(COALESCE(c.birthday, c.date_of_birth), 6, 2) = ?
             AND COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default') = ?
             AND (c.phone IS NOT NULL OR c.email IS NOT NULL)
             AND NOT EXISTS (
@@ -45,10 +45,10 @@ export async function detectBirthdayCandidates(
       } catch {
         try {
           const { results } = await db.prepare(`
-            SELECT c.id, c.name, c.phone, c.email, c.loyalty_tier, c.date_of_birth, c.tenant_id
+            SELECT c.id, c.name, c.phone, c.email, c.loyalty_tier, COALESCE(c.birthday, c.date_of_birth) AS date_of_birth, c.tenant_id
             FROM customers c
-            WHERE c.date_of_birth IS NOT NULL
-              AND substr(c.date_of_birth, 6, 2) = ?
+            WHERE COALESCE(c.birthday, c.date_of_birth) IS NOT NULL
+              AND substr(COALESCE(c.birthday, c.date_of_birth), 6, 2) = ?
               AND COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default') = ?
               AND (c.phone IS NOT NULL OR c.email IS NOT NULL)
               AND NOT EXISTS (
@@ -72,10 +72,10 @@ export async function detectBirthdayCandidates(
     }
 
     const { results } = await db.prepare(`
-      SELECT c.id, c.name, c.phone, c.email, c.loyalty_tier, c.date_of_birth
+      SELECT c.id, c.name, c.phone, c.email, c.loyalty_tier, COALESCE(c.birthday, c.date_of_birth) AS date_of_birth
       FROM customers c
-      WHERE c.date_of_birth IS NOT NULL
-        AND substr(c.date_of_birth, 6, 2) = ?
+      WHERE COALESCE(c.birthday, c.date_of_birth) IS NOT NULL
+        AND substr(COALESCE(c.birthday, c.date_of_birth), 6, 2) = ?
         AND (c.phone IS NOT NULL OR c.email IS NOT NULL)
         AND NOT EXISTS (
           SELECT 1 FROM campaign_logs cl
@@ -92,15 +92,15 @@ export async function detectBirthdayCandidates(
     return filtered;
   } catch (err) {
     try {
-      const now = new Date();
-      const month = String(now.getMonth() + 1).padStart(2, '0');
-      const year = now.getFullYear();
+      const vnNow = new Date(Date.now() + 7 * 3600_000);
+      const month = String(vnNow.getUTCMonth() + 1).padStart(2, '0');
+      const year = vnNow.getUTCFullYear();
       const yearStart = `${year}-01-01`;
       const { results } = await db.prepare(`
-        SELECT c.id, c.name, c.phone, c.email, c.loyalty_tier, c.date_of_birth
+        SELECT c.id, c.name, c.phone, c.email, c.loyalty_tier, COALESCE(c.birthday, c.date_of_birth) AS date_of_birth
         FROM customers c
-        WHERE c.date_of_birth IS NOT NULL
-          AND substr(c.date_of_birth, 6, 2) = ?
+        WHERE COALESCE(c.birthday, c.date_of_birth) IS NOT NULL
+          AND substr(COALESCE(c.birthday, c.date_of_birth), 6, 2) = ?
           AND (c.phone IS NOT NULL OR c.email IS NOT NULL)
           AND NOT EXISTS (
             SELECT 1 FROM campaign_logs cl

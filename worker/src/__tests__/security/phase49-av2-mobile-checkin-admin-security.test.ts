@@ -582,7 +582,10 @@ describe('Phase 49 Slice AV2 — Mobile POS, Check-in, Admin Sales/Metrics/Audit
       expect(custVerifyQuery?.args).toEqual(['cust-vn-1', 'store-a']);
 
       const updateCheckinQuery = executedQueries.find(
-        (q) => q.sql.includes('UPDATE checkins SET status = ?') && q.sql.includes("COALESCE(tenant_id, 'default') = ?")
+        (q) =>
+          q.sql.includes('UPDATE checkins SET status = ?') &&
+          (q.sql.includes("COALESCE(tenant_id, 'default') = ?") ||
+            q.sql.includes("COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"))
       );
       expect(updateCheckinQuery).toBeDefined();
       expect(updateCheckinQuery?.args).toContain('store-a');
@@ -590,7 +593,8 @@ describe('Phase 49 Slice AV2 — Mobile POS, Check-in, Admin Sales/Metrics/Audit
       const updateWalletQuery = executedQueries.find(
         (q) =>
           q.sql.includes('UPDATE cashback_wallets SET balance = balance + ?') &&
-          q.sql.includes("COALESCE(tenant_id, 'default') = ?")
+          (q.sql.includes("COALESCE(tenant_id, 'default') = ?") ||
+            q.sql.includes("COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"))
       );
       expect(updateWalletQuery).toBeDefined();
       expect(updateWalletQuery?.args).toContain('store-a');

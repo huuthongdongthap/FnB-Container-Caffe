@@ -48,8 +48,8 @@ shiftsRouter.post('/clock-in', async (c) => {
   const hasOpeningCashCamel = Boolean(rawBody && 'openingCash' in rawBody && rawBody.openingCash !== undefined);
   const hasOpeningCash = hasOpeningCashSnake || hasOpeningCashCamel;
   const rawOpeningCash = hasOpeningCashSnake ? rawBody!.opening_cash : hasOpeningCashCamel ? rawBody!.openingCash : undefined;
-  if (hasOpeningCash && (typeof rawOpeningCash !== 'number' || !Number.isFinite(rawOpeningCash) || rawOpeningCash < 0)) {
-    return c.json({ success: false, error: 'Invalid opening_cash' }, 400);
+  if (hasOpeningCash && (typeof rawOpeningCash !== 'number' || !Number.isFinite(rawOpeningCash) || rawOpeningCash < 0 || !Number.isInteger(rawOpeningCash))) {
+    return c.json({ success: false, error: 'Invalid opening_cash: must be a non-negative integer' }, 400);
   }
   const openingCash: number | undefined = typeof rawOpeningCash === 'number' ? rawOpeningCash : undefined;
   const rawScheduledId = rawBody?.scheduled_shift_id ?? rawBody?.shift_id ?? rawBody?.shiftId;

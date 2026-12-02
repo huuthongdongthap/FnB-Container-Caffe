@@ -95,6 +95,12 @@ function sanitizeBookingRecordForRole(record: BookingRecord, canViewPii: boolean
   } else if (clone.metadata && typeof clone.metadata === 'object' && !Array.isArray(clone.metadata)) {
     clone.metadata = maskMetadataObject(clone.metadata as Record<string, unknown>);
   }
+  if ('notes' in clone) {
+    clone.notes = null;
+  }
+  if ('special_requests' in clone) {
+    clone.special_requests = null;
+  }
   return clone as unknown as BookingRecord;
 }
 
@@ -208,8 +214,11 @@ export function registerBookingsHandler(router: Hono<{ Bindings: Env }>): void {
         return c.json({ success: true, data: filtered });
       } catch {
         try {
+          const genericCols = canViewPii
+            ? 'id, cal_booking_uid, table_id, customer_name, customer_phone, customer_email, guest_count, date, time, reservation_time, status, notes, special_requests, tenant_id, created_at, updated_at'
+            : 'id, cal_booking_uid, table_id, customer_name, customer_phone, customer_email, guest_count, date, time, reservation_time, status, tenant_id, created_at, updated_at';
           let genericRsvQuery =
-            "SELECT * FROM reservations WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)";
+            `SELECT ${genericCols} FROM reservations WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)`;
           const genericRsvParams: unknown[] = [tenantId, tenantId];
           if (status) {
             genericRsvQuery += ' AND status = ?';

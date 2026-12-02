@@ -330,9 +330,12 @@ async function applyAccrualAttempt(db: D1Database, policy: LoyaltyPolicy, input:
   // never decide accounting ownership, even temporarily before a later patch.
   const accountingTenantColumns = new Set<string>();
   let hasAccountMirror = false;
+  let hasAccountPointsBalance = false;
+  let hasAccountOrderCount = false;
   let hasTextAuditId = false;
   let hasCustomerTotalSpent = false;
   let hasCustomerTotalOrders = false;
+  let hasCustomerVisitCount = false;
   let hasCustomerTierCol = false;
   try {
     for (const table of ['cashback_transactions', 'loyalty_point_logs', 'loyalty_audit_log', 'loyalty_accounts', 'customers']) {
@@ -340,13 +343,18 @@ async function applyAccrualAttempt(db: D1Database, policy: LoyaltyPolicy, input:
       if (!schema.success || !Array.isArray(schema.results)) throw new Error(`unreadable ${table} schema`);
       const hasTenantColumn = schema.results.some(column => column.name === 'tenant_id');
       if (hasTenantColumn) accountingTenantColumns.add(table);
-      if (table === 'loyalty_accounts') hasAccountMirror = schema.results.length > 0;
+      if (table === 'loyalty_accounts') {
+        hasAccountMirror = schema.results.length > 0;
+        hasAccountPointsBalance = schema.results.some(column => column.name === 'points_balance');
+        hasAccountOrderCount = schema.results.some(column => column.name === 'order_count');
+      }
       if (table === 'loyalty_audit_log') {
         hasTextAuditId = schema.results.some(column => column.name === 'id' && /^TEXT$/i.test(column.type));
       }
       if (table === 'customers') {
         hasCustomerTotalSpent = schema.results.some(column => column.name === 'total_spent');
         hasCustomerTotalOrders = schema.results.some(column => column.name === 'total_orders');
+        hasCustomerVisitCount = schema.results.some(column => column.name === 'visit_count');
         hasCustomerTierCol = schema.results.some(column => column.name === 'tier');
       }
       if (table !== 'customers' && writeTenant !== 'default' && schema.results.length > 0 && !hasTenantColumn) {
@@ -587,6 +595,9 @@ async function applyAccrualAttempt(db: D1Database, policy: LoyaltyPolicy, input:
   if (hasCustomerTotalOrders) {
     extraCustomerSet.push('total_orders = COALESCE(total_orders, 0) + 1');
   }
+  if (hasCustomerVisitCount) {
+    extraCustomerSet.push('visit_count = COALESCE(visit_count, 0) + 1');
+  }
   const extraSetSql = extraCustomerSet.length > 0 ? `, ${extraCustomerSet.join(', ')}` : '';
   const customerUpdateStmt = db.prepare(`UPDATE customers
     SET loyalty_points = COALESCE(loyalty_points, 0) + ?, lifetime_points = COALESCE(lifetime_points, 0) + ?,
@@ -663,10 +674,23 @@ async function applyAccrualAttempt(db: D1Database, policy: LoyaltyPolicy, input:
     const accountScope = accountingTenantColumns.has('loyalty_accounts');
     const where = `customer_id = ?${accountScope ? " AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?" : ''}`;
     const args = [customer.id, ...(accountScope ? [writeTenant] : [])];
+    const accountSetParts = ['current_points = COALESCE(current_points, 0) + ?'];
+    const accountBind: unknown[] = [points];
+    if (hasAccountPointsBalance) {
+      accountSetParts.push('points_balance = COALESCE(points_balance, current_points, 0) + ?');
+      accountBind.push(points);
+    }
+    accountSetParts.push('lifetime_points = COALESCE(lifetime_points, 0) + ?');
+    accountBind.push(points);
+    if (hasAccountOrderCount) {
+      accountSetParts.push('order_count = COALESCE(order_count, 0) + 1');
+    }
+    accountSetParts.push('tier = ?', 'updated_at = ?');
+    accountBind.push(finalTier, now);
     // The table and a customer mirror row are optional. If a row exists it must update.
     stmts.push(db.prepare(`UPDATE loyalty_accounts
-      SET current_points = COALESCE(current_points, 0) + ?, lifetime_points = COALESCE(lifetime_points, 0) + ?, tier = ?, updated_at = ?
-      WHERE ${where}`).bind(points, points, finalTier, now, ...args),
+      SET ${accountSetParts.join(', ')}
+      WHERE ${where}`).bind(...accountBind, ...args),
     db.prepare(`SELECT CASE WHEN changes() = (SELECT COUNT(*) FROM loyalty_accounts WHERE ${where}) THEN 1
       ELSE json_extract('{}', 'accrual required write missing') END AS accrual_account`).bind(...args));
   }

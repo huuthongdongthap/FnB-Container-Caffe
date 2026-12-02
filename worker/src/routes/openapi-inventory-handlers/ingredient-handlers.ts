@@ -1104,7 +1104,7 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
       const clauses: string[] = [];
       if (body.expectedUpdatedAt !== undefined) clauses.push('updated_at = ?');
       if (body.expectedCurrentStock !== undefined) clauses.push('COALESCE(current_stock, 0) = ?');
-      if (body.expectedCostPerUnit !== undefined) clauses.push('COALESCE(cost_per_unit, unit_cost, 0) = ?');
+      if (body.expectedCostPerUnit !== undefined) clauses.push('COALESCE(cost_per_unit, 0) = ?');
       return clauses.length ? ` AND ${clauses.join(' AND ')}` : '';
     };
     const preconditionParams = (): (string | number)[] => {

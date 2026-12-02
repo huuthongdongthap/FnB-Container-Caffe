@@ -607,7 +607,10 @@ stationTicketsRouter.post(
 
     const compositeItemId = itemId.startsWith(`${orderId}:`) ? itemId : `${orderId}:${itemId}`;
     await db.prepare(
-      'INSERT OR REPLACE INTO order_item_stations (order_item_id, station_id, started_at, ready_at) VALUES (?, ?, ?, NULL)'
+      `INSERT INTO order_item_stations (order_item_id, station_id, started_at, ready_at)
+       VALUES (?, ?, ?, NULL)
+       ON CONFLICT(order_item_id, station_id) DO UPDATE SET
+         started_at = COALESCE(order_item_stations.started_at, excluded.started_at)`
     ).bind(compositeItemId, stationId, now).run();
 
     const effectivePostStartStatus =

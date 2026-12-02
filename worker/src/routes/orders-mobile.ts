@@ -257,8 +257,8 @@ export async function createOrderMobile(
     if ((effectiveOrderTenant === '*' || effectiveOrderTenant.toLowerCase() === 'hq') && context.env?.AURA_DB) {
       try {
         const tableRow = await context.env.AURA_DB
-          .prepare('SELECT tenant_id FROM cafe_tables WHERE id = ? OR table_number = ? LIMIT 1')
-          .bind(String(body.table_id), String(body.table_number ?? body.table_id))
+          .prepare('SELECT tenant_id FROM cafe_tables WHERE id = ? OR table_number = ? ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, id ASC LIMIT 1')
+          .bind(String(body.table_id), String(body.table_number ?? body.table_id), String(body.table_id))
           .first<{ tenant_id?: string | null }>();
         const inherited = typeof tableRow?.tenant_id === 'string' ? tableRow.tenant_id.trim() : '';
         if (inherited && inherited !== '*' && inherited.toLowerCase() !== 'hq') {

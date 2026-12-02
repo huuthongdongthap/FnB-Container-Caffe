@@ -550,14 +550,14 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
       const inactiveBody = (await inactiveRes.json()) as { error: string };
       expect(inactiveBody.error).toContain('inactive');
 
-      const activeUrl = new URL(await signQRUrl('table-5-active', QR_SECRET, 'https://auraspace.vn'));
-      // Cross-tenant header must be rejected with 404
+      const activeUrl = new URL(await signQRUrl('table-5-active', QR_SECRET, 'https://auraspace.vn', 'tenant_b'));
+      // Cross-tenant header must be rejected (401 on tenant-bound HMAC mismatch)
       const crossTenantRes = await app.request(
         `${activeUrl.pathname}${activeUrl.search}`,
         { headers: { 'X-Tenant-ID': 'tenant_a' } },
         env
       );
-      expect(crossTenantRes.status).toBe(404);
+      expect(crossTenantRes.status).toBe(401);
 
       // Matching tenant succeeds and scopes UPDATE table_qr_codes by tenant_id
       const okRes = await app.request(

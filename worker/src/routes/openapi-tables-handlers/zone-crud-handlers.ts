@@ -451,9 +451,7 @@ export function registerZoneCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     }
 
     const effectiveZoneTenant = tenantId === '*'
-      ? ((typeof existing.tenant_id === 'string' && existing.tenant_id.trim() && existing.tenant_id.trim() !== '*' && existing.tenant_id.trim().toLowerCase() !== 'hq' ? existing.tenant_id.trim() : '') ||
-         (typeof existing.location_id === 'string' && existing.location_id.trim() && existing.location_id.trim() !== '*' && existing.location_id.trim().toLowerCase() !== 'hq' ? existing.location_id.trim() : '') ||
-         'default')
+      ? ((typeof existing.tenant_id === 'string' && existing.tenant_id.trim() && existing.tenant_id.trim() !== '*' && existing.tenant_id.trim().toLowerCase() !== 'hq' ? existing.tenant_id.trim() : '') || 'default')
       : tenantId;
 
     if (body.locationId !== undefined && !(await isAllowedLocationForTenant(db, body.locationId, tenantId))) {
@@ -508,6 +506,18 @@ export function registerZoneCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         }
       } else {
         await db.prepare(`UPDATE table_zones SET ${updates.join(', ')} WHERE id = ?`).bind(...params).run();
+      }
+      if (body.name !== undefined && String(body.name) !== String(existing.name || '')) {
+        const oldZoneName = String(existing.name || '');
+        if (oldZoneName) {
+          await db.prepare(
+            "UPDATE cafe_tables SET zone = ?, updated_at = ? WHERE (zone = ? OR zone_id = ?) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          ).bind(body.name, now, oldZoneName, id, effectiveZoneTenant).run().catch(() =>
+            db.prepare(
+              "UPDATE cafe_tables SET zone = ? WHERE zone = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+            ).bind(body.name, oldZoneName, effectiveZoneTenant).run().catch(() => null)
+          );
+        }
       }
     } else if (usingFallback && body.name !== undefined) {
       const oldZoneName = String(existing.name || id);
@@ -588,9 +598,7 @@ export function registerZoneCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     }
 
     const effectiveZoneTenant = tenantId === '*'
-      ? ((typeof existing.tenant_id === 'string' && existing.tenant_id.trim() && existing.tenant_id.trim() !== '*' && existing.tenant_id.trim().toLowerCase() !== 'hq' ? existing.tenant_id.trim() : '') ||
-         (typeof existing.location_id === 'string' && existing.location_id.trim() && existing.location_id.trim() !== '*' && existing.location_id.trim().toLowerCase() !== 'hq' ? existing.location_id.trim() : '') ||
-         'default')
+      ? ((typeof existing.tenant_id === 'string' && existing.tenant_id.trim() && existing.tenant_id.trim() !== '*' && existing.tenant_id.trim().toLowerCase() !== 'hq' ? existing.tenant_id.trim() : '') || 'default')
       : tenantId;
 
     // Check for tables in zone scoped to the resolved zone tenant
