@@ -639,7 +639,7 @@ export async function handleMarkCodPaid(c: Context<{ Bindings: Env }>) {
  * KDS queue router, and this file all guard with the same set.
  */
 export const KDS_ROLES = ['owner', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'cashier', 'admin', 'kitchen', 'barista', 'chef', 'bep'];
-export const KDS_PREP_ROLES = ['owner', 'manager', 'supervisor', 'staff', 'admin', 'kitchen', 'barista', 'chef', 'bep', 'phuc_vu'];
+export const KDS_PREP_ROLES = ['owner', 'manager', 'supervisor', 'staff', 'admin', 'kitchen', 'barista', 'chef', 'bep'];
 export const COD_COLLECTION_ROLES = ['owner', 'manager', 'supervisor', 'cashier', 'admin', 'waiter', 'phuc_vu', 'shipper', 'rider'];
 
 export async function handleGetKdsRecentOrders(c: Context<{ Bindings: Env }>) {

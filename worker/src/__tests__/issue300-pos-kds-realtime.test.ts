@@ -113,6 +113,19 @@ describe('POS / KDS / Tables / Realtime FE-BE contract', () => {
     expect(capturedQueries.some((q) => q.sql.includes('o.order_type = ?') && q.params.includes('dine_in'))).toBe(true);
   });
 
+  it('rejects unauthenticated store-wide realtime access even without JWT_SECRET', async () => {
+    const mockDo = {
+      idFromName: () => ({} as DurableObjectId),
+      get: () => ({ fetch: async () => new Response('ok', { status: 200 }) }),
+    };
+    const env = { ORDER_BROADCASTER: mockDo } as unknown as Env;
+
+    const res = await app.request('http://localhost/api/realtime/kds', { method: 'GET' }, env);
+
+    expect(res.status).toBe(401);
+    expect((await res.json() as { error?: string }).error).toContain('staff session required');
+  });
+
   it('rejects unauthenticated guest on store-wide realtime channel but reaches order-token check on single-order channel', async () => {
     const mockDo = {
       idFromName: () => ({} as DurableObjectId),
@@ -153,5 +166,39 @@ describe('POS / KDS / Tables / Realtime FE-BE contract', () => {
     expect(orderRes.status).toBe(401);
     const orderBody = (await orderRes.json()) as { error?: string };
     expect(orderBody.error).toContain('order tracking token required');
+  });
+
+  it('rejects unauthenticated walk-in order realtime access without a guest token or customer', async () => {
+    const mockDo = {
+      idFromName: () => ({} as DurableObjectId),
+      get: () => ({ fetch: async () => new Response('ok', { status: 200 }) }),
+    };
+    const mockDb = {
+      prepare() {
+        return {
+          bind() {
+            return {
+              async first() {
+                return {
+                  id: 'ord-walk-in-1',
+                  customer_id: null,
+                  guest_token_hash: null,
+                  tenant_id: 'default',
+                };
+              },
+            };
+          },
+        };
+      },
+    };
+    const env = {
+      ORDER_BROADCASTER: mockDo,
+      AURA_DB: mockDb,
+    } as unknown as Env;
+
+    const res = await app.request('http://localhost/api/realtime/ord-walk-in-1', { method: 'GET' }, env);
+
+    expect(res.status).toBe(401);
+    expect((await res.json() as { error?: string }).error).toContain('staff session required');
   });
 });

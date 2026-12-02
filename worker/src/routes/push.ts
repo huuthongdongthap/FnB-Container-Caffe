@@ -667,8 +667,7 @@ pushRouter.post('/unsubscribe', async(c) => {
     (('tenant_id' in existing && existing.tenant_id !== undefined) ? matchesTenantRow(existing, tenantId) : true) &&
     (
       isCallerAdmin ||
-      (callerAuthId && existing.customer_id && callerAuthId === existing.customer_id) ||
-      (isCallerStaffOrAdmin && !existing.customer_id)
+      (callerAuthId && existing.customer_id && callerAuthId === existing.customer_id)
     )
   );
 

@@ -221,15 +221,16 @@ export async function resendVerificationEmail(
     }
 
     const authKV = env.AUTH_KV as import('@cloudflare/workers-types').KVNamespace;
-    const rlKey = `resend_verify_rl:${email}`;
-    const existingRl = await authKV.get(rlKey).catch(() => null);
-    if (existingRl) {
+    const clientIp = (request.headers.get('CF-Connecting-IP') || 'unknown').trim() || 'unknown';
+    const ipRlKey = `resend_verify_ip_rl:${clientIp}`;
+    const existingIpRl = await authKV.get(ipRlKey).catch(() => null);
+    if (existingIpRl) {
       return errorResponse('Vui lòng đợi 60 giây trước khi yêu cầu gửi lại mã xác thực', 429);
     }
-    await authKV.put(rlKey, '1', { expirationTtl: 60 }).catch(() => {});
 
     const userStr = await authKV.get(`user:${email}`);
     if (!userStr) {
+      await authKV.put(ipRlKey, '1', { expirationTtl: 60 }).catch(() => {});
       return jsonResponse({
         success: true,
         message: 'Nếu tài khoản chưa xác thực, mã xác thực mới đã được gửi đến email của bạn.',
@@ -243,11 +244,20 @@ export async function resendVerificationEmail(
       email_verified?: boolean | number;
     };
     if (user.email_verified === true || user.email_verified === 1) {
+      await authKV.put(ipRlKey, '1', { expirationTtl: 60 }).catch(() => {});
       return jsonResponse({
         success: true,
         message: 'Nếu tài khoản chưa xác thực, mã xác thực mới đã được gửi đến email của bạn.',
       });
     }
+
+    const rlKey = `resend_verify_rl:${email}`;
+    const existingRl = await authKV.get(rlKey).catch(() => null);
+    if (existingRl) {
+      return errorResponse('Vui lòng đợi 60 giây trước khi yêu cầu gửi lại mã xác thực', 429);
+    }
+    await authKV.put(rlKey, '1', { expirationTtl: 60 }).catch(() => {});
+    await authKV.put(ipRlKey, '1', { expirationTtl: 60 }).catch(() => {});
 
     const db = env.AURA_DB as import('@cloudflare/workers-types').D1Database;
     const verifyId = generateId('EV_');

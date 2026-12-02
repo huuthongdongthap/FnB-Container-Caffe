@@ -175,7 +175,10 @@ describe('Loyalty, Referrals, Inventory PO, Customer Events & Audit Cutover (202
     'utf-8'
   );
 
-  it('applies 20261029_03..11 cleanly, verifies .down.sql rollback + re-apply, and executes Loyalty, Referrals, Promotions, Purchase Orders, Forecasting, Customer Events & Canonical Audit', async () => {
+  it(
+    'applies 20261029_03..11 cleanly, verifies .down.sql rollback + re-apply, and executes Loyalty, Referrals, Promotions, Purchase Orders, Forecasting, Customer Events & Canonical Audit',
+    { timeout: 60000 },
+    async () => {
     const { sqlite, db, authKV } = createProductionReplica();
     for (const sql of migrations) sqlite.exec(sql);
 

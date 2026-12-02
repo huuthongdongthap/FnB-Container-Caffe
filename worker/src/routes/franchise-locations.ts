@@ -404,16 +404,19 @@ franchiseRouter.patch('/locations/:id', requireAuth(['owner', 'admin']), async (
     return c.json({ success: false, error: 'Location not found' }, 404);
   }
 
+  // Add tenant predicate to UPDATE for defense-in-depth
+  const tenantPredicate = targetTenant !== '*' ? ` AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?` : '';
+
   try {
     try {
       await db
-        .prepare(`UPDATE franchise_locations SET ${updates.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
-        .bind(...params, id)
+        .prepare(`UPDATE franchise_locations SET ${updates.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = ?${tenantPredicate}`)
+        .bind(...params, id, targetTenant)
         .run();
     } catch {
       await db
-        .prepare(`UPDATE franchise_locations SET ${updates.join(', ')} WHERE id = ?`)
-        .bind(...params, id)
+        .prepare(`UPDATE franchise_locations SET ${updates.join(', ')} WHERE id = ?${tenantPredicate}`)
+        .bind(...params, id, targetTenant)
         .run();
     }
     const updated = await db
@@ -449,13 +452,13 @@ franchiseRouter.delete('/locations/:id', requireAuth(['owner', 'admin']), async 
   try {
     try {
       await db
-        .prepare("UPDATE franchise_locations SET status = 'closed', updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-        .bind(id)
+        .prepare("UPDATE franchise_locations SET status = 'closed', updated_at = CURRENT_TIMESTAMP WHERE id = ?" + (targetTenant !== '*' ? " AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?" : ""))
+        .bind(id, targetTenant)
         .run();
     } catch {
       await db
-        .prepare("UPDATE franchise_locations SET status = 'closed' WHERE id = ?")
-        .bind(id)
+        .prepare("UPDATE franchise_locations SET status = 'closed', updated_at = CURRENT_TIMESTAMP WHERE id = ?" + (targetTenant !== '*' ? " AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?" : ""))
+        .bind(id, targetTenant)
         .run();
     }
     return c.json({ success: true, data: { id, status: 'closed' } });
@@ -534,31 +537,36 @@ franchiseRouter.get('/metrics', requireAuth(['owner', 'admin', 'manager', 'super
   const tenantFilterPlain = targetTenant === '*' ? '' : " AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?";
   const queryParams = targetTenant === '*' ? [...dateParams] : [targetTenant, ...dateParams];
 
-  type AggRow = { tenant_key: string; order_count: number; gross_sales: number };
+  type AggRow = { tenant_key: string; location_key: string | null; order_count: number; gross_sales: number };
 
   const primaryAggQuery = `
     SELECT COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') as tenant_key,
+           NULLIF(TRIM(o.location_id), '') as location_key,
            COUNT(*) as order_count,
            COALESCE(SUM(MAX(0, COALESCE(o.total, 0) - COALESCE(o.shipping_fee, 0) - COALESCE(o.service_fee, 0) - COALESCE(o.tip_amount, 0) - COALESCE(p.refund_amount, 0))), 0) as gross_sales
     FROM orders o
     LEFT JOIN (
-      SELECT order_id, SUM(COALESCE(refund_amount, 0)) as refund_amount
+      SELECT COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') as tenant_key,
+             order_id,
+             SUM(COALESCE(refund_amount, 0)) as refund_amount
       FROM payments
-      GROUP BY order_id
+      GROUP BY tenant_key, order_id
     ) p ON p.order_id = o.id
+       AND p.tenant_key = COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default')
     WHERE LOWER(TRIM(COALESCE(o.status, ''))) NOT IN ('cancelled', 'canceled', 'refunded', 'failed', 'rejected', 'expired')
       AND LOWER(TRIM(COALESCE(o.payment_status, ''))) IN ('paid', 'partially_refunded')
       AND NOT (COALESCE(o.total, 0) = 0 AND (COALESCE(o.customer_name, '') = 'Khách QR - cho don mon' OR COALESCE(o.items, '') IN ('', '[]')))${tenantFilterAlias}${dateClauseAlias}
-    GROUP BY tenant_key
+    GROUP BY tenant_key, location_key
   `;
 
   const fallbackAggQuery = `
     SELECT COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') as tenant_key,
+           NULLIF(TRIM(location_id), '') as location_key,
            COUNT(*) as order_count,
            COALESCE(SUM(total), 0) as gross_sales
     FROM orders
     WHERE LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled', 'refunded', 'failed', 'rejected', 'expired')${tenantFilterPlain}${dateClause}
-    GROUP BY tenant_key
+    GROUP BY tenant_key, location_key
   `;
 
   let aggRows: AggRow[] = [];
@@ -574,13 +582,20 @@ franchiseRouter.get('/metrics', requireAuth(['owner', 'admin', 'manager', 'super
     }
   }
 
-  const statsByTenant = new Map<string, { order_count: number; gross_sales: number }>();
+  const statsByLocation = new Map<string, { order_count: number; gross_sales: number }>();
+  const unassignedStatsByTenant = new Map<string, { order_count: number; gross_sales: number }>();
   for (const row of aggRows) {
-    const key = (row.tenant_key || 'default').trim();
-    statsByTenant.set(key, {
+    const tenantKey = (row.tenant_key || 'default').trim();
+    const locationKey = (row.location_key || '').trim();
+    const stats = {
       order_count: Number(row.order_count || 0),
       gross_sales: Number(row.gross_sales || 0),
-    });
+    };
+    if (locationKey) {
+      statsByLocation.set(`${tenantKey}:${locationKey}`, stats);
+    } else {
+      unassignedStatsByTenant.set(tenantKey, stats);
+    }
   }
 
   let totalGross = 0;
@@ -591,9 +606,18 @@ franchiseRouter.get('/metrics', requireAuth(['owner', 'admin', 'manager', 'super
   const data = locations.map((location) => {
     const rawLocTenant = (typeof location.tenant_id === 'string' && location.tenant_id.trim()) || 'default';
     const locTenant = rawLocTenant === '*' || rawLocTenant.toLowerCase() === 'hq' ? 'default' : rawLocTenant;
-    const stats = statsByTenant.get(locTenant) ?? { order_count: 0, gross_sales: 0 };
-    const grossSales = stats.gross_sales;
-    const orderCount = stats.order_count;
+    const locationStats =
+      statsByLocation.get(`${locTenant}:${location.id}`) ??
+      statsByLocation.get(`${locTenant}:${location.code}`);
+    const tenantLocationCount = locations.filter((candidate) => {
+      const candidateTenant = (typeof candidate.tenant_id === 'string' && candidate.tenant_id.trim()) || 'default';
+      return candidateTenant === locTenant;
+    }).length;
+    const rowStats = locationStats ??
+      (tenantLocationCount === 1 ? unassignedStatsByTenant.get(locTenant) : undefined) ??
+      { order_count: 0, gross_sales: 0 };
+    const grossSales = rowStats.gross_sales;
+    const orderCount = rowStats.order_count;
     const rawRoyalty = location.royalty_percentage;
     const royaltyPercentage =
       rawRoyalty !== null && rawRoyalty !== undefined && Number.isFinite(Number(rawRoyalty))

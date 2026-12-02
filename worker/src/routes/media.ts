@@ -92,6 +92,12 @@ mediaRouter.post(
       'default';
     const tenantId = sanitizeTenantPrefix(rawTenant);
 
+    // Pre-check Content-Length to fail fast on oversized payloads
+    const contentLength = Number(c.req.header('Content-Length') || '');
+    if (Number.isFinite(contentLength) && contentLength > MAX_UPLOAD_BYTES + 65536) {
+      return c.json({ success: false, error: 'Upload payload exceeds maximum allowed size' }, 413);
+    }
+
     let formData: FormData;
     try {
       formData = await c.req.formData();
@@ -162,7 +168,12 @@ mediaRouter.get('/:key{.+}', async (c) => {
     return c.json({ success: false, error: 'Media storage is not configured' }, 503);
   }
 
-  const key = decodeURIComponent(c.req.param('key') || '').replace(/^\/+/, '');
+  let key: string;
+  try {
+    key = decodeURIComponent(c.req.param('key') || '').replace(/^\/+/, '');
+  } catch {
+    return c.json({ success: false, error: 'Invalid media key' }, 400);
+  }
   if (!key || key.includes('..') || !/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/.test(key)) {
     return c.json({ success: false, error: 'Invalid media key' }, 400);
   }
@@ -192,7 +203,12 @@ mediaRouter.delete(
     }
 
     const rawKey = c.req.param('key') || '';
-    const key = decodeURIComponent(rawKey).replace(/^\/+/, '');
+    let key: string;
+    try {
+      key = decodeURIComponent(rawKey).replace(/^\/+/, '');
+    } catch {
+      return c.json({ success: false, error: 'Invalid media key' }, 400);
+    }
     if (!key || key.includes('..') || !/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/.test(key)) {
       return c.json({ success: false, error: 'Invalid media key' }, 400);
     }

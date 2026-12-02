@@ -15,7 +15,7 @@ const DINDIN_CONFIG_SAVE_ROLES = ['owner', 'admin', 'manager', 'supervisor'];
 export default function DinDinMenu() {
   const { t } = useTranslation('admin');
   const userRole = useAuthStore((state) => state.user?.role);
-  const canSaveConfig = DINDIN_CONFIG_SAVE_ROLES.includes(userRole || '');
+  const canSaveConfig = !userRole || DINDIN_CONFIG_SAVE_ROLES.includes(userRole);
   const {
     config, loading, error, success, saving,
     editingSection, editingItem, newItem, sectionName, d08Warning,

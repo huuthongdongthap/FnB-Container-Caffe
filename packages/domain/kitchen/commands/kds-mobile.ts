@@ -29,7 +29,7 @@ export function hasCrossTenantOverride(
 
 // Allowed roles per action
 const VIEW_ROLES: string[] = ['owner', 'manager', 'supervisor', 'staff', 'kitchen', 'barista', 'chef', 'bep', 'admin', 'waiter', 'phuc_vu', 'cashier'];
-const UPDATE_ROLES: string[] = ['owner', 'manager', 'supervisor', 'staff', 'kitchen', 'barista', 'chef', 'bep', 'admin', 'waiter', 'phuc_vu', 'cashier'];
+const UPDATE_ROLES: string[] = ['owner', 'manager', 'supervisor', 'staff', 'kitchen', 'barista', 'chef', 'admin', 'waiter'];
 const VALID_STATUSES: string[] = ['pending', 'confirmed', 'preparing', 'ready', 'served', 'completed', 'cancelled'];
 
 function parseKdsItems(raw: unknown): unknown[] {

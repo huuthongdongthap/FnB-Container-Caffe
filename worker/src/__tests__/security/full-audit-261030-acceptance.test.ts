@@ -8142,7 +8142,7 @@ describe('Phase 45 (AR1..AR4) — Edge Telemetry, WiFi, Forecasting, Shifts, Kit
     expect(shiftsSrc).toContain('clockOut(scope, parsed.data.staff_id, undefined, rawNotes)');
     expect(kitchenStationsSrc).toContain("const STATION_MANAGER_ROLES = ['owner', 'manager', 'supervisor', 'admin']");
     expect(stationTicketsSrc).toContain('requireKdsItemStaff');
-    expect(kdsMobileSrc).toContain("const UPDATE_ROLES: string[] = ['owner', 'manager', 'supervisor', 'staff', 'kitchen', 'barista', 'chef', 'bep', 'admin', 'waiter', 'phuc_vu', 'cashier']");
+    expect(kdsMobileSrc).toContain("const UPDATE_ROLES: string[] = ['owner', 'manager', 'supervisor', 'staff', 'kitchen', 'barista', 'chef', 'admin', 'waiter']");
   });
 
   it('AR3: ingredient & supplier handlers guard unscoped mutation fallbacks & record audit tenant_id; promotions usage/validation enforce min_order_value, discount caps & catalog item verification; grouped-sales & order-summary exclude terminal non-revenue orders; and guest-checkin prevents duplicate table claims', async () => {

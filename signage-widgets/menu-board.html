@@ -98,17 +98,31 @@
 <main id="main-content">
 <div id="root"></div>
 <script>
+function resolveApiBase(apiParam) {
+  const fallback = window.location.origin && /^https?:\/\//i.test(window.location.origin)
+    ? window.location.origin
+    : 'https://auraspace.cafe';
+  if (!apiParam) return fallback;
+  try {
+    const url = new URL(apiParam, fallback);
+    const allowed = url.origin === window.location.origin ||
+      /^https:\/\/(?:[a-z0-9-]+\.)?auraspace\.(?:cafe|vn)$/i.test(url.origin) ||
+      /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(url.origin);
+    return allowed ? url.origin : fallback;
+  } catch { return fallback; }
+}
 const _apiParam = new URLSearchParams(window.location.search).get('api');
-const API_BASE = (_apiParam && /^https?:\/\//i.test(_apiParam))
-  ? _apiParam.replace(/\/+$/, '')
-  : (window.location.origin && /^https?:\/\//i.test(window.location.origin)
-      ? window.location.origin
-      : 'https://auraspace.cafe');
+const API_BASE = resolveApiBase(_apiParam);
 const ROOT = document.getElementById('root');
 
 function formatPrice(price) {
-  // Comma-separated thousands for Xibo display
-  return price.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',') + 'đ';
+  const amount = Number(price);
+  return Number.isFinite(amount) ? amount.toLocaleString('en-US') + 'đ' : String(price ?? '');
+}
+
+function sanitizeImageUrl(value) {
+  const url = String(value || '').trim();
+  return /^(https?:\/\/|\/)/i.test(url) ? url : '';
 }
 
 function formatDate(dateStr) {
@@ -128,7 +142,7 @@ async function renderMenu(data) {
   const today = new Date().toLocaleDateString('vi-VN', {
     weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'
   });
-  let html = '<div class="header"><h1>THỰC ĐƠN</h1><span class="date">' + today + '</span></div>';
+  let html = '<div class="header"><h1>THỰC ĐƠN</h1><span class="date">' + escapeHtml(today) + '</span></div>';
   html += '<div class="menu-grid">';
   for (const cat of data.categories) {
     html += '<div class="category-section">';
@@ -136,12 +150,12 @@ async function renderMenu(data) {
     html += '<div class="product-grid">';
     if (cat.products && cat.products.length > 0) {
       for (const prod of cat.products) {
-        const imgSrc = prod.image || '';
-        const imgTag = imgSrc ? '<img class="product-image" src="' + imgSrc + '" alt="' + escapeHtml(prod.name) + '" loading="lazy" />' : '<div class="product-image" style="background:rgba(255,255,255,0.1);display:flex;align-items:center;justify-content:center;font-size:60px;">☕</div>';
+        const imgSrc = sanitizeImageUrl(prod.image);
+        const imgTag = imgSrc ? '<img class="product-image" src="' + escapeHtml(imgSrc) + '" alt="' + escapeHtml(prod.name) + '" loading="lazy" />' : '<div class="product-image" style="background:rgba(255,255,255,0.1);display:flex;align-items:center;justify-content:center;font-size:60px;">☕</div>';
         html += '<div class="product-item">';
         html += imgTag;
         html += '<div class="product-name">' + escapeHtml(prod.name) + '</div>';
-        html += '<div class="product-price">' + formatPrice(prod.price) + '</div>';
+        html += '<div class="product-price">' + escapeHtml(formatPrice(prod.price)) + '</div>';
         html += '</div>';
       }
     }
