@@ -128,13 +128,13 @@ export async function getFulfillment(
     }
     resolvedOrderTenant = rowTenant || 'default';
     if (normTenant && normTenant !== '*' && resolvedOrderTenant !== normTenant) {
-      return { ok: false, code: 'not_found', error: `order not found: ${orderId}` };
+      return { ok: false, code: 'forbidden', error: 'order belongs to another store' };
     }
   }
 
-  // Customer-scoped: a customer may only read their own fulfillment (uniform 404 prevents existence oracle).
+  // Customer-scoped: a customer may only read their own fulfillment.
   if (viewerCustomerId && row.customer_id !== viewerCustomerId) {
-    return { ok: false, code: 'not_found', error: `order not found: ${orderId}` };
+    return { ok: false, code: 'forbidden', error: 'not your order' };
   }
 
   const channel = (row.channel === 'delivery' ? 'delivery' : 'pickup') as FulfillmentChannel;

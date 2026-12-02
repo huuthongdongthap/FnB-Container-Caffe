@@ -375,7 +375,7 @@ describe('SaaS Write Guard, Entitlement Precedence, Commercial Audit & Lifecycle
 
   it('records saas_audit_logs on branding update and domain verification and deduplicates lifecycle cron alerts via AUTH_KV lock', async () => {
     const sqlite = new DatabaseSync(':memory:');
-    const now = new Date('2026-11-27T08:00:00.000Z');
+    const now = new Date();
     const trialEndsIn2Days = new Date(now.getTime() + 2 * 24 * 60 * 60 * 1000).toISOString();
     const trialEndTag = trialEndsIn2Days.slice(0, 10);
 

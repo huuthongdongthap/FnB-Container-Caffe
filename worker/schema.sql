@@ -2490,7 +2490,7 @@ CREATE TABLE IF NOT EXISTS inventory_mutation_guards (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_order_dedup
   ON stock_movements(COALESCE(NULLIF(TRIM(tenant_id), ''), 'default'), reference_type, reference_id, ingredient_id, type)
-  WHERE reference_type = 'order' AND reference_id IS NOT NULL;
+  WHERE reference_type = 'order' AND reference_id IS NOT NULL AND type = 'consumption';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_receipt_key_uniq
   ON stock_movements(COALESCE(NULLIF(TRIM(tenant_id), ''), 'default'), receipt_key)
   WHERE receipt_key IS NOT NULL AND receipt_key != '';

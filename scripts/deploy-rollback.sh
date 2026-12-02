@@ -74,12 +74,12 @@ if [[ "$DRY_RUN" == "--dry-run" || "$DRY_RUN" == "true" ]]; then
 fi
 
 if [[ "$TARGET" == "worker" ]]; then
-  (cd "$WORKER_DIR" && npx --no-install wrangler rollback "$ROLLBACK_ID" --config "$WORKER_CONFIG" --yes)
+  (cd "$WORKER_DIR" && npx wrangler rollback "$ROLLBACK_ID" --config "$WORKER_CONFIG")
 elif [[ "$TARGET" == "d1" ]]; then
   if [[ "$ROLLBACK_ID" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{8}-[[:xdigit:]]{8}-[[:xdigit:]]{32}$ ]]; then
-    (cd "$WORKER_DIR" && npx --no-install wrangler d1 time-travel restore "$DB_NAME" --bookmark "$ROLLBACK_ID" --config "$WORKER_CONFIG")
+    (cd "$WORKER_DIR" && npx wrangler d1 time-travel restore "$DB_NAME" --bookmark "$ROLLBACK_ID" --config "$WORKER_CONFIG")
   else
-    (cd "$WORKER_DIR" && npx --no-install wrangler d1 time-travel restore "$DB_NAME" --timestamp "$ROLLBACK_ID" --config "$WORKER_CONFIG")
+    (cd "$WORKER_DIR" && npx wrangler d1 time-travel restore "$DB_NAME" --timestamp "$ROLLBACK_ID" --config "$WORKER_CONFIG")
   fi
 else
   ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID:-${CF_ACCOUNT_ID:-}}"

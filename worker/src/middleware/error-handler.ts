@@ -84,11 +84,20 @@ export const errorHandler: ErrorHandler<{ Bindings: Env }> = (err, c) => {
     stack: err instanceof Error ? err.stack : undefined
   });
 
+  const safeStatus = classified.statusCode >= 500 && classified.statusCode <= 599
+    ? classified.statusCode
+    : 500;
+  const safeCode = safeStatus === 504
+    ? 'DEPENDENCY_TIMEOUT'
+    : safeStatus === 503
+      ? 'DATABASE_NETWORK_ERROR'
+      : 'INTERNAL_SERVER_ERROR';
+
   return c.json({
     success: false,
     error: 'Internal server error',
-    code: 'INTERNAL_SERVER_ERROR',
+    code: safeCode,
     correlationId,
     detail: 'Đã xảy ra lỗi, vui lòng thử lại hoặc liên hệ hỗ trợ với mã tra cứu trên'
-  }, 500);
+  }, safeStatus as ContentfulStatusCode);
 };

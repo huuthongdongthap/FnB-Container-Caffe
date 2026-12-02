@@ -162,8 +162,8 @@ describe('Catalog Canonical Contract Reconciliation', () => {
 
     // Mirror schema matches
     expect(dbSchema).toContain('products (');
-    expect(dbSchema).toContain("slug             TEXT DEFAULT ''");
-    expect(dbSchema).toContain('price            INTEGER NOT NULL');
+    expect(dbSchema).toContain("slug TEXT DEFAULT ''");
+    expect(dbSchema).toContain('price INTEGER NOT NULL');
 
     // Migration adds columns safely to existing databases
     expect(migration).toContain("ALTER TABLE products ADD COLUMN slug TEXT DEFAULT '';");

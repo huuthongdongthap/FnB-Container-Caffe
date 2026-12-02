@@ -1308,7 +1308,7 @@ describe('SaaS Commercial Hardening — Multi-Tenant Isolation, Write Guard & Bi
       env,
       dummyCtx
     );
-    expect([200, 403]).toContain(tablesRes.status);
+    expect(tablesRes.status).toBe(200);
     const tablesText = await tablesRes.text();
     expect(tablesText).not.toContain('TENANT_B_SECRET_TABLE');
 

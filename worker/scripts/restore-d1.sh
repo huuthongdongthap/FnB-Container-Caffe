@@ -151,7 +151,7 @@ if [[ "$AUTO_CONFIRM" != "true" ]]; then
 fi
 
 cd "$WORKER_DIR"
-npx --no-install wrangler d1 execute "$TARGET_DB" "$REMOTE_FLAG" --config "$WORKER_DIR/wrangler.toml" --file "$RESTORE_SQL_FILE" --yes
+npx --no-install wrangler d1 execute "$TARGET_DB" "$REMOTE_FLAG" --file "$RESTORE_SQL_FILE" --config "$WORKER_DIR/wrangler.toml" --yes
 
 echo ""
 echo "=== Restore Complete ==="

@@ -193,7 +193,12 @@ export async function registerStaff(
       }
     }
     if (authKV) {
-      await authKV.put(`user:${email}`, JSON.stringify(user)).catch(() => {});
+      // Email identities are tenant-scoped. A global `user:${email}` key would
+      // let one tenant overwrite a staff member with the same email elsewhere.
+      await authKV.put(`user:${effectiveTenantId}:${email}`, JSON.stringify(user)).catch(() => {});
+      if (effectiveTenantId === 'default') {
+        await authKV.put(`user:${email}`, JSON.stringify(user)).catch(() => {});
+      }
       await authKV.put(`user:${user.id}`, JSON.stringify(user)).catch(() => {});
     }
 

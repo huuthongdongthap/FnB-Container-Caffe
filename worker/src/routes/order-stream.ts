@@ -13,7 +13,7 @@
 
 import { authenticateRequest } from '../lib/staff-session-auth';
 import { StaffSessionError } from '../lib/staff-session';
-import { getTenantId, resolvePublicTenantId, matchesTenantRow } from '../middleware/tenant';
+import { getTenantId, matchesTenantRow } from '../middleware/tenant';
 import { Hono, type Context } from 'hono';
 import type { Env } from '../types/env';
 import { isTerminal, canAccessOrder, verifyGuestOrderToken, projectCustomerOrderPayload } from '@aura/domain-order';

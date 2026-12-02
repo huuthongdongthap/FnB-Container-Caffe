@@ -28,7 +28,43 @@ ALTER TABLE signup_bonus_log DROP COLUMN ip_hint;
 ALTER TABLE signup_bonus_log DROP COLUMN phone;
 ALTER TABLE signup_bonus_log DROP COLUMN wallet_tx_id;
 ALTER TABLE signup_bonus_log DROP COLUMN amount_vnd;
-ALTER TABLE bonus_campaigns DROP COLUMN tenant_id;
+-- SQLite cannot drop a column that participates in a PRIMARY KEY or UNIQUE constraint,
+-- and its implicit autoindexes cannot be dropped directly, so rebuild bonus_campaigns instead.
+DROP TABLE IF EXISTS _rb_bonus_campaigns;
+CREATE TABLE IF NOT EXISTS _rb_bonus_campaigns (
+  id TEXT PRIMARY KEY,
+  code TEXT UNIQUE,
+  name TEXT NOT NULL,
+  description TEXT,
+  type TEXT NOT NULL DEFAULT 'grand_opening',
+  signup_bonus_vnd INTEGER NOT NULL DEFAULT 50000,
+  signup_bonus_cap INTEGER NOT NULL DEFAULT 100,
+  signup_bonus_claimed INTEGER NOT NULL DEFAULT 0,
+  refer_bonus_vnd INTEGER NOT NULL DEFAULT 10000,
+  max_cap_per_customer_vnd INTEGER NOT NULL DEFAULT 50000,
+  cashback_multiplier REAL NOT NULL DEFAULT 1,
+  min_order_for_bonus INTEGER NOT NULL DEFAULT 0,
+  start_date TEXT,
+  end_date TEXT,
+  starts_at TEXT,
+  ends_at TEXT,
+  active INTEGER NOT NULL DEFAULT 1,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  auto_upgrade_tier TEXT,
+  auto_upgrade_min_spend INTEGER DEFAULT 0
+);
+INSERT INTO _rb_bonus_campaigns (id, code, name, description, type, signup_bonus_vnd, signup_bonus_cap, signup_bonus_claimed, refer_bonus_vnd, max_cap_per_customer_vnd, cashback_multiplier, min_order_for_bonus, start_date, end_date, starts_at, ends_at, active, is_active, created_at, auto_upgrade_tier, auto_upgrade_min_spend)
+SELECT
+  id,
+  CASE WHEN code IS NULL OR ROW_NUMBER() OVER (PARTITION BY code ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, id) = 1
+    THEN code
+    ELSE code || '__' || COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') || '__' || ROW_NUMBER() OVER (PARTITION BY code ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, id)
+  END,
+  name, description, type, signup_bonus_vnd, signup_bonus_cap, signup_bonus_claimed, refer_bonus_vnd, max_cap_per_customer_vnd, cashback_multiplier, min_order_for_bonus, start_date, end_date, starts_at, ends_at, active, is_active, created_at, auto_upgrade_tier, auto_upgrade_min_spend
+FROM bonus_campaigns;
+DROP TABLE IF EXISTS bonus_campaigns;
+ALTER TABLE _rb_bonus_campaigns RENAME TO bonus_campaigns;
 ALTER TABLE bonus_campaigns DROP COLUMN is_active;
 ALTER TABLE bonus_campaigns DROP COLUMN ends_at;
 ALTER TABLE bonus_campaigns DROP COLUMN starts_at;

@@ -113,7 +113,6 @@ export const hostTenantMiddleware: MiddlewareHandler<{
 
     if (slugMatch?.id) {
       c.set('hostTenantId', slugMatch.id);
-      c.set('tenantId', slugMatch.id);
       c.set('resolvedTenantSlug', slugMatch.slug);
     }
   }

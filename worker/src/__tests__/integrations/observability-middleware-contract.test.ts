@@ -103,10 +103,10 @@ describe('Observability Middleware — HTTP Trace & Error Contracts', () => {
     const app = createTestApp();
     const res = await app.request('/test/infra-error');
 
-    expect(res.status).toBe(500);
+    expect(res.status).toBe(504);
     const body = (await res.json()) as { success: boolean; error: string; code: string };
     expect(body.success).toBe(false);
-    expect(body.code).toBe('INTERNAL_SERVER_ERROR');
+    expect(body.code).toBe('DEPENDENCY_TIMEOUT');
     expect(body.error).not.toContain('stack');
     expect(body.error).not.toContain('D1 database');
   });

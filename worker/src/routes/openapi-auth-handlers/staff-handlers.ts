@@ -4,7 +4,6 @@ import { AuthRoutes } from '../../schemas/auth';
 import { hashPassword, generateToken, writeAuthAuditLog } from './helpers';
 import { getTenantId, isHQSuperAdmin, resolvePilotStore, resolvePublicTenantId } from '../../middleware/tenant';
 import { assertTenantResourceLimit } from '../../lib/saas-entitlement';
-import { findExistingOwner } from '../../tree/auth/helpers';
 
 const STAFF_LIST_ROLES = ['owner', 'admin', 'manager', 'supervisor'];
 const ALLOWED_STAFF_SORTS: Record<string, string> = {

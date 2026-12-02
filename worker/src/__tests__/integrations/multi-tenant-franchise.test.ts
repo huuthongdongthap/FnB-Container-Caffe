@@ -3973,7 +3973,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       const crossFulfillment = await getFulfillment(mockDb as any, 'ord-legacy-def', undefined, undefined, 'tenant_sadec_02');
       expect(crossFulfillment.ok).toBe(false);
       if (!crossFulfillment.ok) {
-        expect(crossFulfillment.code).toBe('not_found');
+        expect(crossFulfillment.code).toBe('forbidden');
       }
 
       executedQueries.length = 0;
