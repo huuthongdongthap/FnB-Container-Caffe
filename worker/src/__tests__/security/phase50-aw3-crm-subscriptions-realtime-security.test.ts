@@ -430,13 +430,17 @@ describe('Phase 50 Slice AW3 — CRM Accrual/Referrals, Subscriptions Middleware
     expect(crossRes.status).toBe(403);
 
     // Non-default tenant bare channel -> automatically scoped to sadec:kitchen
+    // Store-wide realtime access now ALWAYS requires authenticated staff session
     const scopedRes = await realtimeOrdersRouter.request(
       '/kitchen',
       { headers: { 'X-Tenant-ID': 'sadec' } },
       env,
     );
-    expect(scopedRes.status).toBe(200);
-    expect(requestedChannels).toEqual(['sadec:kitchen']);
+    expect(scopedRes.status).toBe(401);
+    const scopedJson = (await scopedRes.json()) as { error: string };
+    expect(scopedJson.error).toContain('staff');
+    expect(scopedJson.error).toContain('session');
+    expect(requestedChannels).toEqual([]);
 
     // Digest stats scoped by tenant_id in _metrics JSON tags
     const sqlite = new DatabaseSync(':memory:');

@@ -1016,7 +1016,7 @@ describe('#268 Webhooks, Integrations, ERPNext & CSRF Cookie Regressions', () =>
                   }
                   return null;
                 }
-                return { id: 'cust_otp_1', name: 'An', phone: storedPhone, tenant_id: 'default' };
+                return { id: 'cust_otp_1', name: 'An', email: 'an@example.com', phone: storedPhone, tenant_id: 'default' };
               },
               async run() {
                 if (sql.startsWith('UPDATE customers SET')) {

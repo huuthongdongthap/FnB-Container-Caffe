@@ -197,11 +197,13 @@ export async function handleListOrders(c: Context<{ Bindings: Env }>) {
   const tenantId = rawTenantId.toLowerCase() === 'hq' ? '*' : rawTenantId;
   const db = getDatabase(c);
   const query = ((c.req as any).valid ? (c.req as any).valid('query') : null) || c.req.query();
-  const { page = 1, limit = 20, sort = 'created_at', order = 'desc', tableId, locationId, status, paymentStatus, date, dateFrom, dateTo, customerId } = query;
+  const { page = 1, limit = 20, sort = 'created_at', order = 'desc', tableId, locationId, status, paymentStatus, order_type, orderType, date, dateFrom, dateTo, customerId } = query;
+  const normalizedOrderType = typeof (order_type ?? orderType) === 'string' ? String(order_type ?? orderType).trim() : '';
   const rawPage = Number(page || 1);
   const pageNum = Number.isFinite(rawPage) ? Math.max(1, Math.trunc(rawPage)) : 1;
   const rawLimit = Number(limit || 20);
-  const limitNum = Number.isFinite(rawLimit) ? Math.min(Math.max(1, Math.trunc(rawLimit)), 100) : 20;
+  const maxLimit = normalizedOrderType === 'dine_in' ? 200 : 100;
+  const limitNum = Number.isFinite(rawLimit) ? Math.min(Math.max(1, Math.trunc(rawLimit)), maxLimit) : 20;
 
   if (locationId && !(await isAllowedOrderLocationForTenant(db, locationId, tenantId))) {
     return c.json({
@@ -250,6 +252,7 @@ export async function handleListOrders(c: Context<{ Bindings: Env }>) {
   if (locationId) { whereClause += ' AND o.location_id = ?'; params.push(locationId); }
   if (status) { whereClause += ' AND o.status = ?'; params.push(status); }
   if (paymentStatus) { whereClause += ' AND o.payment_status = ?'; params.push(paymentStatus); }
+  if (normalizedOrderType) { whereClause += ' AND o.order_type = ?'; params.push(normalizedOrderType); }
   if (date) { whereClause += " AND date(o.created_at, '+7 hours') = ?"; params.push(date === 'today' ? vnToday : date); }
   if (dateFrom) { whereClause += " AND date(o.created_at, '+7 hours') >= ?"; params.push(dateFrom === 'today' ? vnToday : dateFrom); }
   if (dateTo) { whereClause += " AND date(o.created_at, '+7 hours') <= ?"; params.push(dateTo === 'today' ? vnToday : dateTo); }

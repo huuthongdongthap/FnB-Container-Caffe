@@ -14,7 +14,7 @@ import {
   revokeStaffDevice,
   listStaffDevices,
 } from '@aura/domain-staff';
-import { getKdsMobile, updateKdsStatus } from '@aura/domain-kitchen';
+import { getKdsMobile, updateKdsStatus, markKdsOrderItemReady } from '@aura/domain-kitchen';
 import { getTablesMobile, updateTableStatus } from './tables-mobile';
 import { getOrdersMobile, createOrderMobile, getOrderDetail } from './orders-mobile';
 import { sopMobileRouter } from './sop-mobile';
@@ -86,6 +86,7 @@ const mobileKds = new Hono<{ Bindings: Env }>();
 mobileKds.use('*', requireStaff(ALL_STAFF_ROLES), enforceMobileTenantScope);
 mobileKds.get('/orders', getKdsMobile);
 mobileKds.patch('/orders/:id/status', updateKdsStatus);
+mobileKds.post('/orders/:id/ready', markKdsOrderItemReady);
 staffMobileRouter.route('/kds', mobileKds);
 
 // ── Protected: Notifications (mobile PWA) ──

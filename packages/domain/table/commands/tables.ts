@@ -22,6 +22,7 @@ const TABLE_MUTATION_ROLES = new Set([
   'staff',
   'admin',
   'waiter',
+  'phuc_vu',
   'cashier',
 ]);
 

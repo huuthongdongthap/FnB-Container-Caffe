@@ -400,8 +400,9 @@ export default function KDSPage() {
     setShowShiftModal(true);
     setShiftMsg(null);
     try {
-      const res = await apiFetch<{ shifts?: Array<{ id: string; staff_id?: string; status?: string; clock_out?: string | null }> }>('/api/shifts/today');
-      const list = Array.isArray(res?.shifts) ? res.shifts : [];
+      type ShiftRow = { id: string; staff_id?: string; status?: string; clock_out?: string | null };
+      const res = await apiFetch<{ data?: ShiftRow[]; shifts?: ShiftRow[] }>('/api/shifts/today');
+      const list = Array.isArray(res?.data) ? res.data : Array.isArray(res?.shifts) ? res.shifts : [];
       const mine = list.find(
         (s) => (!user?.id || s.staff_id === user.id) && s.status !== 'closed' && !s.clock_out,
       );
@@ -417,11 +418,11 @@ export default function KDSPage() {
       setShiftMsg(null);
       try {
         if (mode === 'in') {
-          const res = await apiFetch<{ shift?: { id?: string } }>('/api/shifts/clock-in', {
+          const res = await apiFetch<{ data?: { id?: string }; shift?: { id?: string } }>('/api/shifts/clock-in', {
             method: 'POST',
             body: JSON.stringify({ ...(user?.id ? { staff_id: user.id } : {}) }),
           });
-          setActiveShiftId(res?.shift?.id ?? 'open');
+          setActiveShiftId(res?.data?.id ?? res?.shift?.id ?? null);
           setShiftMsg(t('kds.clockInSuccess', 'Đã chấm công vào ca'));
         } else {
           await apiFetch('/api/shifts/clock-out', {

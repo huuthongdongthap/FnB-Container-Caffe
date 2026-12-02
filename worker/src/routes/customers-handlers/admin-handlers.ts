@@ -186,50 +186,63 @@ export function registerAdminHandlers(router: Hono<{ Bindings: Env }>): void {
     const tierParam = c.req.query('tier');
     const offset = (page - 1) * limit;
 
-    let countQuery = "SELECT COUNT(*) as total FROM customers c WHERE (? = '*' OR COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default') = ?)";
-    let dataQuery = `${PROFILE_SQL}WHERE (? = '*' OR COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default') = ?)`;
+    const baseWhere = "(? = '*' OR COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default') = ?)";
+    let filterClauses = '';
     const params: unknown[] = [tenantId, tenantId];
 
     if (search) {
-      const clause = ' AND (c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ?)';
-      countQuery += clause;
-      dataQuery += clause;
+      filterClauses += ' AND (c.name LIKE ? OR c.phone LIKE ? OR c.email LIKE ?)';
       const pattern = `%${search}%`;
       params.push(pattern, pattern, pattern);
     }
     if (tierParam) {
-      countQuery += ' AND LOWER(c.loyalty_tier) = LOWER(?)';
-      dataQuery += ' AND LOWER(c.loyalty_tier) = LOWER(?)';
+      filterClauses += ' AND LOWER(c.loyalty_tier) = LOWER(?)';
       params.push(tierParam);
     }
 
-    dataQuery += ' ORDER BY c.created_at DESC LIMIT ? OFFSET ?';
+    const buildCountQuery = (withPdpaFilter: boolean) =>
+      `SELECT COUNT(*) as total FROM customers c WHERE ${baseWhere}${withPdpaFilter ? ' AND c.anonymized_at IS NULL' : ''}${filterClauses}`;
+    const buildDataQuery = (selectPrefix: string, withPdpaFilter: boolean) =>
+      `${selectPrefix}WHERE ${baseWhere}${withPdpaFilter ? ' AND c.anonymized_at IS NULL' : ''}${filterClauses} ORDER BY c.created_at DESC LIMIT ? OFFSET ?`;
 
     try {
-      const countStmt = db.prepare(countQuery).bind(...params);
-      const { results: countResults } = await countStmt.all<{ total: number }>();
-      const total = countResults?.[0]?.total || 0;
+      let usePdpaFilter = true;
+      let total = 0;
+      try {
+        const countStmt = db.prepare(buildCountQuery(true)).bind(...params);
+        const { results: countResults } = await countStmt.all<{ total: number }>();
+        total = countResults?.[0]?.total || 0;
+      } catch (countErr) {
+        if (/no such column:\s*.*anonymized_at/i.test(String(countErr))) {
+          usePdpaFilter = false;
+          const countStmt = db.prepare(buildCountQuery(false)).bind(...params);
+          const { results: countResults } = await countStmt.all<{ total: number }>();
+          total = countResults?.[0]?.total || 0;
+        } else {
+          throw countErr;
+        }
+      }
 
       let results: CustomerRecord[] | undefined;
       try {
-        const dataStmt = db.prepare(dataQuery).bind(...params, limit, offset);
+        const dataStmt = db.prepare(buildDataQuery(PROFILE_SQL, usePdpaFilter)).bind(...params, limit, offset);
         const res = await dataStmt.all<CustomerRecord>();
         results = res.results;
       } catch {
         try {
-          const legacyQuery = dataQuery.replace(PROFILE_SQL, LEGACY_PROFILE_SQL);
-          const legacyStmt = db.prepare(legacyQuery).bind(...params, limit, offset);
+          const legacyStmt = db.prepare(buildDataQuery(LEGACY_PROFILE_SQL, usePdpaFilter)).bind(...params, limit, offset);
           const res = await legacyStmt.all<CustomerRecord>();
           results = res.results;
         } catch {
-          const fallbackQuery = dataQuery.replace(PROFILE_SQL, 'SELECT c.* FROM customers c ');
-          const fallbackStmt = db.prepare(fallbackQuery).bind(...params, limit, offset);
+          const fallbackStmt = db.prepare(buildDataQuery('SELECT c.* FROM customers c ', usePdpaFilter)).bind(...params, limit, offset);
           const res = await fallbackStmt.all<CustomerRecord>();
           results = res.results;
         }
       }
 
-      const filtered = (results || []).filter((r) => matchesStrictCustomerTenantRow(r, tenantId));
+      const filtered = (results || []).filter(
+        (r) => matchesStrictCustomerTenantRow(r, tenantId) && !(r as unknown as Record<string, unknown>).anonymized_at
+      );
       return c.json({
         success: true,
         data: filtered,

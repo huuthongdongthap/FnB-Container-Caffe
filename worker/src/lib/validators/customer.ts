@@ -91,7 +91,8 @@ export const createReviewSchema = z.object({
 
 export const updateCustomerProfileSchema = z.object({
   name: nameSchema.optional(),
-  phone: phoneSchema.optional()
+  phone: phoneSchema.optional(),
+  birthday: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Ngày sinh không hợp lệ (YYYY-MM-DD)').optional()
 });
 
 export const customerUpdateSchema = z.object({

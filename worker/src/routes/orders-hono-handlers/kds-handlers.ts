@@ -638,9 +638,9 @@ export async function handleMarkCodPaid(c: Context<{ Bindings: Env }>) {
  * Single source of truth — the mounts in index.ts and orders-unified.ts, the
  * KDS queue router, and this file all guard with the same set.
  */
-export const KDS_ROLES = ['owner', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'admin', 'kitchen', 'barista', 'chef'];
-export const KDS_PREP_ROLES = ['owner', 'manager', 'supervisor', 'staff', 'admin', 'kitchen', 'barista', 'chef'];
-export const COD_COLLECTION_ROLES = ['owner', 'manager', 'supervisor', 'cashier', 'admin', 'waiter', 'shipper', 'rider'];
+export const KDS_ROLES = ['owner', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'cashier', 'admin', 'kitchen', 'barista', 'chef', 'bep'];
+export const KDS_PREP_ROLES = ['owner', 'manager', 'supervisor', 'staff', 'admin', 'kitchen', 'barista', 'chef', 'bep'];
+export const COD_COLLECTION_ROLES = ['owner', 'manager', 'supervisor', 'cashier', 'admin', 'waiter', 'phuc_vu', 'shipper', 'rider'];
 
 export async function handleGetKdsRecentOrders(c: Context<{ Bindings: Env }>) {
   const tenantCheck = verifyKdsOrderTenant(c, 'read');

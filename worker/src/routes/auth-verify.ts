@@ -256,7 +256,16 @@ const code = String((body as Record<string, unknown>).code ?? '').trim();
       success: true,
       message: 'Xác thực email thành công!',
       token,
-      user: { id: user.id, email: user.email, name: user.name, phone: user.phone, role: user.role || 'customer', email_verified: true }
+      user: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        phone: user.phone,
+        role: user.role || 'customer',
+        tenantId,
+        tenant_id: tenantId,
+        email_verified: true,
+      }
     });
   } catch (error) {
     const response = staffSessionErrorResponse(error);

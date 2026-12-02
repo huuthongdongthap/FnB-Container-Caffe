@@ -203,8 +203,8 @@ export async function handleRealtimeChannel(c: Context) {
   const storeWide = isStoreWideChannel(channelId, tenantId);
   const rawOrderId = channelId.includes(':') ? channelId.split(':').slice(1).join(':') : channelId;
 
-  // Store-wide feeds require authenticated staff whenever auth runtime (JWT_SECRET) is configured
-  if (Boolean(env.JWT_SECRET) && storeWide) {
+  // Store-wide feeds always require an authenticated staff actor.
+  if (storeWide) {
     if (!actor) {
       return c.json({ error: 'Unauthorized: staff session required for store realtime channel' }, 401);
     }
@@ -298,9 +298,14 @@ export async function handleRealtimeChannel(c: Context) {
           if (!timingSafeHexEqual(candidateHash, String(orderRow.guest_token_hash))) {
             return c.json({ error: 'Forbidden: invalid order tracking token' }, 403);
           }
+        } else if (ordCustId) {
+          return c.json(
+            { error: actor ? 'Forbidden: order belongs to another customer' : 'Unauthorized' },
+            actor ? 403 : 401
+          );
         } else {
           return c.json(
-            { error: actor ? 'Forbidden: order ownership cannot be verified' : 'Unauthorized' },
+            { error: actor ? 'Forbidden: staff session required for walk-in order tracking' : 'Unauthorized: staff session required for walk-in order tracking' },
             actor ? 403 : 401
           );
         }

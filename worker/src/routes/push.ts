@@ -96,6 +96,7 @@ const STAFF_PUSH_AUTH_ROLES = new Set([
   'admin',
   'staff',
   'waiter',
+  'phuc_vu',
   'cashier',
   'kitchen',
   'bep',
@@ -325,7 +326,14 @@ pushRouter.post('/subscribe', async(c) => {
         }
       }
     } else if (!auth || !auth.id) {
-      return c.json({ success: false, error: 'customer_id is required' }, 400);
+      return c.json(
+        {
+          success: false,
+          error: 'Authentication or customer_id required for push subscription',
+          code: 'AUTH_REQUIRED',
+        },
+        401,
+      );
     }
   }
 
@@ -649,16 +657,20 @@ pushRouter.post('/unsubscribe', async(c) => {
   }
 
   const callerAuthId = callerUser?.customerId || callerUser?.id || '';
+  const callerRole = String(callerUser?.role || '').trim().toLowerCase();
   const isCallerAdmin = Boolean(
-    callerUser?.role && ['owner', 'manager', 'supervisor', 'admin'].includes(String(callerUser.role))
+    callerRole && ['owner', 'manager', 'supervisor', 'admin', 'super_admin'].includes(callerRole)
   );
   const isCallerStaffOrAdmin = Boolean(
-    callerUser?.role && ['owner', 'manager', 'supervisor', 'admin', 'staff'].includes(String(callerUser.role))
+    callerRole && (STAFF_PUSH_AUTH_ROLES.has(callerRole) || callerRole === 'super_admin')
   );
   const isAuthorizedByUser = Boolean(
     existing &&
     (('tenant_id' in existing && existing.tenant_id !== undefined) ? matchesTenantRow(existing, tenantId) : true) &&
-    (isCallerAdmin || (callerAuthId && existing.customer_id && callerAuthId === existing.customer_id))
+    (
+      isCallerAdmin ||
+      (callerAuthId && existing.customer_id && callerAuthId === existing.customer_id)
+    )
   );
 
   if (existing && 'tenant_id' in existing && existing.tenant_id !== undefined && !matchesTenantRow(existing, tenantId)) {

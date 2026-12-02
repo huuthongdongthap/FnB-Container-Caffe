@@ -478,8 +478,8 @@ describe('Phase 63 Security Regression Suite (BJ1-BJ4)', () => {
         payload: {
           uid: 'uid_cancelled',
           title: 'Table Reservation',
-          startTime: '2026-12-02T18:00:00Z',
-          endTime: '2026-12-02T19:00:00Z',
+          startTime: '2027-12-02T18:00:00Z',
+          endTime: '2027-12-02T19:00:00Z',
           organizer: { name: 'AURA Cafe', email: 'host@aura.vn' },
           location: 'Main Hall',
           attendees: [{ name: 'Cancelled Guest', email: 'guest@test.vn', timeZone: 'Asia/Ho_Chi_Minh' }],

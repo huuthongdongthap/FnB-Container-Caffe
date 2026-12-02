@@ -19,7 +19,20 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
-export async function registerWithVerification(request: Request, env: Record<string, unknown>) {
+function buildVerifyUrl(env: Record<string, unknown>, email: string, code: string): string {
+  const feBaseUrl = String(env.FE_BASE_URL || env.APP_URL || '').trim().replace(/\/+$/, '');
+  const isProd = env.ENVIRONMENT === 'production' || env.NODE_ENV === 'production';
+  const resolvedBaseUrl = feBaseUrl || (isProd ? '' : 'http://localhost:3000');
+  return resolvedBaseUrl
+    ? `${resolvedBaseUrl}/verify-email?email=${encodeURIComponent(email)}&code=${code}`
+    : `/verify-email?email=${encodeURIComponent(email)}&code=${code}`;
+}
+
+export async function registerWithVerification(
+  request: Request,
+  env: Record<string, unknown>,
+  executionCtx?: { waitUntil?: (p: Promise<unknown>) => void },
+) {
   try {
     const body = await request.json();
     const parsed = registerSchema.safeParse(body);
@@ -166,12 +179,7 @@ export async function registerWithVerification(request: Request, env: Record<str
     await storeVerifyCode(db as unknown as Parameters<typeof storeVerifyCode>[0], verifyId, email, code, expiresAt);
 
     const { sendEmail } = await import('../lib/email');
-    const feBaseUrl = String(env.FE_BASE_URL || env.APP_URL || '').trim().replace(/\/+$/, '');
-    const isProd = env.ENVIRONMENT === 'production' || env.NODE_ENV === 'production';
-    const resolvedBaseUrl = feBaseUrl || (isProd ? '' : 'http://localhost:3000');
-    const verifyUrl = resolvedBaseUrl
-      ? `${resolvedBaseUrl}/verify-email?email=${encodeURIComponent(email)}&code=${code}`
-      : `/verify-email?email=${encodeURIComponent(email)}&code=${code}`;
+    const verifyUrl = buildVerifyUrl(env, email, code);
 
     const safeName = escapeHtml(name || 'bạn');
     const html = `<div style="font-family:system-ui,sans-serif;max-width:480px;margin:auto;padding:24px">
@@ -184,20 +192,120 @@ export async function registerWithVerification(request: Request, env: Record<str
     </div>`;
     const text = `Mã xác thực AURA CAFE: ${code}. Hết hạn sau 10 phút. ${verifyUrl}`;
 
-    await sendEmail(env as Record<string, unknown>, {
+    const emailPromise = sendEmail(env as Record<string, unknown>, {
       to: email,
       subject: 'Xác thực email — AURA CAFE',
       html,
       text
     }).catch((err: unknown) => log.warn('Verification email failed', { error: String(err) }));
 
+    if (executionCtx?.waitUntil) {
+      executionCtx.waitUntil(emailPromise);
+    } else {
+      await emailPromise;
+    }
+
     return jsonResponse({
       success: true,
       message: 'Đăng ký thành công. Vui lòng kiểm tra email để xác thực.',
-      user: { id: user.id, email: user.email, name: user.name, phone: user.phone }
+      user: { id: user.id, email: user.email, name: user.name, phone: user.phone, tenantId: rawPilotTenant, tenant_id: rawPilotTenant }
     }, 201);
   } catch (error) {
     log.error('Register error:', { message: (error as Error).message });
     return errorResponse('Đăng ký thất bại', 500);
+  }
+}
+
+export async function resendVerificationEmail(
+  request: Request,
+  env: Record<string, unknown>,
+  executionCtx?: { waitUntil?: (p: Promise<unknown>) => void },
+) {
+  try {
+    const body = (await request.json().catch(() => ({}))) as { email?: unknown };
+    const rawEmail = typeof body.email === 'string' ? body.email.trim() : '';
+    const email = rawEmail.toLowerCase();
+    if (!email || !email.includes('@') || email.length > 254) {
+      return errorResponse('Email không hợp lệ', 400);
+    }
+
+    const authKV = env.AUTH_KV as import('@cloudflare/workers-types').KVNamespace;
+    const clientIp = (request.headers.get('CF-Connecting-IP') || 'unknown').trim() || 'unknown';
+    const ipRlKey = `resend_verify_ip_rl:${clientIp}`;
+    const existingIpRl = await authKV.get(ipRlKey).catch(() => null);
+    if (existingIpRl) {
+      return errorResponse('Vui lòng đợi 60 giây trước khi yêu cầu gửi lại mã xác thực', 429);
+    }
+
+    const userStr = await authKV.get(`user:${email}`);
+    if (!userStr) {
+      await authKV.put(ipRlKey, '1', { expirationTtl: 60 }).catch(() => {});
+      return jsonResponse({
+        success: true,
+        message: 'Nếu tài khoản chưa xác thực, mã xác thực mới đã được gửi đến email của bạn.',
+      });
+    }
+
+    const user = JSON.parse(userStr) as {
+      id?: string;
+      email?: string;
+      name?: string;
+      email_verified?: boolean | number;
+    };
+    if (user.email_verified === true || user.email_verified === 1) {
+      await authKV.put(ipRlKey, '1', { expirationTtl: 60 }).catch(() => {});
+      return jsonResponse({
+        success: true,
+        message: 'Nếu tài khoản chưa xác thực, mã xác thực mới đã được gửi đến email của bạn.',
+      });
+    }
+
+    const rlKey = `resend_verify_rl:${email}`;
+    const existingRl = await authKV.get(rlKey).catch(() => null);
+    if (existingRl) {
+      return errorResponse('Vui lòng đợi 60 giây trước khi yêu cầu gửi lại mã xác thực', 429);
+    }
+    await authKV.put(rlKey, '1', { expirationTtl: 60 }).catch(() => {});
+    await authKV.put(ipRlKey, '1', { expirationTtl: 60 }).catch(() => {});
+
+    const db = env.AURA_DB as import('@cloudflare/workers-types').D1Database;
+    const verifyId = generateId('EV_');
+    const code = generateVerifyToken();
+    const expiresAt = expiresAtFromNow();
+    await storeVerifyCode(db as unknown as Parameters<typeof storeVerifyCode>[0], verifyId, email, code, expiresAt);
+
+    const { sendEmail } = await import('../lib/email');
+    const verifyUrl = buildVerifyUrl(env, email, code);
+    const safeName = escapeHtml(user.name || 'bạn');
+    const html = `<div style="font-family:system-ui,sans-serif;max-width:480px;margin:auto;padding:24px">
+      <h2>Xác thực email — AURA CAFE</h2>
+      <p>Chào ${safeName},</p>
+      <p>Mã xác thực mới của bạn: <strong style="font-size:24px">${code}</strong></p>
+      <p>Nhập mã này trong vòng 10 phút. Hoặc nhấn:<br><a href="${verifyUrl}">Xác thực ngay</a></p>
+      <hr/>
+      <p style="font-size:12px;color:#888">AURA CAFE — F&B Container Caffe SaaS</p>
+    </div>`;
+    const text = `Mã xác thực AURA CAFE: ${code}. Hết hạn sau 10 phút. ${verifyUrl}`;
+
+    const emailPromise = sendEmail(env as Record<string, unknown>, {
+      to: email,
+      subject: 'Xác thực email — AURA CAFE',
+      html,
+      text,
+    }).catch((err: unknown) => log.warn('Resend verification email failed', { error: String(err) }));
+
+    if (executionCtx?.waitUntil) {
+      executionCtx.waitUntil(emailPromise);
+    } else {
+      await emailPromise;
+    }
+
+    return jsonResponse({
+      success: true,
+      message: 'Nếu tài khoản chưa xác thực, mã xác thực mới đã được gửi đến email của bạn.',
+    });
+  } catch (error) {
+    log.error('Resend verification error:', { message: (error as Error).message });
+    return errorResponse('Không thể gửi lại mã xác thực', 500);
   }
 }

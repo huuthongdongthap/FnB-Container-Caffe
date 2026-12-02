@@ -38,6 +38,7 @@ interface StatsResponse {
 
 interface SubmitReviewPayload {
   order_id?: string;
+  order_token?: string;
   rating: number;
   comment?: string;
   customer_name?: string;
@@ -50,6 +51,7 @@ interface SubmitReviewResponse {
 
 export const reviewFormSchema = z.object({
   order_id: z.string().optional(),
+  order_token: z.string().optional(),
   rating: z.number().int().min(1, 'Vui lòng chọn số sao').max(5),
   comment: z.string().max(500, 'Nhận xét tối đa 500 ký tự').optional(),
   customer_name: z.string().min(1, 'Tên không được để trống').max(100).optional(),
@@ -90,12 +92,15 @@ export function useSubmitReview() {
         const firstError = parsed.error.issues[0]?.message ?? 'Dữ liệu không hợp lệ';
         throw new Error(firstError);
       }
+      const orderToken = (parsed.data.order_token || payload.order_token || '').trim();
       const requestBody = {
         ...parsed.data,
         order_id: parsed.data.order_id || payload.order_id || 'general',
+        ...(orderToken ? { order_token: orderToken } : {}),
       };
       return apiFetch<SubmitReviewResponse>('/api/reviews', {
         method: 'POST',
+        ...(orderToken ? { headers: { 'X-Order-Token': orderToken } } : {}),
         body: JSON.stringify(requestBody),
       });
     },

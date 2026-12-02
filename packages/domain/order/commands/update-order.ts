@@ -20,7 +20,7 @@ import type { ErpnextEnv } from 'worker/src/clients/erpnext-client';
 import type { WorkerEnv } from 'worker/src/clients/erpnext-accounting-client';
 
 const log = createLogger({ route: 'orders' });
-const ORDER_FIELD_STAFF_ROLES = ['owner', 'manager', 'supervisor', 'admin', 'cashier', 'waiter', 'staff', 'shipper', 'rider'];
+const ORDER_FIELD_STAFF_ROLES = ['owner', 'manager', 'supervisor', 'admin', 'cashier', 'waiter', 'phuc_vu', 'staff', 'shipper', 'rider'];
 
 export async function updateOrder(
   request: Request,
@@ -164,7 +164,7 @@ export async function updateOrder(
         currentStatus === 'delivering' &&
         typeof body.failure_reason === 'string' &&
         body.failure_reason.trim().length > 0 &&
-        ['staff', 'cashier', 'waiter'].includes(normalizedRole);
+        ['staff', 'cashier', 'waiter', 'phuc_vu'].includes(normalizedRole);
       const canCompensatePaid = isVoidStatus(body.status) && (isManagerVoid || isDispatchFail);
       const transition = await transitionOrderStatus(db, id, String(body.status), actorRole, {
         tenantId,

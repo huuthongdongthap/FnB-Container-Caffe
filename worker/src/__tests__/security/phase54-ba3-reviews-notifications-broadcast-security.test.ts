@@ -128,7 +128,7 @@ describe('Phase 54 — Slice BA3 Security Hardening', () => {
           customer_phone TEXT,
           status TEXT,
           tenant_id TEXT,
-          order_token TEXT
+          guest_token_hash TEXT
         );
         CREATE TABLE reviews (
           id TEXT PRIMARY KEY,
@@ -140,7 +140,9 @@ describe('Phase 54 — Slice BA3 Security Hardening', () => {
           created_at TEXT
         );
       `);
-      sqlite.prepare("INSERT INTO orders (id, customer_id, customer_phone, status, tenant_id, order_token) VALUES ('ord_guest_1', '', '0901234567', 'completed', 'default', 'guest_tok_1')").run();
+      const { hashOrderToken } = await import('../../../../packages/domain/customer/policies/order-ownership-policy');
+      const guestTokenHash = await hashOrderToken('guest_tok_1');
+      sqlite.prepare("INSERT INTO orders (id, customer_id, customer_phone, status, tenant_id, guest_token_hash) VALUES ('ord_guest_1', '', '0901234567', 'completed', 'default', ?)").run(guestTokenHash);
 
       const db = createSqliteD1(sqlite);
       const app = new Hono<{ Bindings: Env }>();

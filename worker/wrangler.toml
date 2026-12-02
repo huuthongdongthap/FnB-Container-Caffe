@@ -15,6 +15,11 @@ database_id = "97ae7a5f-fc4d-460d-b019-8535332bd81f"
 binding = "AUTH_KV"
 id = "789e7cf1894e4d4c9e8f8cd51b2dbe16"
 
+# R2 Bucket for Admin Media Uploads (uncomment after creating bucket via `wrangler r2 bucket create aura-space-media`)
+# [[r2_buckets]]
+# binding = "MEDIA_BUCKET"
+# bucket_name = "aura-space-media"
+
 # Non-sensitive environment variables
 [vars]
 ENVIRONMENT = "production"

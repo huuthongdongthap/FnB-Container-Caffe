@@ -12,7 +12,7 @@ import {
   loginUser, logoutUser, getCurrentUser, registerStaff, listStaff,
   bootstrapOwner, resetPassword, changePassword
 } from './auth';
-import { registerWithVerification } from './auth-register';
+import { registerWithVerification, resendVerificationEmail } from './auth-register';
 import { getAuthSession } from './auth-session';
 import { verifyEmail } from './auth-verify';
 import type { Env } from '../types/env';
@@ -66,13 +66,31 @@ function createAuthRateLimit(
 }
 
 const registerRateLimit = createAuthRateLimit('register', { allowWriteDegradation: true });
+const resendVerificationRateLimit = createAuthRateLimit('resend-verification', { allowWriteDegradation: true });
 const loginAttemptRateLimit = createAuthRateLimit('login', { allowWriteDegradation: true, onlyFailures: true });
 const verifyEmailRateLimit = createAuthRateLimit('verify-email', { allowWriteDegradation: true });
 const bootstrapOwnerRateLimit = createAuthRateLimit('bootstrap-owner', { allowWriteDegradation: true });
 const operatorResetRateLimit = createAuthRateLimit('operator-reset-password', { allowWriteDegradation: true });
 const passwordRotationRateLimit = createAuthRateLimit('change-password', { allowWriteDegradation: true });
 
-authEndpointsRouter.post('/register', registerRateLimit, (c) => registerWithVerification(c.req.raw, c.env));
+authEndpointsRouter.post('/register', registerRateLimit, (c) => {
+  let execCtx: { waitUntil?: (p: Promise<unknown>) => void } | undefined;
+  try {
+    execCtx = c.executionCtx;
+  } catch {
+    execCtx = undefined;
+  }
+  return registerWithVerification(c.req.raw, c.env, execCtx);
+});
+authEndpointsRouter.post('/resend-verification', resendVerificationRateLimit, (c) => {
+  let execCtx: { waitUntil?: (p: Promise<unknown>) => void } | undefined;
+  try {
+    execCtx = c.executionCtx;
+  } catch {
+    execCtx = undefined;
+  }
+  return resendVerificationEmail(c.req.raw, c.env, execCtx);
+});
 authEndpointsRouter.post('/login', loginAttemptRateLimit, loginRateLimit(), (c) => {
   let execCtx: { waitUntil?: (p: Promise<unknown>) => void } | undefined;
   try {

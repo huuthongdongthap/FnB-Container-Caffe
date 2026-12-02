@@ -175,7 +175,10 @@ describe('Loyalty, Referrals, Inventory PO, Customer Events & Audit Cutover (202
     'utf-8'
   );
 
-  it('applies 20261029_03..11 cleanly, verifies .down.sql rollback + re-apply, and executes Loyalty, Referrals, Promotions, Purchase Orders, Forecasting, Customer Events & Canonical Audit', async () => {
+  it(
+    'applies 20261029_03..11 cleanly, verifies .down.sql rollback + re-apply, and executes Loyalty, Referrals, Promotions, Purchase Orders, Forecasting, Customer Events & Canonical Audit',
+    { timeout: 60000 },
+    async () => {
     const { sqlite, db, authKV } = createProductionReplica();
     for (const sql of migrations) sqlite.exec(sql);
 
@@ -580,6 +583,30 @@ describe('Loyalty, Referrals, Inventory PO, Customer Events & Audit Cutover (202
     sqlite.exec(migration1202_01Down);
     sqlite.exec(migration1202_01Up);
 
+    const migration1202_02Up = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261202_02_integration_tenant_scoped_pks.sql'),
+      'utf8'
+    );
+    const migration1202_02Down = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261202_02_integration_tenant_scoped_pks.down.sql'),
+      'utf8'
+    );
+    sqlite.exec(migration1202_02Up);
+    sqlite.exec(migration1202_02Down);
+    sqlite.exec(migration1202_02Up);
+
+    const migration1202_03Up = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261202_03_favorites_and_review_helpful.sql'),
+      'utf8'
+    );
+    const migration1202_03Down = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261202_03_favorites_and_review_helpful.down.sql'),
+      'utf8'
+    );
+    sqlite.exec(migration1202_03Up);
+    sqlite.exec(migration1202_03Down);
+    sqlite.exec(migration1202_03Up);
+
     const canonicalSqlite = new DatabaseSync(':memory:');
     canonicalSqlite.exec(readFileSync(resolve(__dirname, '../../../schema.sql'), 'utf8'));
     const getSchemaMap = (conn: DatabaseSync) => {
@@ -596,7 +623,7 @@ describe('Loyalty, Referrals, Inventory PO, Customer Events & Audit Cutover (202
     };
     const replicaSchema = getSchemaMap(sqlite);
     const canonicalSchema = getSchemaMap(canonicalSqlite);
-    expect(replicaSchema.tables).toHaveLength(142);
+    expect(replicaSchema.tables).toHaveLength(144);
     expect(replicaSchema.tables).toEqual(canonicalSchema.tables);
     expect(replicaSchema.map).toEqual(canonicalSchema.map);
 

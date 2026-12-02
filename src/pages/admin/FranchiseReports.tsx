@@ -56,6 +56,18 @@ export default function FranchiseReportsPage() {
     queryKey: ['admin-franchise-metrics', session.tenantId, session.userScope, locations.map((l) => l.id).join(','), startDate, endDate],
     enabled: locations.length > 0,
     queryFn: async () => {
+      if (locations.length > 1) {
+        try {
+          const aggRes = await apiFetch<{ success: boolean; data: FranchiseLocationMetrics[] }>(
+            `/api/franchise/metrics?start_date=${encodeURIComponent(startDate)}&end_date=${encodeURIComponent(endDate)}`
+          );
+          if (aggRes?.success && Array.isArray(aggRes.data) && aggRes.data.length > 0) {
+            return { rows: aggRes.data, failedLocations: [] };
+          }
+        } catch {
+          // Fall back to per-location metrics if aggregated endpoint is unavailable
+        }
+      }
       const settled = await Promise.allSettled(
         locations.map(async (loc) => {
           const res = await apiFetch<{ success: boolean; data: FranchiseLocationMetrics }>(

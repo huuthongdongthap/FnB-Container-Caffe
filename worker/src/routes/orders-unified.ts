@@ -55,7 +55,7 @@ export const ordersUnifiedRouter = new Hono<{ Bindings: Env }>();
 ordersUnifiedRouter.post('/guest-checkin', rateLimitMiddleware(ORDER_RATE_LIMIT), handleGuestCheckin);
 ordersUnifiedRouter.post('/guest-checkout', rateLimitMiddleware(ORDER_RATE_LIMIT), handleGuestCheckout);
 
-const SPLIT_ORDER_ROLES = ['owner', 'admin', 'manager', 'supervisor', 'staff', 'waiter', 'cashier'];
+const SPLIT_ORDER_ROLES = ['owner', 'admin', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'cashier'];
 
 ordersUnifiedRouter.post('/sync', orderRateLimit, handleSyncOrders);
 ordersUnifiedRouter.post('/split', orderRateLimit, requireAuth(SPLIT_ORDER_ROLES), handleSplitOrders);
@@ -65,12 +65,12 @@ ordersUnifiedRouter.get('/kds/recent', requireAuth(KDS_ROLES), handleGetKdsRecen
 ordersUnifiedRouter.get('/kds', requireAuth(KDS_ROLES), handleGetKdsOrders);
 // POS checkout is staff-only, but a stuck till retrying in a loop must still be
 // throttled before it reaches order creation.
-ordersUnifiedRouter.post('/checkout', rateLimitMiddleware(POS_CHECKOUT_RATE_LIMIT), requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'admin']), audit('order_create_checkout'), handlePosCheckout);
+ordersUnifiedRouter.post('/checkout', rateLimitMiddleware(POS_CHECKOUT_RATE_LIMIT), requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'cashier', 'admin']), audit('order_create_checkout'), handlePosCheckout);
 
-ordersUnifiedRouter.get('/summary', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'admin']), handleGetOrderSummary);
+ordersUnifiedRouter.get('/summary', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'cashier', 'admin']), handleGetOrderSummary);
 
 ordersUnifiedRouter.post('/', orderRateLimit, handleCreateOrder);
-ordersUnifiedRouter.get('/', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'admin', 'kitchen', 'barista', 'chef', 'shipper', 'rider', 'customer']), handleListOrders);
+ordersUnifiedRouter.get('/', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'cashier', 'admin', 'kitchen', 'barista', 'chef', 'bep', 'shipper', 'rider', 'customer']), handleListOrders);
 
 // ── 2. Parameterized Routes with Sub-paths (/:id/...) ──
 // Tracking links are shared, so these stay reachable without credentials — but
@@ -80,11 +80,11 @@ ordersUnifiedRouter.get('/', requireAuth(['owner', 'manager', 'supervisor', 'sta
 ordersUnifiedRouter.get('/:id/events', rateLimitMiddleware(ORDER_TRACK_RATE_LIMIT), optionalAuth(), handleOrderStreamEvents);
 ordersUnifiedRouter.get('/:id/track', rateLimitMiddleware(ORDER_TRACK_RATE_LIMIT), optionalAuth(), handleTrackOrder);
 
-ordersUnifiedRouter.patch('/:id/status', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'admin', 'kitchen', 'barista', 'chef', 'shipper', 'rider']), audit('order_status_change'), handleUpdateOrderStatus);
+ordersUnifiedRouter.patch('/:id/status', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'cashier', 'admin', 'kitchen', 'barista', 'chef', 'bep', 'shipper', 'rider']), audit('order_status_change'), handleUpdateOrderStatus);
 ordersUnifiedRouter.patch('/:id/mark-cod-paid', requireAuth(COD_COLLECTION_ROLES), audit('order_cod_paid'), handleMarkCodPaid);
 ordersUnifiedRouter.post('/:id/recall', requireAuth(KDS_PREP_ROLES), audit('order_status_change'), handleRecallKdsOrder);
 
-const ORDER_CANCEL_ROLES = ['owner', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'admin', 'shipper', 'rider', 'customer'];
+const ORDER_CANCEL_ROLES = ['owner', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'cashier', 'admin', 'shipper', 'rider', 'customer'];
 ordersUnifiedRouter.post(
   '/:id/cancel',
   async (c, next) => {

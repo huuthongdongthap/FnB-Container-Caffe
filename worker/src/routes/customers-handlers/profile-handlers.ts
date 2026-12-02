@@ -239,6 +239,54 @@ export function registerProfileHandlers(router: Hono<{ Bindings: Env }>): void {
       updates.push('phone = ?'); params.push(normalizedSubmittedPhone);
     }
 
+    if (data.birthday !== undefined) {
+      const [y, m, d] = data.birthday.split('-').map(Number);
+      const parsedDate = new Date(Date.UTC(y, m - 1, d));
+      const isValidDate =
+        parsedDate.getUTCFullYear() === y &&
+        parsedDate.getUTCMonth() === m - 1 &&
+        parsedDate.getUTCDate() === d;
+      if (!isValidDate) {
+        return c.json({ success: false, error: 'Ngày sinh không hợp lệ (YYYY-MM-DD)' }, 400);
+      }
+
+      let hasDateOfBirthColumn = true;
+      let existingBdayRow: { birthday?: string | null; date_of_birth?: string | null } | null = null;
+      try {
+        existingBdayRow = await db
+          .prepare(
+            `SELECT birthday, date_of_birth FROM customers WHERE id = ? AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) LIMIT 1`
+          )
+          .bind(customerId, tenantId, tenantId)
+          .first<{ birthday?: string | null; date_of_birth?: string | null }>();
+      } catch {
+        hasDateOfBirthColumn = false;
+        existingBdayRow = await db
+          .prepare(`SELECT birthday FROM customers WHERE id = ? LIMIT 1`)
+          .bind(customerId)
+          .first<{ birthday?: string | null; date_of_birth?: string | null }>()
+          .catch(() => null);
+      }
+
+      const existingBirthday = String(existingBdayRow?.birthday || existingBdayRow?.date_of_birth || '').trim();
+      if (existingBirthday && existingBirthday !== data.birthday) {
+        return c.json(
+          {
+            success: false,
+            error: 'Ngày sinh đã được thiết lập và không thể tự thay đổi',
+            code: 'BIRTHDAY_ALREADY_SET',
+          },
+          409
+        );
+      }
+      updates.push('birthday = ?');
+      params.push(data.birthday);
+      if (hasDateOfBirthColumn) {
+        updates.push('date_of_birth = ?');
+        params.push(data.birthday);
+      }
+    }
+
     if (updates.length === 0) {
       return c.json({ success: false, error: 'Không có trường nào để cập nhật' }, 400);
     }
@@ -574,7 +622,7 @@ export function registerProfileHandlers(router: Hono<{ Bindings: Env }>): void {
       .put(rlKey, String(issuedCount + 1), { expirationTtl: PHONE_CHANGE_OTP_TTL_SECONDS })
       .catch(() => {});
 
-    let deliveryChannel: 'sms' | 'store_counter' = 'store_counter';
+    let deliveryChannel: 'sms' | 'email' | null = null;
     if (c.env?.SPEEDSMS_API_KEY && c.env?.SPEEDSMS_API_SECRET) {
       deliveryChannel = 'sms';
       const smsPromise = sendSMS(c.env, {
@@ -586,6 +634,42 @@ export function registerProfileHandlers(router: Hono<{ Bindings: Env }>): void {
       } catch {
         // Ignore in local/test contexts without executionCtx
       }
+    } else {
+      const customerRow = await db
+        .prepare('SELECT email FROM customers WHERE id = ? LIMIT 1')
+        .bind(customerId)
+        .first<{ email?: string | null }>()
+        .catch(() => null);
+      const fallbackEmail =
+        typeof customerRow?.email === 'string' ? customerRow.email.trim().toLowerCase() : '';
+      if (fallbackEmail && fallbackEmail.includes('@') && !fallbackEmail.endsWith('@loyalty.aura')) {
+        deliveryChannel = 'email';
+        const { sendEmail } = await import('../../lib/email');
+        const emailPromise = sendEmail(c.env as unknown as Record<string, unknown>, {
+          to: fallbackEmail,
+          subject: 'Mã OTP đổi số điện thoại — AURA CAFE',
+          html: `<div style="font-family:system-ui,sans-serif;max-width:480px;margin:auto;padding:24px"><h2>Xác nhận đổi số điện thoại</h2><p>Mã OTP của bạn: <strong style="font-size:24px">${code}</strong></p><p>Mã có hiệu lực trong 5 phút.</p></div>`,
+          text: `Ma OTP xac nhan doi so dien thoai AURA CAFE: ${code}. Hieu luc 5 phut.`,
+        }).catch(() => {});
+        try {
+          c.executionCtx?.waitUntil?.(emailPromise);
+        } catch {
+          await emailPromise;
+        }
+      }
+    }
+
+    if (!deliveryChannel) {
+      await kv.delete?.(otpKey)?.catch?.(() => {});
+      return c.json(
+        {
+          success: false,
+          code: 'SMS_PROVIDER_UNAVAILABLE',
+          error:
+            'Dịch vụ gửi OTP qua SMS chưa được cấu hình và tài khoản chưa có email để nhận mã dự phòng. Vui lòng liên hệ cửa hàng để cập nhật số điện thoại.',
+        },
+        503,
+      );
     }
 
     return c.json({
@@ -593,7 +677,10 @@ export function registerProfileHandlers(router: Hono<{ Bindings: Env }>): void {
       requiresOtp: true,
       expiresInSeconds: PHONE_CHANGE_OTP_TTL_SECONDS,
       deliveryChannel,
-      message: 'Mã xác thực OTP đã được gửi đến số điện thoại mới.',
+      message:
+        deliveryChannel === 'email'
+          ? 'Mã xác thực OTP đã được gửi đến email đã đăng ký của bạn.'
+          : 'Mã xác thực OTP đã được gửi đến số điện thoại mới.',
     });
   });
 
