@@ -166,6 +166,9 @@ describe('Phase 57 Security (BD1–BD4)', () => {
                       tenant_id: 'store-a',
                     };
                   }
+                  if (sql.includes('FROM users')) {
+                    return { id: 'mgr-a', name: 'Manager A', role: 'manager', tenant_id: 'store-a', is_active: 1, auth_version: 1 };
+                  }
                   if (sql.includes('COUNT(*) as cnt')) {
                     return { cnt: 0 };
                   }
@@ -277,7 +280,7 @@ describe('Phase 57 Security (BD1–BD4)', () => {
       const db = {
         prepare(sql: string) {
           return {
-            bind(..._args: unknown[]) {
+            bind(...args: unknown[]) {
               return {
                 async first() {
                   if (sql.includes('SELECT * FROM subscription_invoices WHERE id = ?')) {
@@ -296,6 +299,13 @@ describe('Phase 57 Security (BD1–BD4)', () => {
                       status: 'active',
                       tenant_id: 'store-a',
                     };
+                  }
+                  if (sql.includes('FROM users')) {
+                    const id = String(args[0] || '');
+                    if (id === 'hq-adm') {
+                      return { id: 'hq-adm', name: 'HQ Admin', role: 'admin', tenant_id: 'hq', is_active: 1, auth_version: 1 };
+                    }
+                    return { id: 'mgr-a', name: 'Manager A', role: 'manager', tenant_id: 'store-a', is_active: 1, auth_version: 1 };
                   }
                   if (sql.includes('SELECT id FROM subscription_invoices WHERE subscription_id')) {
                     return null;

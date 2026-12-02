@@ -2,7 +2,11 @@
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-WORKER_CONFIG="$PROJECT_DIR/worker/wrangler.toml"
+WORKER_DIR="$PROJECT_DIR/worker"
+WORKER_CONFIG="$WORKER_DIR/wrangler.toml"
+if [[ -d "$WORKER_DIR/node_modules/.bin" ]]; then
+  export PATH="${WORKER_DIR}/node_modules/.bin:${PATH}"
+fi
 TARGET="pages"
 PROJECT_NAME="${CLOUDFLARE_PAGES_PROJECT:-fnb-caffe-container}"
 
@@ -70,12 +74,12 @@ if [[ "$DRY_RUN" == "--dry-run" || "$DRY_RUN" == "true" ]]; then
 fi
 
 if [[ "$TARGET" == "worker" ]]; then
-  npx wrangler rollback "$ROLLBACK_ID" --config "$WORKER_CONFIG"
+  (cd "$WORKER_DIR" && npx wrangler rollback "$ROLLBACK_ID" --config "$WORKER_CONFIG")
 elif [[ "$TARGET" == "d1" ]]; then
   if [[ "$ROLLBACK_ID" =~ ^[[:xdigit:]]{8}-[[:xdigit:]]{8}-[[:xdigit:]]{8}-[[:xdigit:]]{32}$ ]]; then
-    npx wrangler d1 time-travel restore "$DB_NAME" --bookmark "$ROLLBACK_ID" --config "$WORKER_CONFIG"
+    (cd "$WORKER_DIR" && npx wrangler d1 time-travel restore "$DB_NAME" --bookmark "$ROLLBACK_ID" --config "$WORKER_CONFIG")
   else
-    npx wrangler d1 time-travel restore "$DB_NAME" --timestamp "$ROLLBACK_ID" --config "$WORKER_CONFIG"
+    (cd "$WORKER_DIR" && npx wrangler d1 time-travel restore "$DB_NAME" --timestamp "$ROLLBACK_ID" --config "$WORKER_CONFIG")
   fi
 else
   ACCOUNT_ID="${CLOUDFLARE_ACCOUNT_ID:-${CF_ACCOUNT_ID:-}}"

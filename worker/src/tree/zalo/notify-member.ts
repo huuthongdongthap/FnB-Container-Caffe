@@ -8,6 +8,7 @@ interface CustomerRecord {
   phone: string;
   zalo: string | null;
   tenant_id?: string | null;
+  anonymized_at?: string | null;
 }
 
 function matchesCustomerTenant(customer: CustomerRecord, tenantId?: string): boolean {
@@ -40,11 +41,11 @@ export async function notifyMember(env: { ZALO_ACCESS_TOKEN?: string; AURA_DB?: 
     try {
       if (effectiveTenant !== '*') {
         customer = await env.AURA_DB.prepare(
-          "SELECT id, name, phone, zalo, tenant_id FROM customers WHERE id = ? AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)"
+          "SELECT id, name, phone, zalo, tenant_id, anonymized_at FROM customers WHERE id = ? AND anonymized_at IS NULL AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)"
         ).bind(params.customer_id, effectiveTenant, effectiveTenant).first<CustomerRecord>();
       } else {
         customer = await env.AURA_DB.prepare(
-          'SELECT id, name, phone, zalo, tenant_id FROM customers WHERE id = ?'
+          'SELECT id, name, phone, zalo, tenant_id, anonymized_at FROM customers WHERE id = ? AND anonymized_at IS NULL'
         ).bind(params.customer_id).first<CustomerRecord>();
       }
     } catch {
@@ -70,11 +71,12 @@ export async function notifyMember(env: { ZALO_ACCESS_TOKEN?: string; AURA_DB?: 
     customer = null;
   }
 
-  if (!customer) {
+  if (!customer || customer.anonymized_at) {
     return { ok: false, channel: 'pos_only', reason: 'customer_not_found' };
   }
 
-  const sendPhone = customer.zalo || customer.phone;
+  const sendPhone = (customer.zalo && !/^erased_/i.test(customer.zalo.trim()) ? customer.zalo : null) ||
+    (customer.phone && !/^erased_/i.test(customer.phone.trim()) ? customer.phone : null);
   if (!sendPhone) {
     return { ok: false, channel: 'pos_only', reason: 'no_phone' };
   }

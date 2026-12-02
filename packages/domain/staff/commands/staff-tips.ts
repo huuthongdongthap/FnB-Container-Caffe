@@ -14,11 +14,11 @@ import { getTenantId, matchesTenantRow } from 'worker/src/lib/db';
 import type { StaffTipRow } from '../model/staff-types';
 
 const staffTipsRouter = new Hono<{ Bindings: Env }>();
-const TIPS_ALLOWED_ROLES = ['owner', 'staff', 'manager', 'supervisor', 'admin', 'waiter', 'cashier', 'barista', 'chef', 'kitchen'];
+const TIPS_ALLOWED_ROLES = ['owner', 'staff', 'manager', 'supervisor', 'admin', 'waiter', 'phuc_vu', 'cashier', 'barista', 'chef', 'kitchen', 'bep', 'shipper', 'rider'];
 const baseTipsAuth = requireAuth(TIPS_ALLOWED_ROLES);
 staffTipsRouter.use('/*', async (c, next) => {
   const existingUser = c.get('user' as never) as { role?: string } | undefined;
-  if (existingUser?.role && TIPS_ALLOWED_ROLES.includes(existingUser.role) && !c.req.header('Authorization')) {
+  if (existingUser?.role && TIPS_ALLOWED_ROLES.includes(existingUser.role.trim().toLowerCase()) && !c.req.header('Authorization')) {
     return next();
   }
   return baseTipsAuth(c, next);

@@ -209,9 +209,24 @@ async function sendMessage(c: Context<{ Bindings: Env }>) {
     return jsonResponse({ success: true, message: 'Tin nhan da duoc gui', id }, 201);
   } catch (error) { return chatError(error, 'Failed to send message'); }
 }
+function resolveChatTenant(c: Context<{ Bindings: Env }>, allowedRoles: string[]): string | Response {
+  const user = c.get('user') as { role?: string; tenantId?: string; tenant_id?: string } | undefined;
+  if (!user || !user.role || !allowedRoles.includes(user.role)) {
+    return errorResponse('Không đủ quyền truy cập cửa hàng', 403);
+  }
+  const pilotTenant = typeof c.env?.PILOT_TENANT_ID === 'string' ? c.env.PILOT_TENANT_ID.trim() : '';
+  const rawUserTenant = String(user.tenantId || user.tenant_id || c.get('tenantId') || '').trim();
+  if (pilotTenant && pilotTenant !== '*' && pilotTenant.toLowerCase() !== 'hq') {
+    return privacyStore(c, allowedRoles);
+  }
+  if (rawUserTenant && rawUserTenant !== '*' && rawUserTenant.toLowerCase() !== 'hq') {
+    return rawUserTenant;
+  }
+  return privacyStore(c, allowedRoles);
+}
 async function getConversations(c: Context<{ Bindings: Env }>) {
   try {
-    const tenantId = privacyStore(c, roles);
+    const tenantId = resolveChatTenant(c, roles);
     if (tenantId instanceof Response) return tenantId;
     if (hasDisallowedStoreOverride(c, tenantId)) return errorResponse('Không đủ quyền truy cập cửa hàng', 403);
     const repository = await contactMessageRepository(c.env.AURA_DB);
@@ -220,7 +235,7 @@ async function getConversations(c: Context<{ Bindings: Env }>) {
 }
 async function getMessageHistory(c: Context<{ Bindings: Env }>) {
   try {
-    const tenantId = privacyStore(c, historyRoles);
+    const tenantId = resolveChatTenant(c, historyRoles);
     if (tenantId instanceof Response) return tenantId;
     if (hasDisallowedStoreOverride(c, tenantId)) return errorResponse('Không đủ quyền truy cập cửa hàng', 403);
     const phone = c.req.param('phone') || c.req.param('id');
@@ -248,7 +263,8 @@ async function getMessageHistory(c: Context<{ Bindings: Env }>) {
 
     const repository = await contactMessageRepository(c.env.AURA_DB);
     const markAsRead = caller?.role !== 'customer';
-    return jsonResponse({ success: true, data: await repository.history(tenantId, phone.trim(), { markAsRead }) });
+    const classification = caller?.role === 'customer' ? 'chat' : 'all';
+    return jsonResponse({ success: true, data: await repository.history(tenantId, phone.trim(), { markAsRead, classification }) });
   } catch (error) { return chatError(error, 'Failed to get message history'); }
 }
 export const chatRouter = new Hono<{ Bindings: Env }>();

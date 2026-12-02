@@ -1,30 +1,39 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # D1 Backup Script for F&B Caffe Container
-# Usage: bash scripts/backup-d1.sh [--remote|--local] [--allow-plaintext-local]
+# Usage: bash worker/scripts/backup-d1.sh [--remote|--local] [--allow-plaintext-local]
 
 set -euo pipefail
 umask 077
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORKER_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+WRANGLER_CONFIG="$WORKER_DIR/wrangler.toml"
+
+if [[ -d "$WORKER_DIR/node_modules/.bin" ]]; then
+  export PATH="${WORKER_DIR}/node_modules/.bin:${PATH}"
+fi
+
 DB_NAME="fnb-caffe-db"
 REMOTE_FLAG="--remote"
-OUTPUT_DIR="./backups"
+BASE_BACKUP_DIR="${BACKUP_OUTPUT_DIR:-$WORKER_DIR/backups}"
+OUTPUT_DIR="$BASE_BACKUP_DIR"
 ALLOW_PLAINTEXT_LOCAL="false"
 
 for arg in "$@"; do
   case "$arg" in
     --remote)
       REMOTE_FLAG="--remote"
-      OUTPUT_DIR="./backups"
+      OUTPUT_DIR="$BASE_BACKUP_DIR"
       ;;
     --local)
       REMOTE_FLAG="--local"
-      OUTPUT_DIR="./backups/local"
+      OUTPUT_DIR="$BASE_BACKUP_DIR/local"
       ;;
     --allow-plaintext-local)
       ALLOW_PLAINTEXT_LOCAL="true"
       ;;
     *)
-      echo "Error: Unknown argument '$arg'. Usage: bash scripts/backup-d1.sh [--remote|--local] [--allow-plaintext-local]" >&2
+      echo "Error: Unknown argument '$arg'. Usage: bash worker/scripts/backup-d1.sh [--remote|--local] [--allow-plaintext-local]" >&2
       exit 1
       ;;
   esac
@@ -69,7 +78,7 @@ echo "Mode: $REMOTE_FLAG"
 echo "Output: $TARGET_OUTPUT"
 echo ""
 
-npx wrangler d1 export "$DB_NAME" $REMOTE_FLAG --output "$OUTPUT_FILE"
+npx wrangler d1 export "$DB_NAME" $REMOTE_FLAG --config "$WRANGLER_CONFIG" --output "$OUTPUT_FILE"
 test -s "$OUTPUT_FILE"
 
 if [[ -n "${D1_BACKUP_ENCRYPTION_KEY:-}" ]]; then
@@ -112,7 +121,7 @@ fi
 echo "Size: $(du -h "$FINAL_FILE" | cut -f1)"
 
 # Also save time-travel bookmark for point-in-time recovery
-BOOKMARK=$(npx wrangler d1 time-travel info "$DB_NAME" 2>/dev/null | grep "bookmark" | awk -F"'" '{print $2}' || true)
+BOOKMARK=$(npx wrangler d1 time-travel info "$DB_NAME" --config "$WRANGLER_CONFIG" 2>/dev/null | grep "bookmark" | awk -F"'" '{print $2}' || true)
 if [[ -n "$BOOKMARK" ]]; then
   echo "$BOOKMARK" > "$OUTPUT_DIR/${DB_NAME}-${TIMESTAMP}.bookmark"
   echo "Bookmark: $BOOKMARK (saved to .bookmark file)"

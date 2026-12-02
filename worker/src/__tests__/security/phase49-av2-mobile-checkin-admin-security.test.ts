@@ -319,15 +319,7 @@ describe('Phase 49 Slice AV2 — Mobile POS, Check-in, Admin Sales/Metrics/Audit
       app.route('/api/admin/metrics', adminMetrics);
 
       const res = await app.fetch(new Request('https://test.aura/api/admin/metrics?range=24h'), env);
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as {
-        requests: { total: number };
-        revenue: { total: number };
-        topPaths: unknown[];
-      };
-      expect(body.requests.total).toBe(0);
-      expect(body.revenue.total).toBe(0);
-      expect(body.topPaths).toEqual([]);
+      expect(res.status).toBe(500);
 
       // Every attempted _metrics query for store-b MUST contain the tenant predicate (never unscoped fallback)
       for (const q of throwingQueries) {

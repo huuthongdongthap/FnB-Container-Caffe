@@ -24,7 +24,7 @@ import type { Env } from '../types/env';
 export const staffMobileRouter = new Hono<{ Bindings: Env }>();
 
 // ── Public: device login + token refresh + me ──
-const ALL_STAFF_ROLES = ['owner', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'kitchen', 'barista', 'chef', 'admin', 'shipper'];
+const ALL_STAFF_ROLES = ['owner', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'cashier', 'kitchen', 'barista', 'chef', 'bep', 'admin', 'shipper', 'rider'];
 
 const enforceMobileTenantScope = async (c: any, next: () => Promise<void>) => {
   const candidates = [

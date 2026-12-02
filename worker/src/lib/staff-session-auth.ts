@@ -51,7 +51,6 @@ export async function authenticateRequest(
       }
       for (const raw of [rawCustomer, rawCustomerById]) {
         if (raw) {
-          hasVersionRecord = true;
           try {
             const storedCustomer = JSON.parse(raw) as {
               auth_version?: number;
@@ -66,6 +65,7 @@ export async function authenticateRequest(
             if (storedTenant && rawPayloadTenant && storedTenant !== rawPayloadTenant) {
               continue;
             }
+            hasVersionRecord = true;
             if (storedCustomer.is_active === 0 || storedCustomer.is_active === false) {
               throw new StaffSessionError('SESSION_REVOKED');
             }
@@ -92,7 +92,9 @@ export async function authenticateRequest(
             .catch(() => null);
           if (custRecord && 'tenant_id' in custRecord && custRecord.tenant_id !== undefined) {
             const dbCustTenant = (custRecord.tenant_id && String(custRecord.tenant_id).trim()) || 'default';
-            customerTenant = dbCustTenant;
+            if (!rawPayloadTenant) {
+              customerTenant = dbCustTenant;
+            }
           }
           // D1 is the revocation authority for phone-only customers; KV is a cache.
           const custVerRow = await env.AURA_DB.prepare('SELECT auth_version FROM customers WHERE id = ? LIMIT 1')

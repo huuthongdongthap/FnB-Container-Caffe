@@ -13,7 +13,7 @@
 
 import { authenticateRequest } from '../lib/staff-session-auth';
 import { StaffSessionError } from '../lib/staff-session';
-import { getTenantId, resolvePublicTenantId, matchesTenantRow } from '../middleware/tenant';
+import { getTenantId, matchesTenantRow } from '../middleware/tenant';
 import { Hono, type Context } from 'hono';
 import type { Env } from '../types/env';
 import { isTerminal, canAccessOrder, verifyGuestOrderToken, projectCustomerOrderPayload } from '@aura/domain-order';
@@ -108,12 +108,18 @@ export const handleOrderStreamEvents: (c: Context<{ Bindings: Env }>) => Promise
     ) {
       return c.json({ error: 'Cross-tenant access denied' }, 403);
     }
-    const resolvedPublic = String((await (resolvePublicTenantId as any)(c as any, c.env.AURA_DB)) || '').trim();
+    const hostTenant = String((c.get('hostTenantId' as never) as string | undefined) || '').trim();
+    const pilotTenant = typeof (c.env as unknown as Record<string, unknown> | undefined)?.PILOT_TENANT_ID === 'string'
+      ? String((c.env as unknown as Record<string, unknown>).PILOT_TENANT_ID).trim()
+      : '';
+    const resolvedPublic = (hostTenant && hostTenant !== '*' && hostTenant.toLowerCase() !== 'hq' ? hostTenant : '') ||
+      (pilotTenant && pilotTenant !== '*' && pilotTenant.toLowerCase() !== 'hq' ? pilotTenant : '') ||
+      'default';
     let effectiveCustomerTenant = userTenant;
     if (user?.role === 'customer' && !effectiveCustomerTenant && user.id && typeof db?.prepare === 'function') {
       const custTenantRow = await db
-        .prepare('SELECT tenant_id FROM customers WHERE id = ? OR user_id = ? LIMIT 1')
-        .bind(user.id, user.id)
+        .prepare('SELECT tenant_id FROM customers WHERE id = ? LIMIT 1')
+        .bind(user.id)
         .first<{ tenant_id?: string | null }>()
         .catch(() => null);
       if (custTenantRow?.tenant_id && String(custTenantRow.tenant_id).trim()) {
@@ -128,17 +134,11 @@ export const handleOrderStreamEvents: (c: Context<{ Bindings: Env }>) => Promise
         return c.json({ error: 'Cross-tenant access denied' }, 403);
       }
       tenantId = effectiveCustomerTenant;
-    } else if (user?.role === 'customer' && !effectiveCustomerTenant && (!resolvedPublic || resolvedPublic === 'default') && explicitHeaderOrQuery) {
-      if (ctxTenant && ctxTenant !== 'default' && explicitHeaderOrQuery !== ctxTenant) {
-        return c.json({ error: 'Cross-tenant access denied' }, 403);
-      }
-      tenantId = explicitHeaderOrQuery;
     } else {
-      const fallbackTenant = resolvedPublic || (getTenantId(c as any) || 'default').trim() || 'default';
-      if (fallbackTenant === '*' || fallbackTenant.toLowerCase() === 'hq') {
+      if (explicitHeaderOrQuery && explicitHeaderOrQuery !== resolvedPublic) {
         return c.json({ error: 'Cross-tenant access denied' }, 403);
       }
-      tenantId = explicitHeaderOrQuery || fallbackTenant;
+      tenantId = resolvedPublic;
     }
   }
 
@@ -210,20 +210,17 @@ export const handleOrderStreamEvents: (c: Context<{ Bindings: Env }>) => Promise
         )
         .bind(ordCustId, effectiveUser.id, orderTenant)
         .first<{ id?: string }>()
-        .catch(() =>
-          orderTenant === 'default'
-            ? db
-                .prepare('SELECT id FROM customers WHERE id = ? AND user_id = ? LIMIT 1')
-                .bind(ordCustId, effectiveUser!.id)
-                .first<{ id?: string }>()
-                .catch(() => null)
-            : null
-        );
+        .catch(() => null);
       matched = Boolean(linkedRow?.id);
     }
     if (matched) {
       effectiveUser = { ...effectiveUser, id: ordCustId };
     }
+  }
+
+  const isStaffCaller = Boolean(effectiveUser && String(effectiveUser.role || '').toLowerCase() !== 'customer');
+  if (!isStaffCaller && !order.guest_token_hash && !order.customer_id) {
+    return c.json({ error: effectiveUser ? 'Forbidden: order ownership cannot be verified' : 'Unauthorized' }, effectiveUser ? 403 : 401);
   }
 
   const presentedOrderToken = (

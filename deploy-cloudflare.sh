@@ -259,11 +259,8 @@ if [[ ${#MIGRATION_FILES[@]} -gt 0 ]]; then
   echo "[2/5] Applying ${#MIGRATION_FILES[@]} D1 migration(s) before code deploy..."
 
   if [[ "$BACKUP_D1" == "true" ]]; then
-    BACKUP_DIR="${SCRIPT_DIR}/backups"
-    mkdir -p "$BACKUP_DIR"
-    BACKUP_FILE="${BACKUP_DIR}/d1-$(date -u +%Y%m%dT%H%M%SZ).sql"
-    echo "  Exporting remote D1 snapshot to ${BACKUP_FILE}"
-    npx --no-install wrangler d1 export fnb-caffe-db --remote --output "$BACKUP_FILE" 2>&1 | tail -5
+    echo "  Creating encrypted remote D1 backup via worker/scripts/backup-d1.sh..."
+    bash "$WORKER_DIR/scripts/backup-d1.sh" --remote
   fi
 
   APPLY_ARGS=()
@@ -275,6 +272,7 @@ if [[ ${#MIGRATION_FILES[@]} -gt 0 ]]; then
   if [[ "$VERIFY_D1_SCHEMA" == "true" ]]; then
     echo "  Verifying remote schema: orders.loyalty_points_redeemed"
     SCHEMA_DUMP="$(npx --no-install wrangler d1 execute fnb-caffe-db --remote \
+      --config "$WORKER_DIR/wrangler.toml" \
       --command "PRAGMA table_info(orders);" --json 2>/dev/null || echo '[]')"
     if [[ "$SCHEMA_DUMP" != *"loyalty_points_redeemed"* ]]; then
       echo "ERROR: Remote D1 schema is missing orders.loyalty_points_redeemed after migration." >&2
@@ -336,7 +334,7 @@ if [[ "$SKIP_VERIFY" == "false" ]]; then
   RETRY_DELAY=5
 
   echo ""
-  echo "--- Post-deploy Verification ---"
+  echo "[5/5] Post-deploy Verification (Worker + Pages)..."
 
   if [[ "$PAGES_ONLY" == "false" ]]; then
     echo "Worker URL: $WORKER_URL"

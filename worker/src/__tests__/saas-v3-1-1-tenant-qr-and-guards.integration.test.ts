@@ -65,10 +65,15 @@ describe('SaaS v3.1.1 — Tenant Permanent Table QR, Isolation, PayOS Cancel & L
       expect(qr?.tenant_id).toBe(alpha.tenantId);
     }
 
-    // Rollback atomicity check: pre-seed a colliding slug in table_qr_codes
-    sqlite
-      .prepare("INSERT INTO table_qr_codes (table_id, slug, tenant_id) VALUES ('tbl_conflict', 'gamma-brew-t01', 'default')")
-      .run();
+    // Rollback atomicity check: force a mid-batch UNIQUE constraint failure on table_qr_codes
+    sqlite.exec(`
+      CREATE TRIGGER _test_qr_slug_conflict
+      BEFORE INSERT ON table_qr_codes
+      WHEN NEW.slug = 'gamma-brew-t01'
+      BEGIN
+        SELECT RAISE(ABORT, 'UNIQUE constraint failed: table_qr_codes.slug');
+      END;
+    `);
     await expect(
       provisionSelfServeTenant(db, {
         shopName: 'Gamma Brew',
@@ -83,6 +88,7 @@ describe('SaaS v3.1.1 — Tenant Permanent Table QR, Isolation, PayOS Cancel & L
       status: 409,
       code: 'duplicate_registration',
     });
+    sqlite.exec('DROP TRIGGER IF EXISTS _test_qr_slug_conflict;');
     expect(
       sqlite.prepare("SELECT COUNT(*) AS c FROM saas_tenants WHERE slug = 'gamma-brew'").get()
     ).toMatchObject({ c: 0 });

@@ -66,14 +66,46 @@ CREATE TABLE IF NOT EXISTS _rb_tier_configs (
   updated_at TEXT DEFAULT (datetime('now')),
   PRIMARY KEY (tier)
 );
-INSERT INTO _rb_tier_configs (tier, tier_name, min_points, cashback_rate, multiplier, point_multiplier, points_multiplier, birthday_discount, benefits, perks, color, display_name_vi, min_spent_vnd, max_spent_vnd, expiry_days, sort_order, created_at, updated_at) SELECT tier, tier_name, min_points, cashback_rate, multiplier, point_multiplier, points_multiplier, birthday_discount, benefits, perks, color, display_name_vi, min_spent_vnd, max_spent_vnd, expiry_days, sort_order, created_at, updated_at FROM tier_configs;
+INSERT INTO _rb_tier_configs (tier, tier_name, min_points, cashback_rate, multiplier, point_multiplier, points_multiplier, birthday_discount, benefits, perks, color, display_name_vi, min_spent_vnd, max_spent_vnd, expiry_days, sort_order, created_at, updated_at)
+SELECT
+  CASE WHEN ROW_NUMBER() OVER (PARTITION BY tier ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, tenant_id) = 1
+    THEN tier
+    ELSE tier || '__' || COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') || '__' || ROW_NUMBER() OVER (PARTITION BY tier ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, tenant_id)
+  END,
+  tier_name, min_points, cashback_rate, multiplier, point_multiplier, points_multiplier, birthday_discount, benefits, perks, color, display_name_vi, min_spent_vnd, max_spent_vnd, expiry_days, sort_order, created_at, updated_at
+FROM tier_configs;
 DROP TABLE IF EXISTS tier_configs;
 ALTER TABLE _rb_tier_configs RENAME TO tier_configs;
 DROP INDEX IF EXISTS idx_ti_menu_cache_tenant_id;
 ALTER TABLE ti_menu_cache DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_table_sessions_tenant_id;
 DROP INDEX IF EXISTS idx_table_qr_codes_tenant_id;
-ALTER TABLE table_qr_codes DROP COLUMN tenant_id;
+-- SQLite cannot drop a column that participates in a PRIMARY KEY or UNIQUE constraint,
+-- and its implicit autoindexes cannot be dropped directly, so rebuild the table instead.
+DROP TABLE IF EXISTS _rb_table_qr_codes;
+CREATE TABLE IF NOT EXISTS _rb_table_qr_codes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  table_id INTEGER NOT NULL UNIQUE,
+  slug TEXT NOT NULL UNIQUE,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+INSERT INTO _rb_table_qr_codes (id, table_id, slug, created_at, updated_at)
+SELECT
+  id,
+  table_id,
+  CASE WHEN ROW_NUMBER() OVER (PARTITION BY slug ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, id) = 1
+    THEN slug
+    ELSE slug || '__' || COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') || '__' || ROW_NUMBER() OVER (PARTITION BY slug ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, id)
+  END,
+  created_at,
+  updated_at
+FROM (
+  SELECT *, ROW_NUMBER() OVER (PARTITION BY table_id ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, id) AS tbl_rn
+  FROM table_qr_codes
+) WHERE tbl_rn = 1;
+DROP TABLE IF EXISTS table_qr_codes;
+ALTER TABLE _rb_table_qr_codes RENAME TO table_qr_codes;
 DROP INDEX IF EXISTS idx_suppliers_tenant_id;
 ALTER TABLE suppliers DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_subscriptions_tenant_id;
@@ -99,7 +131,16 @@ CREATE TABLE IF NOT EXISTS _rb_subscription_plans (
   updated_at TEXT DEFAULT (datetime('now')),
   UNIQUE(slug)
 );
-INSERT INTO _rb_subscription_plans (id, name, slug, description, container_size, monthly_price_vnd, deposit_vnd, features, max_occupants, is_popular, is_active, sort_order, created_at, updated_at) SELECT id, name, slug, description, container_size, monthly_price_vnd, deposit_vnd, features, max_occupants, is_popular, is_active, sort_order, created_at, updated_at FROM subscription_plans;
+INSERT INTO _rb_subscription_plans (id, name, slug, description, container_size, monthly_price_vnd, deposit_vnd, features, max_occupants, is_popular, is_active, sort_order, created_at, updated_at)
+SELECT
+  id,
+  name,
+  CASE WHEN ROW_NUMBER() OVER (PARTITION BY slug ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, id) = 1
+    THEN slug
+    ELSE slug || '__' || COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') || '__' || ROW_NUMBER() OVER (PARTITION BY slug ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, id)
+  END,
+  description, container_size, monthly_price_vnd, deposit_vnd, features, max_occupants, is_popular, is_active, sort_order, created_at, updated_at
+FROM subscription_plans;
 DROP TABLE IF EXISTS subscription_plans;
 ALTER TABLE _rb_subscription_plans RENAME TO subscription_plans;
 DROP INDEX IF EXISTS idx_subscription_invoices_tenant_id;
@@ -122,12 +163,46 @@ CREATE TABLE IF NOT EXISTS _rb_subscription_invoices (
   updated_at TEXT DEFAULT (datetime('now')),
   UNIQUE(invoice_number)
 );
-INSERT INTO _rb_subscription_invoices (id, subscription_id, amount_vnd, currency, status, period_start, period_end, invoice_number, paid_at, payment_method, payment_ref, created_at, updated_at) SELECT id, subscription_id, amount_vnd, currency, status, period_start, period_end, invoice_number, paid_at, payment_method, payment_ref, created_at, updated_at FROM subscription_invoices;
+INSERT INTO _rb_subscription_invoices (id, subscription_id, amount_vnd, currency, status, period_start, period_end, invoice_number, paid_at, payment_method, payment_ref, created_at, updated_at)
+SELECT
+  id,
+  subscription_id,
+  amount_vnd,
+  currency,
+  status,
+  period_start,
+  period_end,
+  CASE WHEN invoice_number IS NULL OR ROW_NUMBER() OVER (PARTITION BY invoice_number ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, id) = 1
+    THEN invoice_number
+    ELSE invoice_number || '__' || COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') || '__' || ROW_NUMBER() OVER (PARTITION BY invoice_number ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, id)
+  END,
+  paid_at, payment_method, payment_ref, created_at, updated_at
+FROM subscription_invoices;
 DROP TABLE IF EXISTS subscription_invoices;
 ALTER TABLE _rb_subscription_invoices RENAME TO subscription_invoices;
 DROP INDEX IF EXISTS idx_stock_movements_tenant_id;
 DROP INDEX IF EXISTS idx_staff_login_identities_tenant_id;
-ALTER TABLE staff_login_identities DROP COLUMN tenant_id;
+-- SQLite cannot drop a column that participates in a PRIMARY KEY or UNIQUE constraint,
+-- and its implicit autoindexes cannot be dropped directly, so rebuild the table instead.
+DROP TABLE IF EXISTS _rb_staff_login_identities;
+CREATE TABLE IF NOT EXISTS _rb_staff_login_identities (
+  email TEXT PRIMARY KEY,
+  staff_id TEXT NOT NULL UNIQUE REFERENCES users(id),
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+INSERT INTO _rb_staff_login_identities (email, staff_id, created_at, updated_at)
+SELECT
+  CASE WHEN ROW_NUMBER() OVER (PARTITION BY email ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, staff_id) = 1
+    THEN email
+    ELSE email || '__' || COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') || '__' || ROW_NUMBER() OVER (PARTITION BY email ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, staff_id)
+  END,
+  staff_id,
+  created_at,
+  updated_at
+FROM staff_login_identities;
+DROP TABLE IF EXISTS staff_login_identities;
+ALTER TABLE _rb_staff_login_identities RENAME TO staff_login_identities;
 DROP INDEX IF EXISTS idx_staff_devices_tenant_id;
 DROP INDEX IF EXISTS idx_shift_reconciliations_tenant_id;
 DROP INDEX IF EXISTS idx_reconciliation_tenant_shift_unique;
@@ -175,7 +250,15 @@ CREATE TABLE IF NOT EXISTS _rb_purchase_orders (
   FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE RESTRICT,
   UNIQUE(po_number)
 );
-INSERT INTO _rb_purchase_orders (id, po_number, supplier_id, order_date, expected_delivery_date, status, subtotal, tax, shipping, total, notes, created_by, created_at, updated_at, expected_date, total_amount, received_date, total_cost, expected_delivery, received_at, approved_by, received_by) SELECT id, po_number, supplier_id, order_date, expected_delivery_date, status, subtotal, tax, shipping, total, notes, created_by, created_at, updated_at, expected_date, total_amount, received_date, total_cost, expected_delivery, received_at, approved_by, received_by FROM purchase_orders;
+INSERT INTO _rb_purchase_orders (id, po_number, supplier_id, order_date, expected_delivery_date, status, subtotal, tax, shipping, total, notes, created_by, created_at, updated_at, expected_date, total_amount, received_date, total_cost, expected_delivery, received_at, approved_by, received_by)
+SELECT
+  id,
+  CASE WHEN po_number IS NULL OR ROW_NUMBER() OVER (PARTITION BY po_number ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, id) = 1
+    THEN po_number
+    ELSE po_number || '__' || COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') || '__' || ROW_NUMBER() OVER (PARTITION BY po_number ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, id)
+  END,
+  supplier_id, order_date, expected_delivery_date, status, subtotal, tax, shipping, total, notes, created_by, created_at, updated_at, expected_date, total_amount, received_date, total_cost, expected_delivery, received_at, approved_by, received_by
+FROM purchase_orders;
 DROP TABLE IF EXISTS purchase_orders;
 ALTER TABLE _rb_purchase_orders RENAME TO purchase_orders;
 DROP INDEX IF EXISTS idx_purchase_order_items_tenant_id;
@@ -208,7 +291,36 @@ DROP INDEX IF EXISTS idx_menu_items_tenant_id;
 ALTER TABLE menu_items DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_loyalty_transactions_tenant_id;
 DROP INDEX IF EXISTS idx_loyalty_tiers_tenant_id;
-ALTER TABLE loyalty_tiers DROP COLUMN tenant_id;
+-- SQLite cannot drop a column that participates in a PRIMARY KEY or UNIQUE constraint,
+-- and its implicit autoindexes cannot be dropped directly, so rebuild the table instead.
+DROP TABLE IF EXISTS _rb_loyalty_tiers;
+CREATE TABLE IF NOT EXISTS _rb_loyalty_tiers (
+    tier_name TEXT PRIMARY KEY,
+    min_points INTEGER NOT NULL,
+    cashback_rate REAL NOT NULL DEFAULT 0.02,
+    point_multiplier REAL NOT NULL DEFAULT 1.0,
+    birthday_discount INTEGER DEFAULT 0,
+    display_name_vi TEXT,
+    min_spent_vnd INTEGER DEFAULT 0,
+    max_spent_vnd INTEGER,
+    expiry_days INTEGER,
+    sort_order INTEGER DEFAULT 0,
+    created_at TEXT DEFAULT (datetime('now')),
+    points_multiplier REAL DEFAULT 1.0,
+    perks TEXT DEFAULT '[]',
+    color TEXT DEFAULT '#CD7F32',
+    updated_at TEXT
+);
+INSERT INTO _rb_loyalty_tiers (tier_name, min_points, cashback_rate, point_multiplier, birthday_discount, display_name_vi, min_spent_vnd, max_spent_vnd, expiry_days, sort_order, created_at, points_multiplier, perks, color, updated_at)
+SELECT
+    CASE WHEN ROW_NUMBER() OVER (PARTITION BY tier_name ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, tenant_id) = 1
+      THEN tier_name
+      ELSE tier_name || '__' || COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') || '__' || ROW_NUMBER() OVER (PARTITION BY tier_name ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, tenant_id)
+    END,
+    min_points, cashback_rate, point_multiplier, birthday_discount, display_name_vi, min_spent_vnd, max_spent_vnd, expiry_days, sort_order, created_at, points_multiplier, perks, color, updated_at
+FROM loyalty_tiers;
+DROP TABLE IF EXISTS loyalty_tiers;
+ALTER TABLE _rb_loyalty_tiers RENAME TO loyalty_tiers;
 DROP INDEX IF EXISTS idx_loyalty_tier_configs_tenant_id;
 -- SQLite cannot drop a column that participates in a PRIMARY KEY or UNIQUE constraint,
 -- and its implicit autoindexes cannot be dropped directly, so rebuild the table instead.
@@ -230,7 +342,14 @@ CREATE TABLE IF NOT EXISTS _rb_loyalty_tier_configs (
   updated_at TEXT DEFAULT (datetime('now')),
   PRIMARY KEY (tier)
 );
-INSERT INTO _rb_loyalty_tier_configs (tier, name, min_points, max_points, point_multiplier, points_multiplier, discount_percent, birthday_bonus, free_shipping, priority_support, benefits, color, icon, updated_at) SELECT tier, name, min_points, max_points, point_multiplier, points_multiplier, discount_percent, birthday_bonus, free_shipping, priority_support, benefits, color, icon, updated_at FROM loyalty_tier_configs;
+INSERT INTO _rb_loyalty_tier_configs (tier, name, min_points, max_points, point_multiplier, points_multiplier, discount_percent, birthday_bonus, free_shipping, priority_support, benefits, color, icon, updated_at)
+SELECT
+  CASE WHEN ROW_NUMBER() OVER (PARTITION BY tier ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, tenant_id) = 1
+    THEN tier
+    ELSE tier || '__' || COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') || '__' || ROW_NUMBER() OVER (PARTITION BY tier ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, tenant_id)
+  END,
+  name, min_points, max_points, point_multiplier, points_multiplier, discount_percent, birthday_bonus, free_shipping, priority_support, benefits, color, icon, updated_at
+FROM loyalty_tier_configs;
 DROP TABLE IF EXISTS loyalty_tier_configs;
 ALTER TABLE _rb_loyalty_tier_configs RENAME TO loyalty_tier_configs;
 DROP INDEX IF EXISTS idx_loyalty_rewards_tenant_id;
@@ -239,7 +358,37 @@ DROP INDEX IF EXISTS idx_loyalty_redemptions_tenant_id;
 ALTER TABLE loyalty_redemptions DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_loyalty_point_logs_tenant_id;
 DROP INDEX IF EXISTS idx_loyalty_accounts_tenant_id;
-ALTER TABLE loyalty_accounts DROP COLUMN tenant_id;
+-- SQLite cannot drop a column that participates in a PRIMARY KEY or UNIQUE constraint,
+-- and its implicit autoindexes cannot be dropped directly, so rebuild the table instead.
+DROP TABLE IF EXISTS _rb_loyalty_accounts;
+CREATE TABLE IF NOT EXISTS _rb_loyalty_accounts (
+  id TEXT PRIMARY KEY,
+  customer_id TEXT NOT NULL UNIQUE,
+  current_points INTEGER NOT NULL DEFAULT 0,
+  points_balance INTEGER DEFAULT 0,
+  lifetime_points INTEGER DEFAULT 0,
+  tier TEXT DEFAULT 'bronze',
+  tier_expires_at TEXT,
+  streak_days INTEGER DEFAULT 0,
+  last_checkin_date TEXT,
+  order_count INTEGER DEFAULT 0,
+  total_spent REAL DEFAULT 0,
+  total_orders INTEGER DEFAULT 0,
+  referral_code TEXT,
+  referred_by TEXT,
+  last_activity_at TEXT,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+INSERT INTO _rb_loyalty_accounts (id, customer_id, current_points, points_balance, lifetime_points, tier, tier_expires_at, streak_days, last_checkin_date, order_count, total_spent, total_orders, referral_code, referred_by, last_activity_at, created_at, updated_at)
+SELECT id, customer_id, current_points, points_balance, lifetime_points, tier, tier_expires_at, streak_days, last_checkin_date, order_count, total_spent, total_orders, referral_code, referred_by, last_activity_at, created_at, updated_at
+FROM (
+  SELECT *, ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, id) AS cust_rn
+  FROM loyalty_accounts
+) WHERE cust_rn = 1;
+DROP TABLE IF EXISTS loyalty_accounts;
+ALTER TABLE _rb_loyalty_accounts RENAME TO loyalty_accounts;
+CREATE INDEX IF NOT EXISTS idx_loyalty_accounts_customer ON loyalty_accounts(customer_id);
 DROP INDEX IF EXISTS idx_kitchen_stations_tenant_id;
 ALTER TABLE kitchen_stations DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_inventory_transactions_tenant_id;
@@ -266,7 +415,16 @@ CREATE TABLE IF NOT EXISTS _rb_ingredients (
   last_restocked_at TEXT,
   UNIQUE(sku)
 );
-INSERT INTO _rb_ingredients (id, name, sku, category, unit, cost_per_unit, current_stock, min_stock, max_stock, is_active, created_at, updated_at, supplier_id, last_restocked_at) SELECT id, name, sku, category, unit, cost_per_unit, current_stock, min_stock, max_stock, is_active, created_at, updated_at, supplier_id, last_restocked_at FROM ingredients;
+INSERT INTO _rb_ingredients (id, name, sku, category, unit, cost_per_unit, current_stock, min_stock, max_stock, is_active, created_at, updated_at, supplier_id, last_restocked_at)
+SELECT
+  id,
+  name,
+  CASE WHEN sku IS NULL OR ROW_NUMBER() OVER (PARTITION BY sku ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, id) = 1
+    THEN sku
+    ELSE sku || '__' || COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') || '__' || ROW_NUMBER() OVER (PARTITION BY sku ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, id)
+  END,
+  category, unit, cost_per_unit, current_stock, min_stock, max_stock, is_active, created_at, updated_at, supplier_id, last_restocked_at
+FROM ingredients;
 DROP TABLE IF EXISTS ingredients;
 ALTER TABLE _rb_ingredients RENAME TO ingredients;
 DROP INDEX IF EXISTS idx_ha_automation_log_tenant_id;
@@ -302,7 +460,37 @@ DROP INDEX IF EXISTS idx_consents_tenant_id;
 DROP INDEX IF EXISTS idx_category_stations_tenant_id;
 ALTER TABLE category_stations DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_categories_tenant_id;
-ALTER TABLE categories DROP COLUMN tenant_id;
+-- SQLite cannot drop a column that participates in a PRIMARY KEY or UNIQUE constraint,
+-- and its implicit autoindexes cannot be dropped directly, so rebuild the table instead.
+DROP TABLE IF EXISTS _rb_categories;
+CREATE TABLE IF NOT EXISTS _rb_categories (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL UNIQUE,
+    description TEXT,
+    sort_order INTEGER DEFAULT 0,
+    image_url TEXT,
+    display_name_vi TEXT,
+    display_name_en TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    location_id TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+INSERT INTO _rb_categories (id, name, slug, description, sort_order, image_url, display_name_vi, display_name_en, is_active, location_id, created_at, updated_at)
+SELECT
+    id,
+    name,
+    CASE WHEN ROW_NUMBER() OVER (PARTITION BY slug ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, id) = 1
+      THEN slug
+      ELSE slug || '__' || COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') || '__' || ROW_NUMBER() OVER (PARTITION BY slug ORDER BY CASE WHEN tenant_id = 'default' THEN 0 ELSE 1 END, id)
+    END,
+    description, sort_order, image_url, display_name_vi, display_name_en, is_active, location_id, created_at, updated_at
+FROM categories;
+DROP TABLE IF EXISTS categories;
+ALTER TABLE _rb_categories RENAME TO categories;
+CREATE INDEX IF NOT EXISTS idx_categories_slug ON categories(slug);
+CREATE INDEX IF NOT EXISTS idx_categories_sort_order ON categories(sort_order);
 DROP INDEX IF EXISTS idx_cash_payouts_tenant_id;
 ALTER TABLE cash_payouts DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_campaign_logs_tenant_id;

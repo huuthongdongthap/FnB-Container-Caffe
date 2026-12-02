@@ -126,7 +126,7 @@ export async function sendPushToCustomer(
     if (effectiveTenant && effectiveTenant !== '*') {
       try {
         const { results } = await env.AURA_DB.prepare(
-          "SELECT id, endpoint, auth_key, p256dh_key, customer_id, role, tenant_id FROM push_subscriptions WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          "SELECT ps.id, ps.endpoint, ps.auth_key, ps.p256dh_key, ps.customer_id, ps.role, ps.tenant_id FROM push_subscriptions ps LEFT JOIN customers c ON c.id = ps.customer_id WHERE ps.customer_id = ? AND COALESCE(NULLIF(TRIM(ps.tenant_id), ''), 'default') = ? AND c.anonymized_at IS NULL"
         ).bind(cleanCustomerId, effectiveTenant).all<Subscription>();
         subscriptions = results || [];
       } catch {
@@ -141,8 +141,9 @@ export async function sendPushToCustomer(
       }
     } else {
       const { results } = await env.AURA_DB.prepare(
-        'SELECT id, endpoint, auth_key, p256dh_key, customer_id, role FROM push_subscriptions WHERE customer_id = ?'
-      ).bind(cleanCustomerId).all<Subscription>();
+        'SELECT ps.id, ps.endpoint, ps.auth_key, ps.p256dh_key, ps.customer_id, ps.role FROM push_subscriptions ps LEFT JOIN customers c ON c.id = ps.customer_id WHERE ps.customer_id = ? AND c.anonymized_at IS NULL'
+      ).bind(cleanCustomerId).all<Subscription>()
+        .catch(() => env.AURA_DB.prepare('SELECT id, endpoint, auth_key, p256dh_key, customer_id, role FROM push_subscriptions WHERE customer_id = ?').bind(cleanCustomerId).all<Subscription>());
       subscriptions = results || [];
     }
   } else {
@@ -150,7 +151,7 @@ export async function sendPushToCustomer(
     if (effectiveTenant && effectiveTenant !== '*') {
       try {
         const { results } = await env.AURA_DB.prepare(
-          "SELECT id, endpoint, auth_key, p256dh_key, customer_id, role, tenant_id FROM push_subscriptions WHERE COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          "SELECT ps.id, ps.endpoint, ps.auth_key, ps.p256dh_key, ps.customer_id, ps.role, ps.tenant_id FROM push_subscriptions ps LEFT JOIN customers c ON c.id = ps.customer_id WHERE COALESCE(NULLIF(TRIM(ps.tenant_id), ''), 'default') = ? AND (ps.customer_id IS NULL OR c.anonymized_at IS NULL)"
         ).bind(effectiveTenant).all<Subscription>();
         subscriptions = results || [];
       } catch {
@@ -165,8 +166,9 @@ export async function sendPushToCustomer(
       }
     } else {
       const { results } = await env.AURA_DB.prepare(
-        'SELECT id, endpoint, auth_key, p256dh_key, customer_id, role FROM push_subscriptions'
-      ).all<Subscription>();
+        'SELECT ps.id, ps.endpoint, ps.auth_key, ps.p256dh_key, ps.customer_id, ps.role FROM push_subscriptions ps LEFT JOIN customers c ON c.id = ps.customer_id WHERE ps.customer_id IS NULL OR c.anonymized_at IS NULL'
+      ).all<Subscription>()
+        .catch(() => env.AURA_DB.prepare('SELECT id, endpoint, auth_key, p256dh_key, customer_id, role FROM push_subscriptions').all<Subscription>());
       subscriptions = results || [];
     }
   }

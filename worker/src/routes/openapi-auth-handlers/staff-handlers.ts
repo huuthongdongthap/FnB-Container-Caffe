@@ -4,7 +4,6 @@ import { AuthRoutes } from '../../schemas/auth';
 import { hashPassword, generateToken, writeAuthAuditLog } from './helpers';
 import { getTenantId, isHQSuperAdmin, resolvePilotStore, resolvePublicTenantId } from '../../middleware/tenant';
 import { assertTenantResourceLimit } from '../../lib/saas-entitlement';
-import { findExistingOwner } from '../../tree/auth/helpers';
 
 const STAFF_LIST_ROLES = ['owner', 'admin', 'manager', 'supervisor'];
 const ALLOWED_STAFF_SORTS: Record<string, string> = {
@@ -79,12 +78,24 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         ? resolvePilotStore(c.env)
         : rawTenantId;
 
-    let existing = await db.prepare('SELECT id FROM users WHERE lower(email) = lower(?)').bind(normalizedEmail).first().catch(() => null);
-    if (!existing) {
+    let existing = await db
+      .prepare("SELECT id FROM users WHERE lower(email) = lower(?) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
+      .bind(normalizedEmail, tenantId)
+      .first()
+      .catch(() => null);
+    if (!existing && tenantId === 'default') {
       existing = await db.prepare('SELECT id FROM users WHERE email = ?').bind(normalizedEmail).first().catch(() => null);
     }
     if (!existing) {
-      existing = await db.prepare('SELECT staff_id AS id FROM staff_login_identities WHERE lower(email) = lower(?)').bind(normalizedEmail).first().catch(() => null);
+      existing = await db
+        .prepare(
+          `SELECT s.staff_id AS id FROM staff_login_identities s
+           JOIN users u ON u.id = s.staff_id
+           WHERE lower(s.email) = lower(?) AND COALESCE(NULLIF(TRIM(u.tenant_id), ''), 'default') = ?`
+        )
+        .bind(normalizedEmail, tenantId)
+        .first()
+        .catch(() => null);
     }
     if (existing) return c.json({ success: false, error: 'Email already exists' }, 409);
 
@@ -132,10 +143,21 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       }
     }
 
-    await db.prepare(
-      `INSERT INTO staff_login_identities (email, staff_id) VALUES (lower(?), ?)
-       ON CONFLICT(staff_id) DO UPDATE SET email = excluded.email`
-    ).bind(normalizedEmail, id).run().catch(() => {});
+    try {
+      await db.prepare(
+        `INSERT INTO staff_login_identities (email, staff_id, tenant_id) VALUES (lower(?), ?, ?)
+         ON CONFLICT(staff_id) DO UPDATE SET email = excluded.email, tenant_id = excluded.tenant_id`
+      ).bind(normalizedEmail, id, tenantId).run();
+    } catch (identityErr) {
+      if (String((identityErr as Error)?.message || '').includes('column')) {
+        await db.prepare(
+          `INSERT INTO staff_login_identities (email, staff_id) VALUES (lower(?), ?)
+           ON CONFLICT(staff_id) DO UPDATE SET email = excluded.email`
+        ).bind(normalizedEmail, id).run();
+      } else {
+        throw identityErr;
+      }
+    }
 
     await writeAuthAuditLog(db, user.id, 'register_staff', 'user', id, JSON.stringify({ role: body.role }), now, tenantId);
 
@@ -236,13 +258,25 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     const normalizedEmail = String(body.email || '').trim().toLowerCase();
     const now = new Date().toISOString();
 
-    let existingOwner = await db.prepare('SELECT id FROM users WHERE role = \'owner\'').first().catch(() => null);
+    const pilotTenant = resolvePilotStore(c.env).trim();
+    const rawBootstrapTenant = (pilotTenant && pilotTenant !== '*' ? pilotTenant : resolvePublicTenantId(c).trim());
+    const bootstrapTenant = rawBootstrapTenant && rawBootstrapTenant !== '*' ? rawBootstrapTenant : 'default';
+
+    // Check owner existence by tenant_id in D1 (including deactivated owners); no KV scan
+    let existingOwner = await db
+      .prepare("SELECT id FROM users WHERE role = 'owner' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1")
+      .bind(bootstrapTenant)
+      .first()
+      .catch(async () => {
+        if (bootstrapTenant !== 'default') return null;
+        return db.prepare("SELECT id FROM users WHERE role = 'owner' LIMIT 1").first().catch(() => null);
+      });
     if (!existingOwner) {
-      existingOwner = await db.prepare('SELECT id FROM staff_accounts WHERE role = \'owner\'').first().catch(() => null);
-    }
-    if (!existingOwner && c.env?.AUTH_KV) {
-      const kvOwner = await findExistingOwner(c.env).catch(() => null);
-      if (kvOwner) existingOwner = { id: (kvOwner as { id?: string }).id || kvOwner.email || 'owner' };
+      existingOwner = await db
+        .prepare("SELECT id FROM staff_accounts WHERE role = 'owner' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1")
+        .bind(bootstrapTenant)
+        .first()
+        .catch(() => null);
     }
     if (existingOwner) return c.json({ success: false, error: 'Owner already exists' }, 409);
 
@@ -252,10 +286,6 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     const accessToken = generateToken();
     const refreshToken = generateToken();
     const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
-
-    const pilotTenant = resolvePilotStore(c.env).trim();
-    const rawBootstrapTenant = (pilotTenant && pilotTenant !== '*' ? pilotTenant : resolvePublicTenantId(c).trim());
-    const bootstrapTenant = rawBootstrapTenant && rawBootstrapTenant !== '*' ? rawBootstrapTenant : 'default';
 
     try {
       await db.prepare(

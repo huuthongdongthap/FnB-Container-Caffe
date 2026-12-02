@@ -179,7 +179,7 @@ describe('Issue #269: SaaS Entitlement, BFLA, Floor Plan & Write Guard Regressio
           return { id: 'u-staff', name: 'staff1', role: 'manager', tenant_id: 'tenant-a', is_active: 1, auth_version: 1 };
         }
         if (sql.includes('FROM tenant_subscriptions')) {
-          return { tenant_id: 'tenant-a', tier: 'pro', status: 'active' };
+          return { tenant_id: 'tenant-a', tier: 'pro', status: 'active', current_period_end: new Date(Date.now() + 86400_000).toISOString() };
         }
         if (sql.includes('FROM cafe_tables WHERE id = ?')) {
           return { id: 'tbl-1', tenant_id: 'tenant-a', status: 'occupied' };
