@@ -109,7 +109,7 @@ export class OrderBroadcaster {
   public recentOrders: Map<string, Record<string, unknown>> = new Map();
   private sessions: Map<
     { send: (msg: string) => void },
-    { tenantId: string; audience: 'staff' | 'guest'; orderId?: string }
+    { tenantId: string; audience: 'staff' | 'guest'; role?: string; orderId?: string }
   > = new Map();
 
   /**
@@ -176,6 +176,8 @@ export class OrderBroadcaster {
       this.state.orders = orders;
       this.state.seq = seq;
 
+      // Refresh insertion order so cacheKey is always the newest entry before evicting oldest keys.
+      this.recentOrders.delete(cacheKey);
       this.recentOrders.set(cacheKey, {
         ...rawEvent,
         ...persisted,
@@ -184,11 +186,36 @@ export class OrderBroadcaster {
       });
       while (this.recentOrders.size > MAX_ORDERS) {
         const oldestKey = this.recentOrders.keys().next().value;
-        if (!oldestKey || oldestKey === cacheKey) break;
+        if (!oldestKey) break;
+        if (oldestKey === cacheKey) {
+          this.recentOrders.delete(oldestKey);
+          this.recentOrders.set(cacheKey, {
+            ...rawEvent,
+            ...persisted,
+            __tenant_id: orderTenant,
+            _cachedAt: Date.now(),
+          });
+          continue;
+        }
         this.recentOrders.delete(oldestKey);
       }
 
       const staffPayloadMsg = JSON.stringify({ type: 'order_update', order: persisted, tenantId: orderTenant });
+      const redactKitchenPii = <T extends Record<string, unknown>>(order: T): T => ({
+        ...order,
+        customer_phone: '',
+        ...('customer_email' in order ? { customer_email: '' } : {}),
+        ...('customer_address' in order ? { customer_address: '' } : {}),
+        ...('delivery_address' in order ? { delivery_address: '' } : {}),
+        ...('phone' in order ? { phone: '' } : {}),
+        ...('email' in order ? { email: '' } : {}),
+        ...('address' in order ? { address: '' } : {}),
+      });
+      const kitchenPayloadMsg = JSON.stringify({
+        type: 'order_update',
+        order: redactKitchenPii(persisted as unknown as Record<string, unknown>),
+        tenantId: orderTenant,
+      });
       const guestRedactedOrder: OrderEvent = {
         ...persisted,
         customer_name: '',
@@ -210,8 +237,9 @@ export class OrderBroadcaster {
             }
             continue;
           }
+          const isKitchenRole = ['kitchen', 'barista', 'bep', 'chef'].includes(String(meta.role || '').toLowerCase());
           try {
-            sock.send(staffPayloadMsg);
+            sock.send(isKitchenRole ? kitchenPayloadMsg : staffPayloadMsg);
           } catch {
             this.sessions.delete(sock);
           }
@@ -248,6 +276,14 @@ export class OrderBroadcaster {
       .trim()
       .toLowerCase();
     const audience: 'staff' | 'guest' = rawAudience === 'guest' ? 'guest' : 'staff';
+    const socketRole = (
+      request.headers.get('X-Realtime-Role') ||
+      request.headers.get('x-realtime-role') ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+    const isKitchenRole = socketRole === 'kitchen' || socketRole === 'barista';
     const targetOrderId = (
       request.headers.get('X-Realtime-Order-ID') ||
       request.headers.get('x-realtime-order-id') ||
@@ -271,10 +307,22 @@ export class OrderBroadcaster {
             customer_name: '',
             customer_phone: '',
           }))
-        : tenantFiltered;
+        : isKitchenRole
+          ? tenantFiltered.map((item) => ({
+              ...item,
+              customer_phone: '',
+              ...('customer_email' in item ? { customer_email: '' } : {}),
+              ...('customer_address' in item ? { customer_address: '' } : {}),
+              ...('delivery_address' in item ? { delivery_address: '' } : {}),
+              ...('phone' in item ? { phone: '' } : {}),
+              ...('email' in item ? { email: '' } : {}),
+              ...('address' in item ? { address: '' } : {}),
+            }))
+          : tenantFiltered;
     const sessionMeta = {
       tenantId: socketTenant,
       audience,
+      ...(socketRole ? { role: socketRole } : {}),
       ...(targetOrderId ? { orderId: targetOrderId } : {}),
     };
 

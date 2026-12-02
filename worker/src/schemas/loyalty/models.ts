@@ -106,6 +106,10 @@ export const LoyaltyRewardSchema = z.object({
   updatedAt: DateTimeSchema,
 }).openapi('LoyaltyReward');
 
+const HttpsUrlSchema = z.string().url().refine((url) => /^https:\/\//i.test(url), {
+  message: 'imageUrl must use https:// scheme',
+});
+
 export const LoyaltyRewardCreateSchema = z.object({
   name: z.string().min(1).max(100),
   description: z.string().max(500).optional(),
@@ -116,8 +120,16 @@ export const LoyaltyRewardCreateSchema = z.object({
   validFrom: z.string().date().optional(),
   validTo: z.string().date().optional(),
   isActive: z.boolean().default(true),
-  imageUrl: z.string().url().optional(),
+  imageUrl: HttpsUrlSchema.optional(),
   terms: z.string().max(1000).optional(),
+}).superRefine((data, ctx) => {
+  if (data.type === 'percent' && data.value > 100) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['value'],
+      message: 'Percentage discount value cannot exceed 100',
+    });
+  }
 }).openapi('LoyaltyRewardCreate');
 
 export const LoyaltyRewardUpdateSchema = z.object({
@@ -130,8 +142,16 @@ export const LoyaltyRewardUpdateSchema = z.object({
   validFrom: z.string().date().nullable().optional(),
   validTo: z.string().date().nullable().optional(),
   isActive: z.boolean().optional(),
-  imageUrl: z.string().url().nullable().optional(),
+  imageUrl: HttpsUrlSchema.nullable().optional(),
   terms: z.string().max(1000).optional(),
+}).superRefine((data, ctx) => {
+  if (data.type === 'percent' && typeof data.value === 'number' && data.value > 100) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['value'],
+      message: 'Percentage discount value cannot exceed 100',
+    });
+  }
 }).openapi('LoyaltyRewardUpdate');
 
 export const LoyaltyRewardListResponseSchema = z.object({

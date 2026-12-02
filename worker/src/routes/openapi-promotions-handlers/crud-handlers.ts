@@ -27,16 +27,23 @@ async function insertPromotionForTenant(
   tenantId: string,
   now: string,
 ): Promise<boolean> {
+  const resolvedDiscountType = body.discountType ?? body.rule?.type ?? 'fixed';
+  const resolvedDiscountValue = Number(body.discountValue ?? body.rule?.value ?? 0);
+  const resolvedMaxUses = body.maxUses ?? body.usageLimit ?? null;
+  const resolvedMinOrder = body.minOrderValue ?? body.rule?.minOrderAmount ?? null;
+  const resolvedMaxDiscount = body.maxDiscountValue ?? body.rule?.maxDiscount ?? null;
+  const resolvedValidFrom = body.validFrom ?? body.schedule?.startAt ?? null;
+  const resolvedValidTo = body.validTo ?? body.schedule?.endAt ?? null;
   const isActive = body.isActive !== false ? 1 : 0;
   const appItems = body.applicableItems ? JSON.stringify(body.applicableItems) : null;
   const excItems = body.excludedItems ? JSON.stringify(body.excludedItems) : null;
   const isFixed = normalizePromotionDiscountType({
-    discount_type: body.discountType,
+    discount_type: resolvedDiscountType,
     type: body.type,
   }) === 'fixed';
-  const canonicalDiscountType = body.discountType === 'percentage' ? 'percent' : (body.discountType || 'fixed');
-  const legacyPercent = isFixed ? 0 : Number(body.discountValue ?? 0);
-  const legacyValue = Number(body.discountValue ?? 0);
+  const canonicalDiscountType = resolvedDiscountType === 'percentage' ? 'percent' : (resolvedDiscountType || 'fixed');
+  const legacyPercent = isFixed ? 0 : resolvedDiscountValue;
+  const legacyValue = resolvedDiscountValue;
 
   try {
     await db
@@ -50,10 +57,10 @@ async function insertPromotionForTenant(
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
-        id, body.name, body.description || null, upperCode, body.type, legacyPercent, legacyValue, body.discountValue, body.discountType,
-        body.maxUses || null, body.maxUses || 0,
-        body.minOrderValue || null, body.minOrderValue || 0, body.maxDiscountValue || null, body.maxDiscountValue || 0,
-        body.validFrom || null, body.validFrom || null, body.validTo || null, body.validTo || null,
+        id, body.name, body.description || null, upperCode, body.type, legacyPercent, legacyValue, resolvedDiscountValue, resolvedDiscountType,
+        resolvedMaxUses, resolvedMaxUses || 0,
+        resolvedMinOrder, resolvedMinOrder || 0, resolvedMaxDiscount, resolvedMaxDiscount || 0,
+        resolvedValidFrom, resolvedValidFrom, resolvedValidTo, resolvedValidTo,
         isActive, appItems, excItems, tenantId, now, now
       )
       .run();
@@ -66,8 +73,8 @@ async function insertPromotionForTenant(
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .bind(
-          id, body.name, body.description || null, upperCode, body.type, body.discountValue, body.discountType,
-          body.maxUses || null, 0, body.minOrderValue || null, body.maxDiscountValue || null,
+          id, body.name, body.description || null, upperCode, body.type, resolvedDiscountValue, resolvedDiscountType,
+          resolvedMaxUses, 0, resolvedMinOrder, resolvedMaxDiscount,
           body.validFrom || null, body.validTo || null, isActive, appItems, excItems, tenantId, now, now
         )
         .run();
@@ -279,7 +286,11 @@ export function registerCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     const tenantId = rawTenantId === '*' ? 'default' : rawTenantId;
     const user = c.get('user');
     const body = c.req.valid('json');
-    const upperCode = body.code.trim().toUpperCase();
+    const rawCode = typeof body.code === 'string' ? body.code.trim() : '';
+    if (!rawCode) {
+      return c.json({ success: false, error: 'Promotion code is required' }, 400);
+    }
+    const upperCode = rawCode.toUpperCase();
     const now = new Date().toISOString();
 
     const scopedDup = await db
@@ -453,9 +464,9 @@ export function registerCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
 
     if (updates.length === 0) {
       return c.json({
-        success: true,
-        data: mapPromotionRow(existing),
-      });
+        success: false,
+        error: 'No valid fields provided to update',
+      }, 400);
     }
 
     syncedUpdates.push('updated_at = ?');

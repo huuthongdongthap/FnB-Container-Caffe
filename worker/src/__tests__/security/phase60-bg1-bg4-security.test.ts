@@ -231,6 +231,7 @@ describe('Phase 60 Security Regression Suite (BG1..BG4)', () => {
       const env = {
         AURA_DB: legacyDb,
         PRETIX_WEBHOOK_SECRET: secret,
+        PRETIX_WEBHOOK_TENANT: 'tenant_sadec_02',
       } as unknown as Env;
 
       // 1. Wildcard X-Tenant-ID is rejected with 400

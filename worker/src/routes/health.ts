@@ -75,7 +75,7 @@ export async function getHealth(env: Env, checkDependencies = false): Promise<He
   const evaluation = evaluateSystemHealth(dependencies, uptime, version);
 
   const mappedStatus: HealthStatus = evaluation.status;
-  const legacyStatus = d1Probe.status === 'unhealthy' ? 'degraded' : (mappedStatus === 'healthy' ? 'ok' : mappedStatus);
+  const legacyStatus = mappedStatus === 'healthy' ? 'ok' : mappedStatus;
 
   const isProd = env.ENVIRONMENT === 'production';
   const exposedError = isProd

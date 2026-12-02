@@ -415,8 +415,8 @@ export function registerSendHandler(router: Hono<{ Bindings: Env }>): void {
     if (activeChannels.includes('sms') && !env.SPEEDSMS_API_KEY) {
       skipReasons.sms = 'SPEEDSMS_API_KEY not configured';
     }
-    if (activeChannels.includes('email') && !env.SENDGRID_API_KEY) {
-      skipReasons.email = 'SENDGRID_API_KEY not configured';
+    if (activeChannels.includes('email') && !env.RESEND_API_KEY && !env.SENDGRID_API_KEY) {
+      skipReasons.email = 'RESEND_API_KEY / SENDGRID_API_KEY not configured';
     }
 
     const sendChannels = activeChannels.filter((ch) => !skipReasons[ch]);

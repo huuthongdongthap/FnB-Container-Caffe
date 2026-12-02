@@ -13,12 +13,19 @@ export type Tier =
   | 'diamond';
 
 const TIER_ORDER: Record<string, number> = {
+  FREE: 0,
   BASIC: 0,
   BRONZE: 0,
+  STARTER: 1,
   PREMIUM: 1,
   SILVER: 1,
+  GROWTH: 2,
+  PRO: 2,
   ENTERPRISE: 2,
   GOLD: 2,
+  BUSINESS: 3,
+  CHAIN: 3,
+  SCALE: 3,
   MASTER: 3,
   PLATINUM: 3,
   DIAMOND: 4,

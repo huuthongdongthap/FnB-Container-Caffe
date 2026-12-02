@@ -390,14 +390,14 @@ export async function processErpnextProductSync(
     if (db && typeof db.prepare === 'function') {
       try {
         const tenantRes = await db
-          .prepare("SELECT DISTINCT id AS tenant_id FROM tenants WHERE COALESCE(status, 'active') = 'active' LIMIT 25")
+          .prepare("SELECT DISTINCT id AS tenant_id FROM saas_tenants WHERE COALESCE(status, 'active') = 'active' LIMIT 25")
           .all<{ tenant_id?: string }>();
         for (const row of tenantRes?.results || []) {
           const t = typeof row.tenant_id === 'string' ? row.tenant_id.trim() : '';
           if (t && t !== '*' && t.toLowerCase() !== 'hq') candidateTenants.add(t);
         }
       } catch {
-        // tenants table optional in minimal schemas
+        // saas_tenants table optional in minimal schemas
       }
       try {
         const prodTenantRes = await db

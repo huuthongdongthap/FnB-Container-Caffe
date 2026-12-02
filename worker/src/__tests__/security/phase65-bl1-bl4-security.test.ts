@@ -813,7 +813,7 @@ describe('Phase 65 Security & Operational Regression Suite (BL1-BL4)', () => {
         .run();
       sqlite
         .prepare(
-          "INSERT INTO subscription_invoices (id, tenant_id, subscription_id, amount_usd, amount_vnd, currency, status) VALUES ('inv_proc_1', 'store-a', 'sub_a', 100, 2500000, 'USDTTRC20', 'processing')"
+          "INSERT INTO subscription_invoices (id, tenant_id, subscription_id, amount_usd, amount_vnd, currency, status, updated_at) VALUES ('inv_proc_1', 'store-a', 'sub_a', 100, 2500000, 'USDTTRC20', 'processing', datetime('now'))"
         )
         .run();
 

@@ -163,8 +163,9 @@ describe('enrollCampaigns', () => {
     const mod = await loadEnroll(client);
     const env = makeEnv(client, db);
     const result = await mod.enrollCampaigns(env as never);
-    expect(result.success).toBe(true);
+    expect(result.success).toBe(false);
     expect(result.enrolled).toBe(1);
+    expect(result.errors.length).toBeGreaterThan(0);
   });
 
   it('enrolls new customers in welcome-series', async() => {

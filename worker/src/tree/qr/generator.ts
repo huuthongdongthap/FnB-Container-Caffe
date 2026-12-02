@@ -41,14 +41,17 @@ export async function bulkGenerateSlugs(
         const rawId = String(t.id);
         return typeof t.id === 'number' ? t.id : (/^\d+$/.test(rawId) ? parseInt(rawId, 10) : rawId);
       });
-      const placeholders = candidateIds.map(() => '?').join(', ');
-      const allExisting = await db
-        .prepare(`SELECT table_id, slug FROM table_qr_codes WHERE table_id IN (${placeholders})`)
-        .bind(...candidateIds)
-        .all<{ table_id: number | string; slug: string }>();
-      for (const row of allExisting?.results || []) {
-        if (row.table_id !== undefined && row.slug) {
-          prefetchedSlugs.set(String(row.table_id), row.slug);
+      for (let i = 0; i < candidateIds.length; i += 80) {
+        const idChunk = candidateIds.slice(i, i + 80);
+        const placeholders = idChunk.map(() => '?').join(', ');
+        const allExisting = await db
+          .prepare(`SELECT table_id, slug FROM table_qr_codes WHERE table_id IN (${placeholders})`)
+          .bind(...idChunk)
+          .all<{ table_id: number | string; slug: string }>();
+        for (const row of allExisting?.results || []) {
+          if (row.table_id !== undefined && row.slug) {
+            prefetchedSlugs.set(String(row.table_id), row.slug);
+          }
         }
       }
     } catch {

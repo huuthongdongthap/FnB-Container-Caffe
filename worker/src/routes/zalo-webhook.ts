@@ -283,19 +283,30 @@ zaloWebhookRouter.post('/', async (c) => {
           zaloError: zaloErrorCode,
           zaloMessage: csPayload?.message || '',
         });
-        void recordMetric(db, 'zalo_cs_delivery_failed', 1, {
-          tenant_id: effectiveTenantId,
-          http_status: String(csRes.status),
-          zalo_error: String(zaloErrorCode),
-        });
+        const scheduleBg = (p: Promise<unknown>) => {
+          try {
+            c.executionCtx.waitUntil(p);
+          } catch {
+            void p;
+          }
+        };
+        scheduleBg(
+          recordMetric(db, 'zalo_cs_delivery_failed', 1, {
+            tenant_id: effectiveTenantId,
+            http_status: String(csRes.status),
+            zalo_error: String(zaloErrorCode),
+          }).catch(() => {})
+        );
         const tgBotToken = (c.env as Record<string, unknown>).TELEGRAM_BOT_TOKEN as string | undefined;
         const tgChatId = (c.env as Record<string, unknown>).TELEGRAM_CHAT_ID as string | undefined;
         if (tgBotToken && tgChatId) {
-          void sendTelegramMessage(
-            tgBotToken,
-            tgChatId,
-            `[Zalo OA Alert] Gửi tin nhắn CS thất bại (tenant=${effectiveTenantId}, HTTP ${csRes.status}, error=${zaloErrorCode}): ${outboundError}`
-          ).catch(() => {});
+          scheduleBg(
+            sendTelegramMessage(
+              tgBotToken,
+              tgChatId,
+              `[Zalo OA Alert] Gửi tin nhắn CS thất bại (tenant=${effectiveTenantId}, HTTP ${csRes.status}, error=${zaloErrorCode}): ${outboundError}`
+            ).catch(() => {})
+          );
         }
       } else {
         outboundDelivered = true;
@@ -308,10 +319,15 @@ zaloWebhookRouter.post('/', async (c) => {
         senderId: sender.id,
         error: outboundError,
       });
-      void recordMetric(db, 'zalo_cs_delivery_failed', 1, {
+      const metricPromise = recordMetric(db, 'zalo_cs_delivery_failed', 1, {
         tenant_id: effectiveTenantId,
         zalo_error: 'network_exception',
-      });
+      }).catch(() => {});
+      try {
+        c.executionCtx.waitUntil(metricPromise);
+      } catch {
+        void metricPromise;
+      }
     }
   }
 

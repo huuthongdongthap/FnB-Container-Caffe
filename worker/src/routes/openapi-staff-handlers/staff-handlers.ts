@@ -273,15 +273,18 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       .map((r) => String(r.id));
     if (missingEmailIds.length > 0) {
       try {
-        const placeholders = missingEmailIds.map(() => '?').join(', ');
-        const idRows = (await db
-          .prepare(`SELECT staff_id, email FROM staff_login_identities WHERE staff_id IN (${placeholders})`)
-          .bind(...missingEmailIds)
-          .all()) as { results?: Array<{ staff_id: string; email?: string | null }> };
         const emailById = new Map<string, string>();
-        for (const row of idRows.results || []) {
-          if (row?.staff_id && row?.email) {
-            emailById.set(row.staff_id, row.email);
+        for (let i = 0; i < missingEmailIds.length; i += 80) {
+          const idChunk = missingEmailIds.slice(i, i + 80);
+          const placeholders = idChunk.map(() => '?').join(', ');
+          const idRows = (await db
+            .prepare(`SELECT staff_id, email FROM staff_login_identities WHERE staff_id IN (${placeholders})`)
+            .bind(...idChunk)
+            .all()) as { results?: Array<{ staff_id: string; email?: string | null }> };
+          for (const row of idRows.results || []) {
+            if (row?.staff_id && row?.email) {
+              emailById.set(row.staff_id, row.email);
+            }
           }
         }
         if (emailById.size > 0) {

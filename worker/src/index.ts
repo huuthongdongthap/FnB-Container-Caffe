@@ -36,15 +36,8 @@ import { leadsRouter } from './routes/leads';
 // ── OpenAPI & Docs ──
 import { openApiApp } from './lib/openapi';
 import { openApiTableZonesRouter } from './routes/openapi-tables';
-import { openApiAuthRouter } from './routes/openapi-auth';
-import { openApiPaymentsRouter } from './routes/openapi-payments';
-import { openApiStaffRouter } from './routes/openapi-staff';
 import { openApiSopRouter } from './routes/openapi-sop';
 import { sopMobileRouter } from './routes/sop-mobile';
-import { openApiInventoryRouter } from './routes/openapi-inventory';
-import { openApiLoyaltyRouter } from './routes/openapi-loyalty';
-import { openApiPromotionsRouter } from './routes/openapi-promotions';
-import { openApiCronRouter } from './routes/openapi-cron';
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -63,10 +56,74 @@ const DEV_LOCALHOST_ORIGIN_PATTERNS = [
   /^https?:\/\/127\.0\.0\.1(:\d+)?$/
 ];
 
+const customDomainCorsCache = new Map<string, { allowed: boolean; expiresAt: number }>();
+const CUSTOM_DOMAIN_CORS_TTL_MS = 60_000;
+const CUSTOM_DOMAIN_CORS_CACHE_MAX_ENTRIES = 500;
+
+function cacheCustomDomainCorsResult(hostname: string, allowed: boolean): void {
+  const now = Date.now();
+  for (const [key, entry] of customDomainCorsCache) {
+    if (entry.expiresAt <= now) customDomainCorsCache.delete(key);
+  }
+  while (customDomainCorsCache.size >= CUSTOM_DOMAIN_CORS_CACHE_MAX_ENTRIES) {
+    const oldestKey = customDomainCorsCache.keys().next().value;
+    if (!oldestKey) break;
+    customDomainCorsCache.delete(oldestKey);
+  }
+  customDomainCorsCache.set(hostname, { allowed, expiresAt: now + CUSTOM_DOMAIN_CORS_TTL_MS });
+}
+
+async function isVerifiedCustomDomainOrigin(origin: string, env: Env | undefined): Promise<boolean> {
+  if (!origin.startsWith('https://')) return false;
+  let hostname = '';
+  try {
+    hostname = new URL(origin).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (!hostname) return false;
+  const cached = customDomainCorsCache.get(hostname);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.allowed;
+  }
+  const db = env?.AURA_DB ?? (env as unknown as Record<string, unknown> | undefined)?.DB as Env['AURA_DB'] | undefined;
+  if (!db) return false;
+  try {
+    const row = await db
+      .prepare("SELECT 1 AS ok FROM tenant_domains d JOIN saas_tenants t ON t.id = d.tenant_id WHERE LOWER(d.domain) = ? AND d.status = 'verified' AND t.status IN ('active', 'trial') LIMIT 1")
+      .bind(hostname)
+      .first<{ ok: number }>();
+    const allowed = Boolean(row?.ok);
+    cacheCustomDomainCorsResult(hostname, allowed);
+    return allowed;
+  } catch {
+    return false;
+  }
+}
+
+const requestCorsAllowedOrigin = new WeakMap<Request, string>();
+
+app.use('/*', async (c, next) => {
+  const origin = c.req.header('Origin') || '';
+  if (
+    origin &&
+    !ALLOWED_ORIGIN_PATTERNS.some((rx) => rx.test(origin)) &&
+    origin.startsWith('https://')
+  ) {
+    if (await isVerifiedCustomDomainOrigin(origin, c.env)) {
+      requestCorsAllowedOrigin.set(c.req.raw, origin);
+    }
+  }
+  await next();
+});
+
 app.use('/*', cors({
   origin: (origin: string, c) => {
     if (!origin) return false;
     if (ALLOWED_ORIGIN_PATTERNS.some((rx) => rx.test(origin))) {
+      return origin;
+    }
+    if (requestCorsAllowedOrigin.get(c.req.raw) === origin) {
       return origin;
     }
     const envName = String((c.env as Record<string, unknown> | undefined)?.ENVIRONMENT || '').toLowerCase();
@@ -195,16 +252,9 @@ registerFeatureRoutes(app);
 registerIntegrationRoutes(app);
 
 // ── OpenAPI Sub-Routers & Docs ──
-// Mount only non-overlapping zone + bulk-status routes so domain tablesRouter owns /api/tables CRUD.
+// Mount only non-overlapping zone + SOP routes; all other OpenAPI sub-routers are mounted inside openApiApp.
 app.route('/', openApiTableZonesRouter);
-app.route('/', openApiAuthRouter);
-app.route('/', openApiPaymentsRouter);
-app.route('/', openApiStaffRouter);
 app.route('/', openApiSopRouter);
-app.route('/', openApiInventoryRouter);
-app.route('/', openApiLoyaltyRouter);
-app.route('/', openApiPromotionsRouter);
-app.route('/', openApiCronRouter);
 app.route('/', openApiApp);
 
 // ── API v1 alias ──

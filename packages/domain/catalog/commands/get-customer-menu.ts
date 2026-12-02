@@ -107,50 +107,64 @@ async function attachProductModifiers(
     return effectiveTenant;
   };
 
-  const placeholders = productIds.map(() => '?').join(',');
+  const chunkArray = <T,>(items: readonly T[], size = 80): T[][] => {
+    const chunks: T[][] = [];
+    for (let i = 0; i < items.length; i += size) {
+      chunks.push(items.slice(i, i + size));
+    }
+    return chunks;
+  };
   try {
-    let modRes: { results?: Array<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier> };
-    try {
-      modRes = await db.prepare(
-        `SELECT pm.product_id, mm.id, mm.group_id, mm.option_name, mm.price_delta, mm.tenant_id
-           FROM product_modifier_groups pm
-           JOIN menu_modifiers mm ON mm.group_id = pm.group_id
-          WHERE pm.product_id IN (${placeholders}) AND mm.available = 1
-          ORDER BY mm.option_name`
-      ).bind(...productIds).all<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier>();
-    } catch {
+    const rawRows: Array<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier> = [];
+    for (const idChunk of chunkArray(productIds, 80)) {
+      const placeholders = idChunk.map(() => '?').join(',');
+      let modRes: { results?: Array<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier> };
       try {
         modRes = await db.prepare(
-          `SELECT pm.product_id, mm.id, mm.group_id, mm.option_name, mm.price_delta
+          `SELECT pm.product_id, mm.id, mm.group_id, mm.option_name, mm.price_delta, mm.tenant_id
              FROM product_modifier_groups pm
              JOIN menu_modifiers mm ON mm.group_id = pm.group_id
             WHERE pm.product_id IN (${placeholders}) AND mm.available = 1
             ORDER BY mm.option_name`
-        ).bind(...productIds).all<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier>();
+        ).bind(...idChunk).all<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier>();
       } catch {
-        modRes = await db.prepare(
-          `SELECT pm.product_id, mm.id, mm.group_id, mm.name AS option_name, mm.price_adjustment AS price_delta
-             FROM product_modifier_groups pm
-             JOIN menu_modifiers mm ON mm.group_id = pm.group_id
-            WHERE pm.product_id IN (${placeholders}) AND mm.available = 1
-            ORDER BY mm.name`
-        ).bind(...productIds).all<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier>();
+        try {
+          modRes = await db.prepare(
+            `SELECT pm.product_id, mm.id, mm.group_id, mm.option_name, mm.price_delta
+               FROM product_modifier_groups pm
+               JOIN menu_modifiers mm ON mm.group_id = pm.group_id
+              WHERE pm.product_id IN (${placeholders}) AND mm.available = 1
+              ORDER BY mm.option_name`
+          ).bind(...idChunk).all<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier>();
+        } catch {
+          modRes = await db.prepare(
+            `SELECT pm.product_id, mm.id, mm.group_id, mm.name AS option_name, mm.price_adjustment AS price_delta
+               FROM product_modifier_groups pm
+               JOIN menu_modifiers mm ON mm.group_id = pm.group_id
+              WHERE pm.product_id IN (${placeholders}) AND mm.available = 1
+              ORDER BY mm.name`
+          ).bind(...idChunk).all<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier>();
+        }
       }
+      const chunkRows = (modRes.results ?? modRes ?? []) as Array<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier>;
+      rawRows.push(...chunkRows);
     }
 
-    const rawRows = (modRes.results ?? modRes ?? []) as Array<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier>;
     let filteredRows = rawRows.filter((row) =>
       matchesTenantRow(row as unknown as Record<string, unknown>, resolveRowTargetTenant(row.product_id))
     );
     const groupIds = Array.from(new Set(rawRows.map((r) => r.group_id).filter(Boolean)));
     if (groupIds.length > 0) {
       try {
-        const groupPlaceholders = groupIds.map(() => '?').join(',');
-        const groupRes = await db
-          .prepare(`SELECT * FROM modifier_groups WHERE id IN (${groupPlaceholders})`)
-          .bind(...groupIds)
-          .all<Record<string, unknown>>();
-        const groupRows = (groupRes?.results ?? groupRes ?? []) as Array<Record<string, unknown>>;
+        const groupRows: Array<Record<string, unknown>> = [];
+        for (const groupChunk of chunkArray(groupIds, 80)) {
+          const groupPlaceholders = groupChunk.map(() => '?').join(',');
+          const groupRes = await db
+            .prepare(`SELECT * FROM modifier_groups WHERE id IN (${groupPlaceholders})`)
+            .bind(...groupChunk)
+            .all<Record<string, unknown>>();
+          groupRows.push(...((groupRes?.results ?? groupRes ?? []) as Array<Record<string, unknown>>));
+        }
         if (groupRows.length > 0) {
           const groupById = new Map<string, Record<string, unknown>>();
           for (const g of groupRows) {

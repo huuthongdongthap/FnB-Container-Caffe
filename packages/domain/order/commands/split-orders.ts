@@ -901,7 +901,7 @@ export async function splitOrders(
                     id, items, total, status, customer_name, customer_phone,
                     customer_email, customer_address, payment_method, payment_status,
                     shipping_fee, discount, notes, delivery_time, table_id,
-                    order_type, tip, customer_id, tenant_id, created_at, updated_at
+                    order_type, tip_amount, customer_id, tenant_id, created_at, updated_at
                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
                 )
                 .bind(

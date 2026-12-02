@@ -61,7 +61,7 @@ export function registerIntegrationRoutes(app: Hono<{ Bindings: Env }>): void {
   app.all('/api/erpnext/*', (c) => handleErpnextRequest(c.req.raw, c.env as unknown as Record<string, unknown>, getTenantId(c)));
   const erpnextPosAuth = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin']);
   app.use('/api/erpnext-pos/*', async (c, next) => {
-    if (c.req.path === '/api/erpnext-pos/webhook' || c.req.path.endsWith('/erpnext-pos/webhook')) {
+    if (c.req.path === '/api/erpnext-pos/webhook') {
       return next();
     }
     return erpnextPosAuth(c, next);
@@ -73,7 +73,7 @@ export function registerIntegrationRoutes(app: Hono<{ Bindings: Env }>): void {
       c.get('user') ? getTenantId(c) : resolveGuestTenant(c),
     )
   );
-  app.use('/api/erpnext-invoices/*', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin']));
+  app.use('/api/erpnext-invoices/*', requireAuth(['owner', 'manager', 'admin']));
   app.all('/api/erpnext-invoices/*', (c) => handleErpnextInvoicesRequest(c.req.raw, c.env as unknown as Record<string, unknown>, getTenantId(c)));
   app.get('/api/public/products/:productId/availability', async (c) => {
     const rawProductId = String(c.req.param('productId') || '').trim();

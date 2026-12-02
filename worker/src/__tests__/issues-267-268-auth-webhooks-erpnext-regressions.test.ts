@@ -754,6 +754,16 @@ describe('#268 Webhooks, Integrations, ERPNext & CSRF Cookie Regressions', () =>
     const erpKv = new Map<string, string>();
     const erpEnv = {
       ERPNEXT_WEBHOOK_SECRET: secret,
+      ERPNEXT_WEBHOOK_TENANT: 'default',
+      AURA_DB: {
+        prepare: () => ({
+          bind: () => ({
+            run: async () => ({ success: true, meta: { changes: 1 } }),
+            first: async () => null,
+            all: async () => ({ results: [], success: true }),
+          }),
+        }),
+      } as unknown as D1Database,
       AUTH_KV: {
         get: async (k: string) => erpKv.get(k) ?? null,
         put: async (k: string, v: string) => {

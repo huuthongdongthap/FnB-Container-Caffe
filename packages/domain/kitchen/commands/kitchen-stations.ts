@@ -430,14 +430,17 @@ kitchenStationsRouter.post('/categories', requireStationManager, async (c) => {
   const writeTenant = stationTenant;
   try {
     await db.prepare(
-      'INSERT OR REPLACE INTO category_stations (category_id, station_id, tenant_id) VALUES (?, ?, ?)'
+      `INSERT INTO category_stations (category_id, station_id, tenant_id) VALUES (?, ?, ?)
+       ON CONFLICT(category_id, station_id) DO UPDATE SET tenant_id = excluded.tenant_id
+       WHERE category_stations.tenant_id = excluded.tenant_id`
     ).bind(categoryId, stationId, writeTenant).run();
   } catch (err) {
     if (writeTenant !== 'default') {
       throw err;
     }
     await db.prepare(
-      'INSERT OR REPLACE INTO category_stations (category_id, station_id) VALUES (?, ?)'
+      `INSERT INTO category_stations (category_id, station_id) VALUES (?, ?)
+       ON CONFLICT(category_id, station_id) DO NOTHING`
     ).bind(categoryId, stationId).run();
   }
   return c.json({ success: true });

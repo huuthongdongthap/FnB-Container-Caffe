@@ -16222,6 +16222,8 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                     return {
                       id: '00000000-0000-4000-8000-000000000011',
                       code: 'SADEC25',
+                      type: 'fixed_amount',
+                      value: 25000,
                       is_active: 1,
                       used_count: 1,
                       max_uses: 50,
@@ -16230,7 +16232,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                     };
                   }
                   if (sql.includes('FROM orders WHERE id = ?')) {
-                    return { id: String(args[0]), tenant_id: 'sadec' };
+                    return { id: String(args[0]), total: 100000, subtotal: 100000, tenant_id: 'sadec' };
                   }
                   if (sql.includes('FROM promotion_usages WHERE promotion_id = ? AND order_id = ?')) {
                     return null;
@@ -18159,7 +18161,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         env
       );
       expect(sameCatRes.status).toBe(200);
-      const mapInsertCall = sqlCalls.find((c) => /INSERT OR REPLACE INTO category_stations/i.test(c.sql));
+      const mapInsertCall = sqlCalls.find((c) => /INSERT(?: OR REPLACE)? INTO category_stations/i.test(c.sql));
       expect(mapInsertCall?.args).toEqual(['cat-sadec-coffee', 'st-sadec-bar', 'sadec']);
 
       // 4. HQ (*) GET /api/kitchen/stations/:id/tickets scopes active orders to station.tenant_id ('sadec')

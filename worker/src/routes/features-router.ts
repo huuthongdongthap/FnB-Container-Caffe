@@ -324,9 +324,9 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
   // Inventory Items (domain-inventory)
   const inventoryItemsApp = new Hono<{ Bindings: Env }>();
   inventoryItemsApp.use('/*', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'kitchen', 'barista', 'chef', 'admin']));
+  inventorySnapshots(inventoryItemsApp as any);
   inventoryCRUD(inventoryItemsApp as any);
   inventoryTransactions(inventoryItemsApp as any);
-  inventorySnapshots(inventoryItemsApp as any);
   app.route('/api/inventory/items', inventoryItemsApp);
 
   // Health & System
