@@ -283,7 +283,7 @@ export async function resendVerificationEmail(
 
     return jsonResponse({
       success: true,
-      message: 'Mã xác thực mới đã được gửi đến email của bạn.',
+      message: 'Nếu tài khoản chưa xác thực, mã xác thực mới đã được gửi đến email của bạn.',
     });
   } catch (error) {
     log.error('Resend verification error:', { message: (error as Error).message });

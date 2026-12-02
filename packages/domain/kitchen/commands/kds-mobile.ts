@@ -304,8 +304,8 @@ export async function markKdsOrderItemReady(
 ) {
   try {
     const user = context.get('user') as { role?: string; tenantId?: string; tenant_id?: string } | undefined;
-    const role = user?.role || '';
-    if (!UPDATE_ROLES.includes(role) || role === 'waiter') {
+    const role = (user?.role || '').trim().toLowerCase();
+    if (!UPDATE_ROLES.includes(role) || role === 'waiter' || role === 'phuc_vu') {
       return errorResponse('Không có quyền cập nhật', 403);
     }
 

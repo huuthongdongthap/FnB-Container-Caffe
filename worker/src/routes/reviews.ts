@@ -616,17 +616,20 @@ reviewsRouter.post('/:id/helpful', optionalAuth(), async (c) => {
       });
     }
 
-    await db
+    const insertRes = await db
       .prepare(
         'INSERT OR IGNORE INTO review_helpful_votes (tenant_id, review_id, voter_key) VALUES (?, ?, ?)'
       )
       .bind(effectiveTenant, reviewId, voterKey)
       .run();
 
-    await db
-      .prepare('UPDATE reviews SET helpful_count = COALESCE(helpful_count, 0) + 1 WHERE id = ?')
-      .bind(reviewId)
-      .run();
+    const insertedChanges = Number((insertRes as { meta?: { changes?: number }; changes?: number } | undefined)?.meta?.changes ?? (insertRes as { changes?: number } | undefined)?.changes ?? 0);
+    if (insertedChanges > 0) {
+      await db
+        .prepare('UPDATE reviews SET helpful_count = COALESCE(helpful_count, 0) + 1 WHERE id = ?')
+        .bind(reviewId)
+        .run();
+    }
 
     const updated = await db
       .prepare('SELECT COALESCE(helpful_count, 0) as helpful_count FROM reviews WHERE id = ? LIMIT 1')

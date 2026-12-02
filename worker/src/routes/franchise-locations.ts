@@ -360,6 +360,10 @@ franchiseRouter.patch('/locations/:id', requireAuth(['owner', 'admin']), async (
   const data = parsed.data;
   const royaltyVal = data.royalty_percentage ?? data.royalty_rate;
 
+  if ((royaltyVal !== undefined || data.status !== undefined) && !isHQSuperAdmin(user)) {
+    return c.json({ success: false, error: 'Only HQ administrators can update royalty rate or location status' }, 403);
+  }
+
   const updates: string[] = [];
   const params: unknown[] = [];
   if (data.name !== undefined) {
@@ -423,10 +427,13 @@ franchiseRouter.patch('/locations/:id', requireAuth(['owner', 'admin']), async (
   }
 });
 
-// DELETE /api/franchise/locations/:id (Soft-delete/deactivate; Owner/Admin only)
+// DELETE /api/franchise/locations/:id (Soft-delete/deactivate; HQ Super-Admin only)
 franchiseRouter.delete('/locations/:id', requireAuth(['owner', 'admin']), async (c) => {
   const id = c.req.param('id');
   const user = c.get('user');
+  if (!isHQSuperAdmin(user)) {
+    return c.json({ success: false, error: 'Only HQ administrators can deactivate franchise locations' }, 403);
+  }
   const db = (c.env.AURA_DB ?? (c.env as Record<string, unknown>).DB) as import('@cloudflare/workers-types').D1Database;
   const targetTenant = resolveFranchiseTargetTenant(c, user);
 
