@@ -22,7 +22,7 @@ authRoutes.use('/api/auth/*', async (c, next) => {
   if (PUBLIC_AUTH_PATHS.has(normalizedPath)) {
     return next();
   }
-  return requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin', 'waiter', 'kitchen', 'barista', 'chef', 'cashier', 'shipper', 'customer'])(c, next);
+  return requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin', 'waiter', 'phuc_vu', 'kitchen', 'barista', 'chef', 'bep', 'cashier', 'shipper', 'rider', 'customer'])(c, next);
 });
 
 // Register all handler groups

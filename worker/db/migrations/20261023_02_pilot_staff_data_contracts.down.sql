@@ -2,6 +2,7 @@
 -- Reverses only the objects this migration introduced. Shared objects stay owned by the
 -- migration that created them. Every drop is guarded, so a partial or repeated rollback
 -- is safe.
+PRAGMA foreign_keys = OFF;
 DROP INDEX IF EXISTS idx_customers_tenant;
 DROP INDEX IF EXISTS idx_contact_tenant_classification_phone;
 DROP INDEX IF EXISTS idx_recruitment_tenant_created;
@@ -49,11 +50,10 @@ CREATE TABLE IF NOT EXISTS _rb_customers (
     referral_code TEXT,
     referred_by TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, signup_bonus_claimed INTEGER DEFAULT 0, last_expiry_warning_at TEXT, cashback_balance REAL DEFAULT 0, visit_count INTEGER DEFAULT 0, last_ip TEXT, tax_id TEXT, erpnext_id TEXT, sync_status TEXT DEFAULT 'pending', erpnext_last_synced TEXT, auth_version INTEGER NOT NULL DEFAULT 1, anonymized_at TEXT,
-  UNIQUE(email),
-  UNIQUE(phone)
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, signup_bonus_claimed INTEGER DEFAULT 0, last_expiry_warning_at TEXT, cashback_balance REAL DEFAULT 0, visit_count INTEGER DEFAULT 0, last_ip TEXT, tax_id TEXT, erpnext_id TEXT, sync_status TEXT DEFAULT 'pending', erpnext_last_synced TEXT, auth_version INTEGER NOT NULL DEFAULT 1, anonymized_at TEXT
 );
 INSERT INTO _rb_customers (id, email, name, phone, tier, loyalty_points, lifetime_points, loyalty_tier, total_spent, total_orders, date_of_birth, birthday, notes, zalo, source, capture_source, marketing_consent, consent_marketing, consent_analytics, consent_timestamp, verified_at, first_visit_at, last_visit_at, referral_code, referred_by, created_at, updated_at, signup_bonus_claimed, last_expiry_warning_at, cashback_balance, visit_count, last_ip, tax_id, erpnext_id, sync_status, erpnext_last_synced, auth_version, anonymized_at) SELECT id, email, name, phone, tier, loyalty_points, lifetime_points, loyalty_tier, total_spent, total_orders, date_of_birth, birthday, notes, zalo, source, capture_source, marketing_consent, consent_marketing, consent_analytics, consent_timestamp, verified_at, first_visit_at, last_visit_at, referral_code, referred_by, created_at, updated_at, signup_bonus_claimed, last_expiry_warning_at, cashback_balance, visit_count, last_ip, tax_id, erpnext_id, sync_status, erpnext_last_synced, auth_version, anonymized_at FROM customers;
 DROP TABLE IF EXISTS customers;
 ALTER TABLE _rb_customers RENAME TO customers;
 DROP TABLE IF EXISTS resource_creation_requests;
+PRAGMA foreign_keys = ON;

@@ -1,4 +1,5 @@
 -- Multi-Tenant & Franchise Rollback Schema
+PRAGMA foreign_keys = OFF;
 DROP INDEX IF EXISTS idx_orders_tenant_created;
 DROP INDEX IF EXISTS idx_orders_tenant_status;
 DROP INDEX IF EXISTS idx_cafe_tables_tenant_num;
@@ -34,8 +35,7 @@ CREATE TABLE IF NOT EXISTS _rb_inventory_items (
   supplier_id TEXT,
   unit_cost REAL DEFAULT 0,
   is_active INTEGER DEFAULT 1,
-  last_restocked_at TEXT,
-  UNIQUE(sku)
+  last_restocked_at TEXT
 );
 INSERT INTO _rb_inventory_items (id, sku, name, name_en, category, unit, current_stock, min_stock, max_stock, cost_per_unit, supplier, active, created_at, updated_at, reorder_point, location, expiry_date, supplier_id, unit_cost, is_active, last_restocked_at) SELECT id, sku, name, name_en, category, unit, current_stock, min_stock, max_stock, cost_per_unit, supplier, active, created_at, updated_at, reorder_point, location, expiry_date, supplier_id, unit_cost, is_active, last_restocked_at FROM inventory_items;
 DROP TABLE IF EXISTS inventory_items;
@@ -45,3 +45,4 @@ DROP INDEX IF EXISTS idx_orders_tenant_shipper_status;
 DROP INDEX IF EXISTS idx_orders_tenant_session;
 ALTER TABLE orders DROP COLUMN tenant_id;
 DROP TABLE IF EXISTS franchise_locations;
+PRAGMA foreign_keys = ON;

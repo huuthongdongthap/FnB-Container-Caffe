@@ -4,11 +4,14 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import { hashOrderToken } from '@aura/domain-order';
 import { app } from '../../index';
 import { generateJWT } from '../../lib/jwt';
 import { createMockEnv, createMockDB, isStaffAccountLookup } from '../test-utils';
 
 const TEST_SECRET = 'test-jwt-secret-at-least-16-chars';
+const GUEST_ORDER_TOKEN = 'guest-order-token-123';
+const GUEST_ORDER_TOKEN_HASH_PROMISE = hashOrderToken(GUEST_ORDER_TOKEN);
 
 /**
  * The account rows the request-time session gate reads behind each staff token.
@@ -48,7 +51,7 @@ function makeTestEnv() {
           return { id: 'prod-1', name: 'Cafe Sua Da', price: 35000, is_available: 1, available: 1 };
         }
         if (_sql.includes('FROM orders')) {
-          return { id: 'ORD-123', status: 'pending', total: 50000, customer_name: 'Guest', items: '[]' };
+          return { id: 'ORD-123', status: 'pending', total: 50000, customer_name: 'Guest', items: '[]', guest_token_hash: await GUEST_ORDER_TOKEN_HASH_PROMISE };
         }
         return null;
       },
@@ -129,7 +132,7 @@ describe('Canonical Unified Orders Router (/api/orders)', () => {
   it('routes GET /api/orders/:id/events to the SSE stream for a guest order', async () => {
     const env = makeTestEnv();
     const res = await app.fetch(
-      new Request('https://test.aura/api/orders/ORD-123/events'),
+      new Request(`https://test.aura/api/orders/ORD-123/events?order_token=${GUEST_ORDER_TOKEN}`),
       env
     );
     expect(res.status).toBe(200);

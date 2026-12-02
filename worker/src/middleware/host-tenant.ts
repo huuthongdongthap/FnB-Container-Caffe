@@ -91,22 +91,21 @@ export const hostTenantMiddleware: MiddlewareHandler<{
   }
 
   // 3. Explicit slug header or query param for /s/:slug SPA API calls
-  const explicitSlug = (
+  const rawExplicitSlug = (
     c.req.header('x-tenant-slug') ||
     c.req.header('X-Tenant-Slug') ||
     c.req.query('store') ||
     c.req.query('slug') ||
     ''
-  )
-    .trim()
-    .toLowerCase();
+  ).trim();
+  const explicitSlugLower = rawExplicitSlug.toLowerCase();
 
-  if (explicitSlug && explicitSlug !== 'default' && explicitSlug !== 'hq' && explicitSlug !== '*') {
+  if (rawExplicitSlug && explicitSlugLower !== 'default' && explicitSlugLower !== 'hq' && rawExplicitSlug !== '*') {
     let slugMatch: { id: string; slug: string } | null = null;
     try {
       slugMatch = await db
         .prepare(`SELECT id, slug FROM saas_tenants WHERE LOWER(slug) = ? OR id = ? LIMIT 1`)
-        .bind(explicitSlug, explicitSlug)
+        .bind(explicitSlugLower, rawExplicitSlug)
         .first<{ id: string; slug: string }>();
     } catch {
       slugMatch = null;
@@ -114,6 +113,7 @@ export const hostTenantMiddleware: MiddlewareHandler<{
 
     if (slugMatch?.id) {
       c.set('hostTenantId', slugMatch.id);
+      c.set('tenantId', slugMatch.id);
       c.set('resolvedTenantSlug', slugMatch.slug);
     }
   }

@@ -80,18 +80,30 @@ export async function registerStaff(
       }
     }
 
+    const rawEffectiveTenant = isHqAdmin ? (requestedTenant || rawActorTenant) : actorTenant;
+    const effectiveTenantId =
+      !rawEffectiveTenant || rawEffectiveTenant === '*' || rawEffectiveTenant.toLowerCase() === 'hq'
+        ? resolvePilotStore(env as unknown as Env)
+        : rawEffectiveTenant;
+
     const authKV = env.AUTH_KV as import('@cloudflare/workers-types').KVNamespace | undefined;
-    const existingUser = authKV
-      ? ((await authKV.get(`user:${email}`)) || (rawEmail !== email ? await authKV.get(`user:${rawEmail}`) : null))
+    const db = (env as unknown as Env).AURA_DB;
+    const existingInTenantDb = db?.prepare
+      ? await db
+          .prepare("SELECT id FROM users WHERE lower(email) = lower(?) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1")
+          .bind(email, effectiveTenantId)
+          .first()
+          .catch(() => null)
       : null;
-    if (existingUser) {
+    const existingTenantKv = authKV
+      ? await authKV.get(`user:${effectiveTenantId}:${email}`)
+      : null;
+    if (existingInTenantDb || existingTenantKv) {
       return errorResponse('Email đã được đăng ký', 409);
     }
 
-    const effectiveTargetTenant = isHqAdmin ? (requestedTenant || actorTenant || 'default') : actorTenant;
-    const db = (env as unknown as Env).AURA_DB;
     if (db) {
-      const staffLimitCheck = await assertTenantResourceLimit(db, effectiveTargetTenant, 'staff');
+      const staffLimitCheck = await assertTenantResourceLimit(db, effectiveTenantId, 'staff');
       if (!staffLimitCheck.allowed) {
         return jsonResponse(
           {
@@ -112,11 +124,15 @@ export async function registerStaff(
       'manager',
       'supervisor',
       'waiter',
+      'phuc_vu',
       'staff',
       'kitchen',
       'barista',
       'chef',
+      'bep',
       'cashier',
+      'shipper',
+      'rider',
       'admin',
     ]);
     const assignedRole = allowedStaffRoles.has(normalizedRoleInput)
@@ -125,11 +141,6 @@ export async function registerStaff(
     if (assignedRole === 'admin' && session.account.role !== 'admin') {
       return errorResponse('Không đủ quyền tạo tài khoản admin', 403);
     }
-    const rawEffectiveTenant = isHqAdmin ? (requestedTenant || rawActorTenant) : actorTenant;
-    const effectiveTenantId =
-      !rawEffectiveTenant || rawEffectiveTenant === '*' || rawEffectiveTenant.toLowerCase() === 'hq'
-        ? resolvePilotStore(env as unknown as Env)
-        : rawEffectiveTenant;
     const now = new Date().toISOString();
 
     const user = {

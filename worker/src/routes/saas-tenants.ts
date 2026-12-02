@@ -204,6 +204,9 @@ export function createTenantRoutes() {
     const rawName = typeof body.name === 'string' && body.name.trim().length ? body.name.trim() : `OPC ${new Date().toLocaleDateString('vi-VN')}`;
     const rawSlug = typeof body.slug === 'string' && body.slug.trim().length ? generateSlug(body.slug.trim()) : '';
     const slug = (rawSlug || generateSlug(rawName)).slice(0, 60);
+    if (RESERVED_SLUGS.has(slug.toLowerCase())) {
+      return c.json({ ok: false, error: 'reserved_slug' } as const, 400);
+    }
 
     try {
       const db = c.env.AURA_DB as unknown as {
@@ -448,19 +451,62 @@ export function createTenantRoutes() {
              WHERE EXISTS (SELECT 1 FROM saas_tenants WHERE id = ?)`
           )
           .bind(`sub_${id}`, id, 'BASIC', 'trial', trialEnds, trialEnds, now, now, id);
-        const userUpsertStmt = db
-          .prepare(
-            `INSERT INTO users (id, name, phone, role, tenant_id, is_active, auth_version, updated_at)
-             SELECT ?, ?, ?, 'owner', ?, 1, 1, ?
-             WHERE EXISTS (SELECT 1 FROM saas_tenants WHERE id = ?)
-             ON CONFLICT(id) DO UPDATE SET
-               tenant_id = excluded.tenant_id,
-               role = excluded.role,
-               is_active = COALESCE(users.is_active, 1),
-               auth_version = COALESCE(users.auth_version, 1) + 1,
-               updated_at = excluded.updated_at`
-          )
-          .bind(ownerUserId, ownerName, ownerPhone, id, now, id);
+        const ownerEmail = typeof currentUser.email === 'string' ? currentUser.email.trim().toLowerCase() : '';
+        let existingPasswordHash: string | null = null;
+        let kvOwnerRecord: Record<string, unknown> | null = null;
+        if (ownerEmail && c.env.AUTH_KV?.get) {
+          const rawKvUser = await c.env.AUTH_KV.get(`user:${ownerEmail}`).catch(() => null);
+          if (rawKvUser) {
+            try {
+              kvOwnerRecord = JSON.parse(rawKvUser) as Record<string, unknown>;
+              const kvHash = kvOwnerRecord.password || kvOwnerRecord.password_hash;
+              if (typeof kvHash === 'string' && kvHash.trim()) {
+                existingPasswordHash = kvHash.trim();
+              }
+            } catch {
+              // ignore malformed KV user record
+            }
+          }
+        }
+        if (!existingPasswordHash) {
+          const existingDbUser = await db
+            .prepare('SELECT password_hash FROM users WHERE id = ? LIMIT 1')
+            .bind(ownerUserId)
+            .first<{ password_hash?: string | null }>()
+            .catch(() => null);
+          if (existingDbUser?.password_hash) {
+            existingPasswordHash = existingDbUser.password_hash;
+          }
+        }
+
+        const userUpsertStmt = existingPasswordHash
+          ? db
+              .prepare(
+                `INSERT INTO users (id, name, phone, password_hash, role, tenant_id, is_active, auth_version, updated_at)
+                 SELECT ?, ?, ?, ?, 'owner', ?, 1, 1, ?
+                 WHERE EXISTS (SELECT 1 FROM saas_tenants WHERE id = ?)
+                 ON CONFLICT(id) DO UPDATE SET
+                   password_hash = COALESCE(NULLIF(excluded.password_hash, ''), users.password_hash),
+                   tenant_id = excluded.tenant_id,
+                   role = excluded.role,
+                   is_active = COALESCE(users.is_active, 1),
+                   auth_version = COALESCE(users.auth_version, 1) + 1,
+                   updated_at = excluded.updated_at`
+              )
+              .bind(ownerUserId, ownerName, ownerPhone, existingPasswordHash, id, now, id)
+          : db
+              .prepare(
+                `INSERT INTO users (id, name, phone, role, tenant_id, is_active, auth_version, updated_at)
+                 SELECT ?, ?, ?, 'owner', ?, 1, 1, ?
+                 WHERE EXISTS (SELECT 1 FROM saas_tenants WHERE id = ?)
+                 ON CONFLICT(id) DO UPDATE SET
+                   tenant_id = excluded.tenant_id,
+                   role = excluded.role,
+                   is_active = COALESCE(users.is_active, 1),
+                   auth_version = COALESCE(users.auth_version, 1) + 1,
+                   updated_at = excluded.updated_at`
+              )
+              .bind(ownerUserId, ownerName, ownerPhone, id, now, id);
 
         if (typeof db.batch === 'function') {
           const batchRes = await db.batch([tenantStmt, subscriptionStmt, userUpsertStmt]);
@@ -469,6 +515,34 @@ export function createTenantRoutes() {
           tenantInsertResult = await tenantStmt.run();
           await subscriptionStmt.run();
           await userUpsertStmt.run();
+        }
+
+        if (ownerEmail) {
+          await db
+            .prepare(
+              `INSERT INTO staff_login_identities (email, staff_id) VALUES (lower(?), ?)
+               ON CONFLICT(staff_id) DO UPDATE SET email = excluded.email`
+            )
+            .bind(ownerEmail, ownerUserId)
+            .run()
+            .catch(() => {});
+          if (c.env.AUTH_KV?.put) {
+            const updatedKvUser: Record<string, unknown> = {
+              ...(kvOwnerRecord || {}),
+              id: ownerUserId,
+              email: ownerEmail,
+              name: ownerName,
+              phone: ownerPhone || '',
+              ...(existingPasswordHash ? { password: existingPasswordHash, password_hash: existingPasswordHash } : {}),
+              role: 'owner',
+              tenant_id: id,
+              is_active: 1,
+              auth_version: Number(kvOwnerRecord?.auth_version || 1) + 1,
+              updated_at: now,
+            };
+            await c.env.AUTH_KV.put(`user:${ownerEmail}`, JSON.stringify(updatedKvUser)).catch(() => {});
+            await c.env.AUTH_KV.put(`user:${ownerUserId}`, JSON.stringify(updatedKvUser)).catch(() => {});
+          }
         }
       }
 

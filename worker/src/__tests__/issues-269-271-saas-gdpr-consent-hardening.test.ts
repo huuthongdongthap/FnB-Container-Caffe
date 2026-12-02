@@ -1434,6 +1434,7 @@ exit 1
         env: {
           ...process.env,
           PATH: `${binDir}:${process.env.PATH}`,
+          BACKUP_OUTPUT_DIR: path.join(tmpDir, 'backups'),
           D1_BACKUP_ENCRYPTION_KEY: 'super-secret-backup-key-for-test',
         },
       });
@@ -1466,6 +1467,7 @@ exit 0
         env: {
           ...process.env,
           PATH: `${binDir}:${process.env.PATH}`,
+          BACKUP_OUTPUT_DIR: path.join(tmpDir, 'backups'),
           D1_BACKUP_ENCRYPTION_KEY: testKey,
         },
       });
@@ -1491,6 +1493,7 @@ exit 0
         env: {
           ...envWithoutKey,
           PATH: `${binDir}:${process.env.PATH}`,
+          BACKUP_OUTPUT_DIR: path.join(tmpDir, 'backups'),
         },
       });
       expect(plaintextLocal.status, plaintextLocal.stderr).toBe(0);

@@ -7,7 +7,10 @@ import { fileURLToPath } from 'node:url';
 const approved = new Map([
   ['20261115_01_tenant_unique_constraints_and_indexes.sql', 'd516b03f7f9bee8717839ac8ac5bbb1d95f925fdad5d6dcfb54a81980c70e244'],
   ['20261118_01_orders_loyalty_points_redeemed.sql', '88c78d8c1b33b5d3b1e141b4365c34ea4ea915ffd10f92c27a6aa7a1105e0244'],
+  ['20261127_01_reservations_customer_id_and_waitlist.sql', 'ecf7b5b9068c92fa7c92887f4b3206432e5d754d90b4ca6e291fd872cc4139b2'],
   ['20261127_02_audit_logs_immutability_triggers.sql', '5a57ab114d2068157a4ee35b226aa07f6c2227d1bec45121ae464d86fcdf5775'],
+  ['20261128_01_restore_subscriptions_triggers.sql', '5d1c260c9afcdd87a9aaba45e5a8514456cde0b15c7e4dbb53cdeb55612e74a5'],
+  ['20261128_02_inventory_guards_indexes_and_bom_cost_fix.sql', '102e3f0e97827c6f9c7d6d321278a9bc28beadbe7659769b8ef63df2a614fe9a'],
 ]);
 
 const STATEMENT_PATTERN = /^(?:CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\b[\s\S]*?\bEND;|DROP\s+TRIGGER\s+IF\s+EXISTS\s+\w+;|(?:CREATE|ALTER) [^;]+;)/gm;

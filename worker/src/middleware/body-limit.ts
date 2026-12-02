@@ -20,6 +20,9 @@ export const AUTH_BODY_LIMIT = 10 * 1024;
 /** A single payout/charge-back callback from a payment gateway. */
 export const PAYMENT_BODY_LIMIT = 256 * 1024;
 
+/** Default ceiling for all other POST/PUT/PATCH routes. */
+export const DEFAULT_BODY_LIMIT = 512 * 1024;
+
 function limit(maxSize: number): MiddlewareHandler {
   return bodyLimit({
     maxSize,
@@ -34,3 +37,4 @@ function limit(maxSize: number): MiddlewareHandler {
 export const orderBodyLimit = () => limit(ORDER_BODY_LIMIT);
 export const authBodyLimit = () => limit(AUTH_BODY_LIMIT);
 export const paymentBodyLimit = () => limit(PAYMENT_BODY_LIMIT);
+export const defaultBodyLimit = () => limit(DEFAULT_BODY_LIMIT);

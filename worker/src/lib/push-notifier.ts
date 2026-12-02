@@ -39,7 +39,7 @@ export async function sendPushToUser(
         .prepare(
           `SELECT endpoint, auth_key, p256dh_key
            FROM push_subscriptions
-           WHERE user_id = ?
+           WHERE customer_id = ?
              AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
         )
         .bind(userId, normTenant)
@@ -51,7 +51,7 @@ export async function sendPushToUser(
           .prepare(
             `SELECT endpoint, auth_key, p256dh_key
              FROM push_subscriptions
-             WHERE user_id = ?`
+             WHERE customer_id = ?`
           )
           .bind(userId)
           .all<{ endpoint: string; auth_key: string; p256dh_key: string }>();
@@ -65,7 +65,7 @@ export async function sendPushToUser(
       .prepare(
         `SELECT endpoint, auth_key, p256dh_key
          FROM push_subscriptions
-         WHERE user_id = ?`
+         WHERE customer_id = ?`
       )
       .bind(userId)
       .all<{ endpoint: string; auth_key: string; p256dh_key: string }>();

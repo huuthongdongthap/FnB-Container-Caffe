@@ -71,6 +71,7 @@ export const errorHandler: ErrorHandler<{ Bindings: Env }> = (err, c) => {
   }
 
   // 3. Unhandled Exceptions / Infrastructure Failures
+  // Never spoof 4xx or leak raw internal error messages from unhandled exceptions.
   const classified = classifyError(err, 500);
   const errMsg = err instanceof Error ? err.message : String(err);
 
@@ -85,9 +86,9 @@ export const errorHandler: ErrorHandler<{ Bindings: Env }> = (err, c) => {
 
   return c.json({
     success: false,
-    error: classified.category === 'infrastructure' ? 'Internal server error' : errMsg,
-    code: classified.code,
+    error: 'Internal server error',
+    code: 'INTERNAL_SERVER_ERROR',
     correlationId,
     detail: 'Đã xảy ra lỗi, vui lòng thử lại hoặc liên hệ hỗ trợ với mã tra cứu trên'
-  }, classified.statusCode as ContentfulStatusCode);
+  }, 500);
 };

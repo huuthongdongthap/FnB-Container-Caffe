@@ -44,9 +44,15 @@ async function revokeSessionInD1(env: Record<string, unknown>, payload: Record<s
           .bind(accountId)
           .first<{ auth_version?: number | null }>()
           .catch(() => null);
-        const nextVer = Number(row?.auth_version) > 1
-          ? Number(row?.auth_version)
-          : Math.max(2, Number(payload.authVersion || 1) + 1);
+        const existingKvRaw = kv.get ? await kv.get(`cust_auth_ver:${accountId}`).catch(() => null) : null;
+        const existingKvVer = existingKvRaw ? Number(existingKvRaw) : 0;
+        const d1Ver = Number(row?.auth_version) || 0;
+        const tokenNextVer = Math.max(2, Number(payload.authVersion || 1) + 1);
+        const nextVer = Math.max(
+          tokenNextVer,
+          Number.isFinite(d1Ver) ? d1Ver : 0,
+          Number.isFinite(existingKvVer) ? existingKvVer : 0
+        );
         await kv.put(`cust_auth_ver:${accountId}`, String(nextVer));
       } catch (kvErr) {
         log.warn('Logout KV cust_auth_ver sync failed:', { message: (kvErr as Error).message });
@@ -70,12 +76,21 @@ export async function logoutUser(request: Request, env: Record<string, unknown>)
     }
 
     const payload = await verifyJWT(token, env.JWT_SECRET as string);
-    if (payload?.exp) {
-      const ttl = Math.max(1, payload.exp - Math.floor(Date.now() / 1000));
-      const authKV = env.AUTH_KV as import('@cloudflare/workers-types').KVNamespace;
-      await authKV.put(`revoked:${token}`, '1', { expirationTtl: ttl });
+    // Always revoke session in D1 independently of KV blacklist
+    if (payload) {
+      await revokeSessionInD1(env, payload as unknown as Record<string, unknown>);
     }
-    if (payload) await revokeSessionInD1(env, payload as unknown as Record<string, unknown>);
+    if (payload?.exp) {
+      const ttl = Math.max(60, payload.exp - Math.floor(Date.now() / 1000));
+      const authKV = env.AUTH_KV as import('@cloudflare/workers-types').KVNamespace | undefined;
+      if (authKV?.put) {
+        try {
+          await authKV.put(`revoked:${token}`, '1', { expirationTtl: ttl });
+        } catch (kvErr) {
+          log.warn('Logout KV blacklist put failed:', { message: (kvErr as Error).message });
+        }
+      }
+    }
 
     // Clear the session cookie set at login (Max-Age=0 expires it immediately).
     return jsonResponse({

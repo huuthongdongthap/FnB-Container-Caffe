@@ -84,8 +84,22 @@ export async function resetPassword(request: Request, env: Record<string, unknow
         if (env.AURA_DB) {
           const db = env.AURA_DB as import('@cloudflare/workers-types').D1Database;
           await db
-            .prepare('UPDATE users SET password_hash = ?, auth_version = ?, updated_at = ? WHERE id = ?')
-            .bind(user.password, nextVersion, user.updated_at, user.id)
+            .prepare(
+              "UPDATE users SET password_hash = ?, auth_version = ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+            )
+            .bind(user.password, nextVersion, user.updated_at, user.id, resolvedCustomerTenant || 'default')
+            .run()
+            .catch(async () => {
+              await db
+                .prepare('UPDATE users SET password_hash = ?, auth_version = ?, updated_at = ? WHERE id = ?')
+                .bind(user.password, nextVersion, user.updated_at, user.id)
+                .run();
+            });
+          await db
+            .prepare(
+              "UPDATE customers SET auth_version = MAX(COALESCE(auth_version, 1) + 1, ?), updated_at = ? WHERE (id = ? OR lower(email) = lower(?)) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+            )
+            .bind(nextVersion, user.updated_at, user.id, email, resolvedCustomerTenant || 'default')
             .run()
             .catch(() => {});
           if (!resolvedCustomerTenant) {

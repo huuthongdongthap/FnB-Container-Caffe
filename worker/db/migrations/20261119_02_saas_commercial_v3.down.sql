@@ -1,4 +1,5 @@
 -- Down Migration: 20261119_02_saas_commercial_v3.down.sql
+PRAGMA foreign_keys = OFF;
 
 DROP INDEX IF EXISTS idx_saas_audit_logs_created;
 DROP INDEX IF EXISTS idx_saas_audit_logs_tenant;
@@ -63,10 +64,9 @@ CREATE TABLE IF NOT EXISTS _rb_tier_configs (
   expiry_days INTEGER DEFAULT 90,
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT (datetime('now')),
-  updated_at TEXT DEFAULT (datetime('now')),
-  PRIMARY KEY (tier)
+  updated_at TEXT DEFAULT (datetime('now'))
 );
-INSERT INTO _rb_tier_configs (tier, tier_name, min_points, cashback_rate, multiplier, point_multiplier, points_multiplier, birthday_discount, benefits, perks, color, display_name_vi, min_spent_vnd, max_spent_vnd, expiry_days, sort_order, created_at, updated_at) SELECT tier, tier_name, min_points, cashback_rate, multiplier, point_multiplier, points_multiplier, birthday_discount, benefits, perks, color, display_name_vi, min_spent_vnd, max_spent_vnd, expiry_days, sort_order, created_at, updated_at FROM tier_configs;
+INSERT OR IGNORE INTO _rb_tier_configs (tier, tier_name, min_points, cashback_rate, multiplier, point_multiplier, points_multiplier, birthday_discount, benefits, perks, color, display_name_vi, min_spent_vnd, max_spent_vnd, expiry_days, sort_order, created_at, updated_at) SELECT tier, tier_name, min_points, cashback_rate, multiplier, point_multiplier, points_multiplier, birthday_discount, benefits, perks, color, display_name_vi, min_spent_vnd, max_spent_vnd, expiry_days, sort_order, created_at, updated_at FROM tier_configs;
 DROP TABLE IF EXISTS tier_configs;
 ALTER TABLE _rb_tier_configs RENAME TO tier_configs;
 DROP INDEX IF EXISTS idx_ti_menu_cache_tenant_id;
@@ -96,10 +96,9 @@ CREATE TABLE IF NOT EXISTS _rb_subscription_plans (
   is_active INTEGER DEFAULT 1,
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT (datetime('now')),
-  updated_at TEXT DEFAULT (datetime('now')),
-  UNIQUE(slug)
+  updated_at TEXT DEFAULT (datetime('now'))
 );
-INSERT INTO _rb_subscription_plans (id, name, slug, description, container_size, monthly_price_vnd, deposit_vnd, features, max_occupants, is_popular, is_active, sort_order, created_at, updated_at) SELECT id, name, slug, description, container_size, monthly_price_vnd, deposit_vnd, features, max_occupants, is_popular, is_active, sort_order, created_at, updated_at FROM subscription_plans;
+INSERT OR IGNORE INTO _rb_subscription_plans (id, name, slug, description, container_size, monthly_price_vnd, deposit_vnd, features, max_occupants, is_popular, is_active, sort_order, created_at, updated_at) SELECT id, name, slug, description, container_size, monthly_price_vnd, deposit_vnd, features, max_occupants, is_popular, is_active, sort_order, created_at, updated_at FROM subscription_plans;
 DROP TABLE IF EXISTS subscription_plans;
 ALTER TABLE _rb_subscription_plans RENAME TO subscription_plans;
 DROP INDEX IF EXISTS idx_subscription_invoices_tenant_id;
@@ -119,10 +118,9 @@ CREATE TABLE IF NOT EXISTS _rb_subscription_invoices (
   payment_method TEXT,
   payment_ref TEXT,
   created_at TEXT DEFAULT (datetime('now')),
-  updated_at TEXT DEFAULT (datetime('now')),
-  UNIQUE(invoice_number)
+  updated_at TEXT DEFAULT (datetime('now'))
 );
-INSERT INTO _rb_subscription_invoices (id, subscription_id, amount_vnd, currency, status, period_start, period_end, invoice_number, paid_at, payment_method, payment_ref, created_at, updated_at) SELECT id, subscription_id, amount_vnd, currency, status, period_start, period_end, invoice_number, paid_at, payment_method, payment_ref, created_at, updated_at FROM subscription_invoices;
+INSERT OR IGNORE INTO _rb_subscription_invoices (id, subscription_id, amount_vnd, currency, status, period_start, period_end, invoice_number, paid_at, payment_method, payment_ref, created_at, updated_at) SELECT id, subscription_id, amount_vnd, currency, status, period_start, period_end, invoice_number, paid_at, payment_method, payment_ref, created_at, updated_at FROM subscription_invoices;
 DROP TABLE IF EXISTS subscription_invoices;
 ALTER TABLE _rb_subscription_invoices RENAME TO subscription_invoices;
 DROP INDEX IF EXISTS idx_stock_movements_tenant_id;
@@ -172,10 +170,9 @@ CREATE TABLE IF NOT EXISTS _rb_purchase_orders (
   received_at TEXT,
   approved_by TEXT,
   received_by TEXT,
-  FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE RESTRICT,
-  UNIQUE(po_number)
+  FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE RESTRICT
 );
-INSERT INTO _rb_purchase_orders (id, po_number, supplier_id, order_date, expected_delivery_date, status, subtotal, tax, shipping, total, notes, created_by, created_at, updated_at, expected_date, total_amount, received_date, total_cost, expected_delivery, received_at, approved_by, received_by) SELECT id, po_number, supplier_id, order_date, expected_delivery_date, status, subtotal, tax, shipping, total, notes, created_by, created_at, updated_at, expected_date, total_amount, received_date, total_cost, expected_delivery, received_at, approved_by, received_by FROM purchase_orders;
+INSERT OR IGNORE INTO _rb_purchase_orders (id, po_number, supplier_id, order_date, expected_delivery_date, status, subtotal, tax, shipping, total, notes, created_by, created_at, updated_at, expected_date, total_amount, received_date, total_cost, expected_delivery, received_at, approved_by, received_by) SELECT id, po_number, supplier_id, order_date, expected_delivery_date, status, subtotal, tax, shipping, total, notes, created_by, created_at, updated_at, expected_date, total_amount, received_date, total_cost, expected_delivery, received_at, approved_by, received_by FROM purchase_orders;
 DROP TABLE IF EXISTS purchase_orders;
 ALTER TABLE _rb_purchase_orders RENAME TO purchase_orders;
 DROP INDEX IF EXISTS idx_purchase_order_items_tenant_id;
@@ -227,10 +224,9 @@ CREATE TABLE IF NOT EXISTS _rb_loyalty_tier_configs (
   benefits TEXT DEFAULT '[]',
   color TEXT,
   icon TEXT,
-  updated_at TEXT DEFAULT (datetime('now')),
-  PRIMARY KEY (tier)
+  updated_at TEXT DEFAULT (datetime('now'))
 );
-INSERT INTO _rb_loyalty_tier_configs (tier, name, min_points, max_points, point_multiplier, points_multiplier, discount_percent, birthday_bonus, free_shipping, priority_support, benefits, color, icon, updated_at) SELECT tier, name, min_points, max_points, point_multiplier, points_multiplier, discount_percent, birthday_bonus, free_shipping, priority_support, benefits, color, icon, updated_at FROM loyalty_tier_configs;
+INSERT OR IGNORE INTO _rb_loyalty_tier_configs (tier, name, min_points, max_points, point_multiplier, points_multiplier, discount_percent, birthday_bonus, free_shipping, priority_support, benefits, color, icon, updated_at) SELECT tier, name, min_points, max_points, point_multiplier, points_multiplier, discount_percent, birthday_bonus, free_shipping, priority_support, benefits, color, icon, updated_at FROM loyalty_tier_configs;
 DROP TABLE IF EXISTS loyalty_tier_configs;
 ALTER TABLE _rb_loyalty_tier_configs RENAME TO loyalty_tier_configs;
 DROP INDEX IF EXISTS idx_loyalty_rewards_tenant_id;
@@ -263,10 +259,9 @@ CREATE TABLE IF NOT EXISTS _rb_ingredients (
   created_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now')),
   supplier_id TEXT,
-  last_restocked_at TEXT,
-  UNIQUE(sku)
+  last_restocked_at TEXT
 );
-INSERT INTO _rb_ingredients (id, name, sku, category, unit, cost_per_unit, current_stock, min_stock, max_stock, is_active, created_at, updated_at, supplier_id, last_restocked_at) SELECT id, name, sku, category, unit, cost_per_unit, current_stock, min_stock, max_stock, is_active, created_at, updated_at, supplier_id, last_restocked_at FROM ingredients;
+INSERT OR IGNORE INTO _rb_ingredients (id, name, sku, category, unit, cost_per_unit, current_stock, min_stock, max_stock, is_active, created_at, updated_at, supplier_id, last_restocked_at) SELECT id, name, sku, category, unit, cost_per_unit, current_stock, min_stock, max_stock, is_active, created_at, updated_at, supplier_id, last_restocked_at FROM ingredients;
 DROP TABLE IF EXISTS ingredients;
 ALTER TABLE _rb_ingredients RENAME TO ingredients;
 DROP INDEX IF EXISTS idx_ha_automation_log_tenant_id;
@@ -315,3 +310,4 @@ DROP INDEX IF EXISTS idx_birthday_redemptions_tenant_id;
 ALTER TABLE birthday_redemptions DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx__metrics_tenant_id;
 ALTER TABLE _metrics DROP COLUMN tenant_id;
+PRAGMA foreign_keys = ON;

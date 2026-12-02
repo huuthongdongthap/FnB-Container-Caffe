@@ -346,41 +346,47 @@ describe('Mautic Contact Sync Bridge', () => {
 
   // ── Test 11: Segment mapping assigns birthday segments ──
   test('syncSegments assigns birthday segment when birthday month matches current month', async () => {
-    mockClient.addContactToSegment.mockResolvedValue(true);
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-07-28T00:00:00.000Z'));
+    try {
+      mockClient.addContactToSegment.mockResolvedValue(true);
 
-    const now = new Date();
-    const currentMonth = String(now.getMonth() + 1).padStart(2, '0');
+      const now = new Date();
+      const currentMonth = String(now.getMonth() + 1).padStart(2, '0');
 
-    const customers = [
-      {
-        phone: '0909000001', name: 'Bday', email: 'bday@test.com',
-        loyalty_tier: 'bronze', last_order_date: '2026-07-28T00:00:00.000Z',
-        birthday: `1990-${currentMonth}-15`,
-      },
-      {
-        phone: '0909000002', name: 'NoBday', email: 'nobday@test.com',
-        loyalty_tier: 'bronze', last_order_date: '2026-07-28T00:00:00.000Z',
-        birthday: `1990-01-10`, // Different month
-      },
-    ];
+      const customers = [
+        {
+          phone: '0909000001', name: 'Bday', email: 'bday@test.com',
+          loyalty_tier: 'bronze', last_order_date: '2026-07-28T00:00:00.000Z',
+          birthday: `1990-${currentMonth}-15`,
+        },
+        {
+          phone: '0909000002', name: 'NoBday', email: 'nobday@test.com',
+          loyalty_tier: 'bronze', last_order_date: '2026-07-28T00:00:00.000Z',
+          birthday: '1990-01-10', // Different month from fixed clock (July)
+        },
+      ];
 
-    const contactIdMap = {
-      'bday@test.com': 301,
-      'nobday@test.com': 302,
-    };
+      const contactIdMap = {
+        'bday@test.com': 301,
+        'nobday@test.com': 302,
+      };
 
-    const env = createDefaultEnv();
+      const env = createDefaultEnv();
 
-    await bridge.syncSegments(env, mockClient, customers, contactIdMap);
+      await bridge.syncSegments(env, mockClient, customers, contactIdMap);
 
-    // Birthday contact gets birthday segment
-    expect(mockClient.addContactToSegment).toHaveBeenCalledWith(301, 20);
-    // Non-birthday-month contact does NOT get birthday segment
-    expect(mockClient.addContactToSegment).not.toHaveBeenCalledWith(302, 20);
+      // Birthday contact gets birthday segment
+      expect(mockClient.addContactToSegment).toHaveBeenCalledWith(301, 20);
+      // Non-birthday-month contact does NOT get birthday segment
+      expect(mockClient.addContactToSegment).not.toHaveBeenCalledWith(302, 20);
 
-    // Each also gets tier + recency segments (301: tier+recency=2, 302: tier+recency=2)
-    // plus birthday = 3 for bday, 2 for nobday = 5 total
-    expect(mockClient.addContactToSegment).toHaveBeenCalledTimes(5);
+      // Each also gets tier + recency segments (301: tier+recency=2, 302: tier+recency=2)
+      // plus birthday = 3 for bday, 2 for nobday = 5 total
+      expect(mockClient.addContactToSegment).toHaveBeenCalledTimes(5);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // ── Test 12: syncSegments skips contacts not in contactIdMap ──

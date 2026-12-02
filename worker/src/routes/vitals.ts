@@ -32,13 +32,11 @@ function resolveVitalsTenantId(
 ): string {
   // Never trust unauthenticated headers, query params, or body.tenant_id on public beacon endpoint
   const user = typeof c.get === 'function' ? (c.get('user') as { tenant_id?: unknown; tenantId?: unknown } | undefined) : undefined;
-  if (!user) {
-    return 'default';
-  }
   const authCandidates: unknown[] = [
-    user.tenant_id,
-    user.tenantId,
+    user?.tenant_id,
+    user?.tenantId,
     typeof c.get === 'function' ? c.get('tenantId') : undefined,
+    typeof c.get === 'function' ? c.get('hostTenantId') : undefined,
   ];
   for (const cand of authCandidates) {
     if (isValidTenantId(cand)) {

@@ -246,7 +246,7 @@ pushRouter.post('/subscribe', async(c) => {
   // Verify customer identity: authenticated caller must match customer_id, unauthenticated requires existing customer
   let callerUser: { id?: string; customerId?: string; role?: string } | undefined =
     c.get('user' as never) as { id?: string; customerId?: string; role?: string } | undefined;
-  if (!callerUser && (c.req.header('Authorization') || c.req.header('authorization'))) {
+  if (!callerUser && (c.req.header('Authorization') || c.req.header('authorization') || c.req.header('Cookie') || c.req.header('cookie'))) {
     try {
       const session = await authenticateRequest(c.req.raw, c.env);
       if (session && 'payload' in session && session.payload) {
@@ -581,7 +581,7 @@ pushRouter.post('/unsubscribe', async(c) => {
       : '';
 
   let callerUser = c.get('user' as never) as { id?: string; customerId?: string; role?: string } | undefined;
-  if (!callerUser && (c.req.header('Authorization') || c.req.header('authorization'))) {
+  if (!callerUser && (c.req.header('Authorization') || c.req.header('authorization') || c.req.header('Cookie') || c.req.header('cookie'))) {
     try {
       const session = await authenticateRequest(c.req.raw, c.env);
       if (session && 'payload' in session && session.payload) {

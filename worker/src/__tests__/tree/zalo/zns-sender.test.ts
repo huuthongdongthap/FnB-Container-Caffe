@@ -207,9 +207,10 @@ describe('sendZNS', () => {
       expect(inserts.length).toBeGreaterThan(0);
       const audit = inserts.find((i: { sql: string }) => i.sql.includes('notification_audit_log'));
       expect(audit).toBeDefined();
-      expect(audit!.binds[0]).toBe('0912345678');
-      expect(audit!.binds[1]).toBe('_test_cfg');
-      expect(audit!.binds[3]).toBe('sent');
+      expect(String(audit!.binds[0])).toMatch(/^nal_/);
+      expect(audit!.binds[1]).toBe('0912345678');
+      expect(audit!.binds[2]).toBe('_test_cfg');
+      expect(audit!.binds[4]).toBe('sent');
     });
 
     it('returns success even when audit insert throws', async() => {
@@ -293,7 +294,7 @@ describe('sendZNS', () => {
       expect(inserts.length).toBeGreaterThan(0);
       const audit = inserts.find((i: { sql: string }) => i.sql.includes('notification_audit_log'));
       expect(audit).toBeDefined();
-      expect(audit!.binds[3]).toBe('failed');
+      expect(audit!.binds[4]).toBe('failed');
     });
   });
 });

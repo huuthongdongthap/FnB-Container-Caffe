@@ -116,13 +116,13 @@ export class AuditLogger {
         try {
           await this.db.prepare(
             `INSERT INTO audit_logs (
-              id, actor_id, actor_name, user_id, action,
+              actor_id, actor_name, user_id, action,
               resource_type, resource_id, entity_type, entity_id,
               operating_unit_id, tenant_id, status, details, metadata,
               correlation_id, ip_address, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).bind(
-            record.id, record.actor_id, record.actor_name, record.user_id, record.action,
+            record.actor_id, record.actor_name, record.user_id, record.action,
             record.resource_type, record.resource_id, record.entity_type, record.entity_id,
             record.operating_unit_id, record.tenant_id, record.status, record.details, record.metadata,
             record.correlation_id, record.ip_address, record.created_at
@@ -134,30 +134,29 @@ export class AuditLogger {
                 actor_id, actor_name, action, resource_type, resource_id, details, ip_address, tenant_id, created_at
               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
             ).bind(
-              entry.actor_id,
-              entry.actor_name,
-              entry.action,
-              entry.resource_type,
-              entry.resource_id ?? null,
-              entry.details ?? record.details,
-              entry.ip_address ?? null,
+              record.actor_id,
+              record.actor_name,
+              record.action,
+              record.resource_type,
+              record.resource_id,
+              record.details,
+              record.ip_address,
               resolvedTenant,
               record.created_at
             ).run();
           } catch {
-            const fallbackDetails = `[tenant:${resolvedTenant}] ${entry.details || ''}`.trim();
             await this.db.prepare(
               `INSERT INTO audit_logs (
                 actor_id, actor_name, action, resource_type, resource_id, details, ip_address, created_at
               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
             ).bind(
-              entry.actor_id,
-              entry.actor_name,
-              entry.action,
-              entry.resource_type,
-              entry.resource_id ?? null,
-              fallbackDetails,
-              entry.ip_address ?? null,
+              record.actor_id,
+              record.actor_name,
+              record.action,
+              record.resource_type,
+              record.resource_id,
+              record.details,
+              record.ip_address,
               record.created_at
             ).run();
           }

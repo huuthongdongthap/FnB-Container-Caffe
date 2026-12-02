@@ -694,10 +694,10 @@ describe('PR-9 regressions (#196, #198, #200)', () => {
     const phoneRes = await app.fetch(
       new Request('http://localhost/api/leads', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-ID': 'sadec_01' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ phone: '+84 901 234 567', source: 'promotions_newsletter' }),
       }),
-      env
+      { ...env, PILOT_TENANT_ID: 'sadec_01' } as unknown as Env
     );
     expect(phoneRes.status).toBe(201);
     const phoneJson = await phoneRes.json() as { success: boolean; data: { phone?: string; tenantId: string } };
@@ -709,10 +709,10 @@ describe('PR-9 regressions (#196, #198, #200)', () => {
     const otherTenantPhoneRes = await app.fetch(
       new Request('http://localhost/api/leads', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-ID': 'caolanh_02' },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ phone: '+84 901 234 567' }),
       }),
-      env
+      { ...env, PILOT_TENANT_ID: 'caolanh_02' } as unknown as Env
     );
     expect(otherTenantPhoneRes.status).toBe(201);
 

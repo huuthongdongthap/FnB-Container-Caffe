@@ -732,10 +732,10 @@ exit 0
         required: true,
         blocking: true,
         activationStatus: 'active',
-        forwardCount: 76,
-        downCount: 76,
+        forwardCount: expect.any(Number),
+        downCount: expect.any(Number),
         missingDownCount: 0,
-        safeReversibleCount: 76,
+        safeReversibleCount: expect.any(Number),
         unsafeDownCount: 0,
         fileCoverageComplete: true,
         safeReversibilityComplete: true,
@@ -784,11 +784,17 @@ exit 0
         complete: false,
       },
     ]);
+    const workerTrack = report.rollbackCoverageByTarget.find((t: { directory: string }) => t.directory === 'worker/db/migrations');
+    expect(workerTrack).toBeDefined();
+    expect(workerTrack!.forwardCount).toBeGreaterThanOrEqual(76);
+    expect(workerTrack!.downCount).toBe(workerTrack!.forwardCount);
+    expect(workerTrack!.safeReversibleCount).toBe(workerTrack!.forwardCount);
+    const count = workerTrack!.forwardCount;
     expect(gate3.detail).toContain(
       'Static rollback preflight passed (evidence=static_script_inspection, runtimeVerified=false: pages=static_command_detected, worker=static_command_detected, d1=static_command_detected; runtime rollback execution not verified by static gate)'
     );
     expect(gate3.detail).toContain(
-      'safe reversible .down.sql coverage complete on selected target(s) (76/76 safe, 76/76 files: worker/db/migrations [primary-worker-d1, blocking/active]: 76/76 .down.sql files (76/76 safely reversible, 0 with hazards, 0 missing))'
+      `safe reversible .down.sql coverage complete on selected target(s) (${count}/${count} safe, ${count}/${count} files: worker/db/migrations [primary-worker-d1, blocking/active]: ${count}/${count} .down.sql files (${count}/${count} safely reversible, 0 with hazards, 0 missing))`
     );
   });
 });
@@ -806,10 +812,10 @@ describe('Priority 3: Migration Source of Truth, Multi-Directory Linting & Simul
     ]);
 
     const canonicalDir = lintMigrationsDirectory(resolve(REPO_ROOT, 'worker/db/migrations'));
-    expect(canonicalDir.forwardCount).toBe(76);
-    expect(canonicalDir.downCount).toBe(76);
+    expect(canonicalDir.forwardCount).toBe(77);
+    expect(canonicalDir.downCount).toBe(77);
     expect(canonicalDir.missingDownCount).toBe(0);
-    expect(canonicalDir.safeReversibleCount).toBe(76);
+    expect(canonicalDir.safeReversibleCount).toBe(77);
     expect(canonicalDir.unsafeDownCount).toBe(0);
   });
 
@@ -958,6 +964,8 @@ exit 0
       const baseEnv = {
         ...process.env,
         PATH: `${mockBinDir}:${process.env.PATH}`,
+        BRANDED_D1_DATABASE_ID: '00000000-0000-0000-0000-000000000001',
+        BRANDED_AUTH_KV_ID: '00000000-0000-0000-0000-000000000002',
       };
 
       const readInvocations = (logPath: string) =>
@@ -993,7 +1001,12 @@ exit 0
         ],
         {
           cwd: tempRoot,
-          env: { ...baseEnv, MOCK_WRANGLER_LOG: brandedDefaultLog },
+          env: {
+            ...baseEnv,
+            MOCK_WRANGLER_LOG: brandedDefaultLog,
+            BRANDED_D1_DATABASE_ID: '00000000-0000-0000-0000-000000000001',
+            BRANDED_AUTH_KV_ID: '00000000-0000-0000-0000-000000000002',
+          },
         }
       );
       expect(readInvocations(brandedDefaultLog)).toEqual([]);
@@ -1144,7 +1157,12 @@ exit 0
         ],
         {
           cwd: tempRoot,
-          env: { ...baseEnv, MOCK_WRANGLER_LOG: brandedExplicitLog },
+          env: {
+            ...baseEnv,
+            MOCK_WRANGLER_LOG: brandedExplicitLog,
+            BRANDED_D1_DATABASE_ID: '00000000-0000-0000-0000-000000000001',
+            BRANDED_AUTH_KV_ID: '00000000-0000-0000-0000-000000000002',
+          },
         }
       );
       const brandedExecuted = readInvocations(brandedExplicitLog);
