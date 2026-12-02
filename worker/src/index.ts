@@ -58,6 +58,20 @@ const DEV_LOCALHOST_ORIGIN_PATTERNS = [
 
 const customDomainCorsCache = new Map<string, { allowed: boolean; expiresAt: number }>();
 const CUSTOM_DOMAIN_CORS_TTL_MS = 60_000;
+const CUSTOM_DOMAIN_CORS_CACHE_MAX_ENTRIES = 500;
+
+function cacheCustomDomainCorsResult(hostname: string, allowed: boolean): void {
+  const now = Date.now();
+  for (const [key, entry] of customDomainCorsCache) {
+    if (entry.expiresAt <= now) customDomainCorsCache.delete(key);
+  }
+  while (customDomainCorsCache.size >= CUSTOM_DOMAIN_CORS_CACHE_MAX_ENTRIES) {
+    const oldestKey = customDomainCorsCache.keys().next().value;
+    if (!oldestKey) break;
+    customDomainCorsCache.delete(oldestKey);
+  }
+  customDomainCorsCache.set(hostname, { allowed, expiresAt: now + CUSTOM_DOMAIN_CORS_TTL_MS });
+}
 
 async function isVerifiedCustomDomainOrigin(origin: string, env: Env | undefined): Promise<boolean> {
   if (!origin.startsWith('https://')) return false;
@@ -76,11 +90,11 @@ async function isVerifiedCustomDomainOrigin(origin: string, env: Env | undefined
   if (!db) return false;
   try {
     const row = await db
-      .prepare("SELECT 1 AS ok FROM tenant_domains WHERE LOWER(domain) = ? AND verified = 1 AND is_active = 1 LIMIT 1")
+      .prepare("SELECT 1 AS ok FROM tenant_domains d JOIN saas_tenants t ON t.id = d.tenant_id WHERE LOWER(d.domain) = ? AND d.status = 'verified' AND t.status IN ('active', 'trial') LIMIT 1")
       .bind(hostname)
       .first<{ ok: number }>();
     const allowed = Boolean(row?.ok);
-    customDomainCorsCache.set(hostname, { allowed, expiresAt: Date.now() + CUSTOM_DOMAIN_CORS_TTL_MS });
+    cacheCustomDomainCorsResult(hostname, allowed);
     return allowed;
   } catch {
     return false;

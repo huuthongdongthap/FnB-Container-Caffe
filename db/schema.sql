@@ -909,7 +909,7 @@ CREATE TABLE IF NOT EXISTS erpnext_sync_logs (
 
 CREATE TABLE IF NOT EXISTS erpnext_mappings (
     tenant_id TEXT NOT NULL DEFAULT 'default',
-  id TEXT PRIMARY KEY,
+  id TEXT NOT NULL,
   local_type TEXT NOT NULL,
   local_id TEXT NOT NULL,
   erpnext_id TEXT,
@@ -917,8 +917,13 @@ CREATE TABLE IF NOT EXISTS erpnext_mappings (
   sync_status TEXT DEFAULT 'pending',
   attempts INTEGER DEFAULT 0,
   last_synced_at TEXT,
-  created_at TEXT DEFAULT (datetime('now'))
-, error_message TEXT, updated_at TEXT, aura_order_id TEXT, erpnext_invoice_id TEXT);
+  created_at TEXT DEFAULT (datetime('now')),
+  error_message TEXT,
+  updated_at TEXT,
+  aura_order_id TEXT,
+  erpnext_invoice_id TEXT,
+  PRIMARY KEY (tenant_id, id)
+);
 
 CREATE TABLE IF NOT EXISTS notification_audit_log (
     tenant_id TEXT NOT NULL DEFAULT 'default',
@@ -972,6 +977,10 @@ CREATE INDEX IF NOT EXISTS idx_mrr_snapshots_tenant_date ON mrr_snapshots(tenant
 CREATE INDEX IF NOT EXISTS idx_erpnext_sync_logs_status ON erpnext_sync_logs(status, retry_count);
 
 CREATE INDEX IF NOT EXISTS idx_erpnext_mappings_local ON erpnext_mappings(local_type, local_id);
+
+CREATE INDEX IF NOT EXISTS idx_erpnext_mappings_tenant_local ON erpnext_mappings(tenant_id, local_type, local_id);
+
+CREATE INDEX IF NOT EXISTS idx_erpnext_mappings_tenant_erpnext ON erpnext_mappings(tenant_id, erpnext_id);
 
 CREATE INDEX IF NOT EXISTS idx_notification_audit_log_channel ON notification_audit_log(channel, created_at);
 
@@ -1888,7 +1897,7 @@ CREATE TABLE IF NOT EXISTS customer_support_interactions ( id TEXT PRIMARY KEY, 
 
 CREATE TABLE IF NOT EXISTS dynamic_pricing_rules ( id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL DEFAULT 'default', name TEXT NOT NULL, rule_type TEXT NOT NULL, discount_percent REAL NOT NULL, target_category TEXT, target_product_id TEXT, min_margin_percent REAL NOT NULL DEFAULT 30.0, days_of_week TEXT NOT NULL DEFAULT '1,2,3,4,5', start_time TEXT NOT NULL, end_time TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')) );
 
-CREATE TABLE IF NOT EXISTS erpnext_product_sync ( tenant_id TEXT NOT NULL DEFAULT 'default', product_id TEXT PRIMARY KEY, erpnext_product_id INTEGER NOT NULL, last_synced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, erpnext_write_date TEXT, cached_stock INTEGER, cached_price REAL, erpnext_item_code TEXT, erpnext_modified TEXT);
+CREATE TABLE IF NOT EXISTS erpnext_product_sync ( tenant_id TEXT NOT NULL DEFAULT 'default', product_id TEXT NOT NULL, erpnext_product_id INTEGER NOT NULL, last_synced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, erpnext_write_date TEXT, cached_stock INTEGER, cached_price REAL, erpnext_item_code TEXT, erpnext_modified TEXT, PRIMARY KEY (tenant_id, product_id));
 
 CREATE TABLE IF NOT EXISTS erpnext_sync_log ( tenant_id TEXT NOT NULL DEFAULT 'default',  id TEXT PRIMARY KEY, method TEXT NOT NULL DEFAULT 'POST', endpoint TEXT NOT NULL, request_body TEXT, response_body TEXT, error TEXT, status TEXT NOT NULL DEFAULT 'pending', retry_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')) );
 
@@ -1936,7 +1945,7 @@ CREATE TABLE IF NOT EXISTS table_qr_codes ( tenant_id TEXT NOT NULL DEFAULT 'def
 
 CREATE TABLE IF NOT EXISTS table_sessions ( tenant_id TEXT NOT NULL DEFAULT 'default', id TEXT PRIMARY KEY, table_id TEXT NOT NULL, customer_id TEXT, customer_name TEXT, customer_phone TEXT, status TEXT NOT NULL DEFAULT 'active', opened_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, closed_at DATETIME, order_count INTEGER NOT NULL DEFAULT 0, total_amount INTEGER NOT NULL DEFAULT 0, notes TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, order_id TEXT, current_order_id TEXT, started_at TEXT, ended_at TEXT);
 
-CREATE TABLE IF NOT EXISTS ti_menu_cache ( tenant_id TEXT NOT NULL DEFAULT 'default',  id TEXT PRIMARY KEY, name TEXT NOT NULL, sku TEXT, price REAL DEFAULT 0, active INTEGER DEFAULT 1, cached_at TEXT DEFAULT (datetime('now')) );
+CREATE TABLE IF NOT EXISTS ti_menu_cache ( tenant_id TEXT NOT NULL DEFAULT 'default',  id TEXT NOT NULL, name TEXT NOT NULL, sku TEXT, price REAL DEFAULT 0, active INTEGER DEFAULT 1, cached_at TEXT DEFAULT (datetime('now')), PRIMARY KEY (tenant_id, id) );
 
 CREATE TABLE IF NOT EXISTS ti_order_bridge ( id TEXT PRIMARY KEY, local_order_id TEXT NOT NULL, ti_order_id TEXT, status TEXT NOT NULL, error TEXT, synced_at TEXT, tenant_id TEXT NOT NULL DEFAULT 'default', created_at TEXT DEFAULT (datetime('now')) );
 
@@ -2183,6 +2192,8 @@ CREATE INDEX IF NOT EXISTS idx_erpnext_mappings_tenant_id ON erpnext_mappings(te
 
 CREATE INDEX IF NOT EXISTS idx_erpnext_product_sync_tenant_id ON erpnext_product_sync(tenant_id);
 
+CREATE INDEX IF NOT EXISTS idx_erpnext_product_sync_tenant_item ON erpnext_product_sync(tenant_id, erpnext_item_code);
+
 CREATE INDEX IF NOT EXISTS idx_erpnext_sync_log_tenant_id ON erpnext_sync_log(tenant_id);
 
 CREATE INDEX IF NOT EXISTS idx_erpnext_sync_logs_tenant_id ON erpnext_sync_logs(tenant_id);
@@ -2284,6 +2295,8 @@ CREATE INDEX IF NOT EXISTS idx_table_qr_codes_tenant_id ON table_qr_codes(tenant
 CREATE INDEX IF NOT EXISTS idx_table_sessions_tenant_id ON table_sessions(tenant_id);
 
 CREATE INDEX IF NOT EXISTS idx_ti_menu_cache_tenant_id ON ti_menu_cache(tenant_id);
+
+CREATE INDEX IF NOT EXISTS idx_ti_menu_cache_tenant_cached_at ON ti_menu_cache(tenant_id, cached_at);
 
 CREATE INDEX IF NOT EXISTS idx_tier_configs_tenant_id ON tier_configs(tenant_id);
 

@@ -79,11 +79,9 @@ export async function sendEmail(env: EmailEnv, opts: SendEmailOpts): Promise<boo
 
       const body = await response.text();
       log.error('resend_error', { status: response.status, body: body.slice(0, 200), to: maskedTo });
-      return false;
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       log.error('resend_network_error', { message, to: maskedTo });
-      return false;
     } finally {
       clearTimeout(timeout);
     }

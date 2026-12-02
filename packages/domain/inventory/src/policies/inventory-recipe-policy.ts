@@ -301,7 +301,6 @@ export async function getCanonicalRecipe(
     : scopedRecipesRaw;
 
   const recipeIds = scopedRecipes.map((r) => r.id).filter(Boolean);
-  const placeholders = recipeIds.map(() => '?').join(', ');
   const chunkArray = <T,>(items: readonly T[], size = 80): T[][] => {
     const chunks: T[][] = [];
     for (let i = 0; i < items.length; i += size) {

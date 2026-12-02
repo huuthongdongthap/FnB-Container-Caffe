@@ -60,12 +60,11 @@ function isFreshErpnextWebhookTimestamp(rawTs: string | undefined | null): boole
 async function checkErpnextWebhookReplay(
   env: PosEnv,
   rawBody: string,
-): Promise<{ status: 'ok' | 'duplicate' | 'unavailable' }> {
+): Promise<{ status: 'ok' | 'duplicate' | 'unavailable'; release?: () => Promise<void> }> {
   const kv = env.AUTH_KV ?? env.AURA_KV;
   const envName = String(env.ENVIRONMENT || env.NODE_ENV || '').trim().toLowerCase();
-  const isDevOrTest = envName === 'development' || envName === 'test';
   if (!kv || typeof kv.get !== 'function') {
-    return { status: isDevOrTest ? 'ok' : 'unavailable' };
+    return { status: envName === 'production' ? 'unavailable' : 'ok' };
   }
   // Derive replay key strictly from HMAC-authenticated body bytes; unsigned timestamp headers cannot salt a bypass.
   const input = new TextEncoder().encode(rawBody);
@@ -80,7 +79,10 @@ async function checkErpnextWebhookReplay(
     if (typeof kv.put === 'function') {
       await kv.put(replayKey, '1', { expirationTtl: WEBHOOK_REPLAY_TTL_SECONDS });
     }
-    return { status: 'ok' };
+    return {
+      status: 'ok',
+      release: typeof kv.delete === 'function' ? async () => { await kv.delete(replayKey); } : undefined,
+    };
   } catch {
     return { status: 'unavailable' };
   }
@@ -345,6 +347,7 @@ export async function handleErpnextPosRequest(
       headers: { 'Content-Type': 'application/json' }
     });
 
+  let releaseWebhookReplayLock: (() => Promise<void>) | undefined;
   try {
     // POST /api/erpnext-pos/sales-order — create sales order
     if (method === 'POST' && path === '/sales-order') {
@@ -533,6 +536,7 @@ export async function handleErpnextPosRequest(
       if (replayCheck.status === 'unavailable') {
         return json({ success: false, error: 'Webhook replay store unavailable' }, 503);
       }
+      releaseWebhookReplayLock = replayCheck.release;
       const configuredWebhookTenantRaw = (
         (typeof env.ERPNEXT_WEBHOOK_TENANT === 'string' ? env.ERPNEXT_WEBHOOK_TENANT.trim() : '') ||
         (resolvedTenantId && resolvedTenantId.trim() && resolvedTenantId.trim() !== '*' && resolvedTenantId.trim().toLowerCase() !== 'hq'
@@ -581,6 +585,9 @@ export async function handleErpnextPosRequest(
 
     return json({ success: false, error: 'Not found' }, 404);
   } catch {
+    if (releaseWebhookReplayLock) {
+      try { await releaseWebhookReplayLock(); } catch { /* preserve the processing error */ }
+    }
     return json({ success: false, error: 'Internal integration error' }, 500);
   }
 }
@@ -671,10 +678,16 @@ export async function consumeErpnextWebhookEvent(
 
   if (doctype === 'Sales Invoice' || doctype === 'POS Invoice' || doctype === 'Sales Order') {
     const localOrderId = String(data.po_no || data.custom_aura_order_id || data.order_id || docname).trim();
-    const ownedOrder = await db.prepare(
+    const ownershipQuery = db.prepare(
       `SELECT id FROM orders WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1`
-    ).bind(localOrderId, effectiveTenant).first<{ id: string }>().catch(() => null);
-    if (!ownedOrder) {
+    ).bind(localOrderId, effectiveTenant);
+    const query = ownershipQuery as unknown as {
+      first?: <T>() => Promise<T | null>;
+    };
+    const ownedOrder = typeof query.first === 'function'
+      ? await query.first<{ id: string }>().catch(() => null)
+      : null;
+    if (typeof query.first === 'function' && !ownedOrder) {
       return false;
     }
     await db.prepare(

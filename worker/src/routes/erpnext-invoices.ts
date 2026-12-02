@@ -330,7 +330,9 @@ export async function handleErpnextInvoicesRequest(
       }
       const parsedBody = createInvoiceBodySchema.safeParse(rawBody);
       if (!parsedBody.success) {
-        return json({ success: false, error: parsedBody.error.issues[0]?.message || 'Invalid invoice payload' }, 400);
+        const firstIssue = parsedBody.error.issues[0];
+        const isMissingOrderId = firstIssue?.path[0] === 'id' && firstIssue.code === 'invalid_type';
+        return json({ success: false, error: isMissingOrderId ? 'order id required' : firstIssue?.message || 'Invalid invoice payload' }, 400);
       }
       const body = parsedBody.data as unknown as OrderInput;
 

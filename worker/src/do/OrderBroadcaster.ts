@@ -237,7 +237,7 @@ export class OrderBroadcaster {
             }
             continue;
           }
-          const isKitchenRole = meta.role === 'kitchen' || meta.role === 'barista';
+          const isKitchenRole = ['kitchen', 'barista', 'bep', 'chef'].includes(String(meta.role || '').toLowerCase());
           try {
             sock.send(isKitchenRole ? kitchenPayloadMsg : staffPayloadMsg);
           } catch {

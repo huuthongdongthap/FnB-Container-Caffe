@@ -2,7 +2,6 @@
 // Patched: payInvoice now routes through NowPayments when configured (Phase 04).
 
 import type { Context } from 'hono';
-import { verify } from 'hono/jwt';
 import type { Env } from '../../types/env';
 import type { InvoiceRecord, SubscriptionRecord, JwtPayload } from './types';
 import { requireAdmin } from './auth-helpers';
@@ -13,13 +12,10 @@ import { createNowPaymentsInvoice } from './nowpayments';
 import { getTenantId, matchesTenantRow } from '../../lib/db';
 import { isHQSuperAdmin } from '../../middleware/tenant';
 import { computeHmacSha256Hex } from '../../lib/tenant-secrets';
+import { authenticateRequest } from '../../lib/staff-session-auth';
 import { verifyJWT } from '../../lib/jwt';
 
 const PAYOS_API_URL = 'https://api-merchant.payos.vn/v2/payment-requests';
-
-function resolveJwtSecret(env: Env | undefined): string {
-  return typeof env?.JWT_SECRET === 'string' ? env.JWT_SECRET.trim() : '';
-}
 
 export async function listInvoices(c: Context<{ Bindings: Env }>) {
   const db = c.env.AURA_DB;
@@ -35,19 +31,11 @@ export async function listInvoices(c: Context<{ Bindings: Env }>) {
 
   if (!authUser && authHeader && authHeader.startsWith('Bearer ')) {
     const token = authHeader.substring(7).trim();
-    const jwtSecret = resolveJwtSecret(c.env);
     let payload: JwtPayload | null = null;
     try {
-      payload = (await verifyJWT(token, c.env?.JWT_SECRET)) as JwtPayload | null;
+      payload = await verifyJWT(token, c.env?.JWT_SECRET ?? '');
     } catch {
       payload = null;
-    }
-    if (!payload && jwtSecret) {
-      try {
-        payload = (await verify(token, jwtSecret, 'HS256')) as unknown as JwtPayload | null;
-      } catch {
-        payload = null;
-      }
     }
     if (payload) {
       const rawPayload = payload as unknown as Record<string, unknown>;
@@ -227,49 +215,43 @@ function isStaleProcessingInvoice(updatedAt: unknown): boolean {
 }
 
 export async function payInvoice(c: Context<{ Bindings: Env }>) {
+  const db = c.env.AURA_DB;
+  const tenantId = getTenantId(c).trim() || 'default';
   const adminErr = await requireAdmin(c);
-  let isAdminCaller = !adminErr;
+  const isAdminCaller = !adminErr;
   let selfServiceUser: { id?: string; sub?: string; customerId?: string; email?: string; role?: string; tenantId?: string; tenant_id?: string } | undefined;
 
   if (adminErr) {
-    if (adminErr.status === 401) {
-      return adminErr;
-    }
+    if (adminErr.status === 401) return adminErr;
     const authHeader = c.req.header('Authorization') || c.req.header('authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return adminErr;
-    }
-    const token = authHeader.substring(7).trim();
-    const jwtSecret = resolveJwtSecret(c.env);
-    let payload: JwtPayload | null = null;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) return adminErr;
+
     try {
-      payload = (await verifyJWT(token, c.env?.JWT_SECRET)) as JwtPayload | null;
-    } catch {
-      payload = null;
-    }
-    if (!payload && jwtSecret) {
-      try {
-        payload = (await verify(token, jwtSecret, 'HS256')) as unknown as JwtPayload;
-      } catch {
-        payload = null;
+      const authenticated = await authenticateRequest(c.req.raw, c.env, { bearerOnly: true });
+      if (!authenticated || 'blocked' in authenticated) {
+        return c.json({ success: false, error: 'Token không hợp lệ' }, 401);
       }
-    }
-    if (!payload) {
+      const payload = authenticated.payload as JwtPayload & {
+        type?: string;
+        tenantId?: string;
+        tenant_id?: string;
+        customerId?: string;
+        email?: string;
+      };
+      if (payload.type !== undefined && payload.type !== 'access') {
+        return c.json({ success: false, error: 'Access token required' }, 401);
+      }
+      const tokenTenant = String(payload.tenantId || payload.tenant_id || 'default').trim() || 'default';
+      const targetIsWildcardOrHq = tenantId === '*' || tenantId.toLowerCase() === 'hq';
+      const callerIsHq = isHQSuperAdmin(payload);
+      if (!targetIsWildcardOrHq && !callerIsHq && tokenTenant !== tenantId) {
+        return c.json({ success: false, error: 'Cross-tenant access denied' }, 403);
+      }
+      selfServiceUser = payload;
+    } catch {
       return c.json({ success: false, error: 'Token không hợp lệ' }, 401);
     }
-    selfServiceUser = payload as unknown as {
-      id?: string;
-      sub?: string;
-      customerId?: string;
-      email?: string;
-      role?: string;
-      tenantId?: string;
-      tenant_id?: string;
-    };
   }
-
-  const db = c.env.AURA_DB;
-  const tenantId = getTenantId(c).trim() || 'default';
   const invoiceId = c.req.param('id')!;
   const rawBody = await c.req.json().catch(() => ({})) as Record<string, unknown>;
   const parsed = payInvoiceSchema.safeParse(rawBody);

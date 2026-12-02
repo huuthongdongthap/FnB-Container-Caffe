@@ -33,6 +33,7 @@ FROM erpnext_product_sync;
 
 DROP TABLE IF EXISTS erpnext_product_sync;
 ALTER TABLE _rb_erpnext_product_sync RENAME TO erpnext_product_sync;
+CREATE INDEX IF NOT EXISTS idx_erpnext_product_sync_tenant_id ON erpnext_product_sync(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_erpnext_product_sync_tenant_item ON erpnext_product_sync(tenant_id, erpnext_item_code);
 
 -- 2. ti_menu_cache -> PRIMARY KEY (tenant_id, id)
@@ -62,6 +63,9 @@ FROM ti_menu_cache;
 
 DROP TABLE IF EXISTS ti_menu_cache;
 ALTER TABLE _rb_ti_menu_cache RENAME TO ti_menu_cache;
+CREATE INDEX IF NOT EXISTS idx_ti_menu_sku ON ti_menu_cache(sku);
+CREATE INDEX IF NOT EXISTS idx_ti_menu_active ON ti_menu_cache(active);
+CREATE INDEX IF NOT EXISTS idx_ti_menu_cache_tenant_id ON ti_menu_cache(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_ti_menu_cache_tenant_cached_at ON ti_menu_cache(tenant_id, cached_at);
 
 -- 3. erpnext_mappings -> PRIMARY KEY (tenant_id, id)
@@ -78,12 +82,15 @@ CREATE TABLE IF NOT EXISTS _rb_erpnext_mappings (
   created_at TEXT DEFAULT (datetime('now')),
   error_message TEXT,
   updated_at TEXT,
+  aura_order_id TEXT,
+  erpnext_invoice_id TEXT,
   PRIMARY KEY (tenant_id, id)
 );
 
 INSERT OR IGNORE INTO _rb_erpnext_mappings (
   tenant_id, id, local_type, local_id, erpnext_id, erpnext_model,
-  sync_status, attempts, last_synced_at, created_at, error_message, updated_at
+  sync_status, attempts, last_synced_at, created_at, error_message, updated_at,
+  aura_order_id, erpnext_invoice_id
 )
 SELECT
   COALESCE(NULLIF(TRIM(tenant_id), ''), 'default'),
@@ -97,10 +104,15 @@ SELECT
   last_synced_at,
   created_at,
   error_message,
-  updated_at
+  updated_at,
+  aura_order_id,
+  erpnext_invoice_id
 FROM erpnext_mappings;
 
 DROP TABLE IF EXISTS erpnext_mappings;
 ALTER TABLE _rb_erpnext_mappings RENAME TO erpnext_mappings;
+CREATE INDEX IF NOT EXISTS idx_erpnext_mappings_local ON erpnext_mappings(local_type, local_id);
+CREATE INDEX IF NOT EXISTS idx_erpnext_mappings_tenant_order ON erpnext_mappings(tenant_id, aura_order_id, sync_status);
+CREATE INDEX IF NOT EXISTS idx_erpnext_mappings_tenant_id ON erpnext_mappings(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_erpnext_mappings_tenant_local ON erpnext_mappings(tenant_id, local_type, local_id);
 CREATE INDEX IF NOT EXISTS idx_erpnext_mappings_tenant_erpnext ON erpnext_mappings(tenant_id, erpnext_id);

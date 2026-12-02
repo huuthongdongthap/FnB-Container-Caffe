@@ -963,6 +963,10 @@ CREATE TABLE IF NOT EXISTS erpnext_mappings (
   attempts INTEGER DEFAULT 0,
   last_synced_at TEXT,
   created_at TEXT DEFAULT (datetime('now')),
+  error_message TEXT,
+  updated_at TEXT,
+  aura_order_id TEXT,
+  erpnext_invoice_id TEXT,
   PRIMARY KEY (tenant_id, id)
 );
 CREATE TABLE IF NOT EXISTS notification_audit_log (
@@ -1005,6 +1009,8 @@ CREATE INDEX IF NOT EXISTS idx_mrr_snapshots_date ON mrr_snapshots(snapshot_date
 CREATE INDEX IF NOT EXISTS idx_mrr_snapshots_tenant_date ON mrr_snapshots(tenant_id, snapshot_date);
 CREATE INDEX IF NOT EXISTS idx_erpnext_sync_logs_status ON erpnext_sync_logs(status, retry_count);
 CREATE INDEX IF NOT EXISTS idx_erpnext_mappings_local ON erpnext_mappings(local_type, local_id);
+CREATE INDEX IF NOT EXISTS idx_erpnext_mappings_tenant_local ON erpnext_mappings(tenant_id, local_type, local_id);
+CREATE INDEX IF NOT EXISTS idx_erpnext_mappings_tenant_erpnext ON erpnext_mappings(tenant_id, erpnext_id);
 CREATE INDEX IF NOT EXISTS idx_notification_audit_log_channel ON notification_audit_log(channel, created_at);
 
 -- =====================================================
@@ -1976,10 +1982,6 @@ ALTER TABLE customers ADD COLUMN tax_id TEXT;
 ALTER TABLE customers ADD COLUMN erpnext_id TEXT;
 ALTER TABLE customers ADD COLUMN sync_status TEXT DEFAULT 'pending';
 ALTER TABLE customers ADD COLUMN erpnext_last_synced TEXT;
-ALTER TABLE erpnext_mappings ADD COLUMN error_message TEXT;
-ALTER TABLE erpnext_mappings ADD COLUMN updated_at TEXT;
-ALTER TABLE erpnext_mappings ADD COLUMN aura_order_id TEXT;
-ALTER TABLE erpnext_mappings ADD COLUMN erpnext_invoice_id TEXT;
 ALTER TABLE erpnext_sync_logs ADD COLUMN mapping_id INTEGER;
 ALTER TABLE erpnext_sync_logs ADD COLUMN attempt INTEGER;
 ALTER TABLE erpnext_sync_logs ADD COLUMN error_message TEXT;
@@ -2313,6 +2315,7 @@ CREATE INDEX IF NOT EXISTS idx_dindin_cart_tenant_id ON dindin_cart(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_dindin_config_tenant_id ON dindin_config(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_erpnext_mappings_tenant_id ON erpnext_mappings(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_erpnext_product_sync_tenant_id ON erpnext_product_sync(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_erpnext_product_sync_tenant_item ON erpnext_product_sync(tenant_id, erpnext_item_code);
 CREATE INDEX IF NOT EXISTS idx_erpnext_sync_log_tenant_id ON erpnext_sync_log(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_erpnext_sync_logs_tenant_id ON erpnext_sync_logs(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_erpnext_sync_queue_tenant_id ON erpnext_sync_queue(tenant_id);
@@ -2364,6 +2367,7 @@ CREATE INDEX IF NOT EXISTS idx_suppliers_tenant_id ON suppliers(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_table_qr_codes_tenant_id ON table_qr_codes(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_table_sessions_tenant_id ON table_sessions(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_ti_menu_cache_tenant_id ON ti_menu_cache(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_ti_menu_cache_tenant_cached_at ON ti_menu_cache(tenant_id, cached_at);
 CREATE INDEX IF NOT EXISTS idx_tier_configs_tenant_id ON tier_configs(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_trusted_devices_tenant_id ON trusted_devices(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_user_rewards_tenant_id ON user_rewards(tenant_id);

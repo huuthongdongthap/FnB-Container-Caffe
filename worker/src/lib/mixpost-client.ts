@@ -143,20 +143,24 @@ export function createMixpostClient(apiUrl: string, apiToken: string, options: M
       } catch {
         throw new Error('Invalid media URL');
       }
-      const host = parsed.hostname.toLowerCase();
+      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
       const isPrivateHost =
-        parsed.protocol !== 'https:' ||
+        (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
         host === 'localhost' ||
+        host === '::' ||
         host === '::1' ||
         host.endsWith('.local') ||
         host.endsWith('.internal') ||
+        host === 'metadata.google.internal' ||
         /^127\./.test(host) ||
         /^10\./.test(host) ||
         /^192\.168\./.test(host) ||
         /^169\.254\./.test(host) ||
         /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
         /^0\./.test(host) ||
-        /^fc00:|^fd|^fe80:/i.test(host);
+        /^::ffff:(?:127\.|10\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[0-1])\.)/i.test(host) ||
+        /^::ffff:(?:7f|a(?:\b|[0-9a-f]{0,2}:)|a9fe|c0a8|ac1[0-9a-f])(?:[0-9a-f:]*)$/i.test(host) ||
+        /^fc00:|^f[cd][0-9a-f]{2}:|^fe80:/i.test(host);
       if (isPrivateHost) {
         throw new Error('Blocked unsafe media URL');
       }

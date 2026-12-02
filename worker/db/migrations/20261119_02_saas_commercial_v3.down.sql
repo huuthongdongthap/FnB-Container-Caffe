@@ -70,7 +70,24 @@ INSERT INTO _rb_tier_configs (tier, tier_name, min_points, cashback_rate, multip
 DROP TABLE IF EXISTS tier_configs;
 ALTER TABLE _rb_tier_configs RENAME TO tier_configs;
 DROP INDEX IF EXISTS idx_ti_menu_cache_tenant_id;
-ALTER TABLE ti_menu_cache DROP COLUMN tenant_id;
+DROP INDEX IF EXISTS idx_ti_menu_cache_tenant_cached_at;
+-- SQLite cannot drop a column that participates in a PRIMARY KEY or UNIQUE constraint,
+-- and its implicit autoindexes cannot be dropped directly, so rebuild the table instead.
+DROP TABLE IF EXISTS _rb_ti_menu_cache;
+CREATE TABLE IF NOT EXISTS _rb_ti_menu_cache (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  sku TEXT,
+  price REAL DEFAULT 0,
+  active INTEGER DEFAULT 1,
+  cached_at TEXT DEFAULT (datetime('now'))
+);
+INSERT OR IGNORE INTO _rb_ti_menu_cache (id, name, sku, price, active, cached_at)
+SELECT id, name, sku, price, active, cached_at FROM ti_menu_cache;
+DROP TABLE IF EXISTS ti_menu_cache;
+ALTER TABLE _rb_ti_menu_cache RENAME TO ti_menu_cache;
+CREATE INDEX IF NOT EXISTS idx_ti_menu_sku ON ti_menu_cache(sku);
+CREATE INDEX IF NOT EXISTS idx_ti_menu_active ON ti_menu_cache(active);
 DROP INDEX IF EXISTS idx_table_sessions_tenant_id;
 DROP INDEX IF EXISTS idx_table_qr_codes_tenant_id;
 ALTER TABLE table_qr_codes DROP COLUMN tenant_id;
@@ -284,7 +301,24 @@ ALTER TABLE erpnext_sync_logs DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_erpnext_sync_log_tenant_id;
 ALTER TABLE erpnext_sync_log DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_erpnext_product_sync_tenant_id;
-ALTER TABLE erpnext_product_sync DROP COLUMN tenant_id;
+DROP INDEX IF EXISTS idx_erpnext_product_sync_tenant_item;
+-- SQLite cannot drop a column that participates in a PRIMARY KEY or UNIQUE constraint,
+-- and its implicit autoindexes cannot be dropped directly, so rebuild the table instead.
+DROP TABLE IF EXISTS _rb_erpnext_product_sync;
+CREATE TABLE IF NOT EXISTS _rb_erpnext_product_sync (
+  product_id TEXT PRIMARY KEY,
+  erpnext_product_id INTEGER NOT NULL,
+  last_synced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  erpnext_write_date TEXT,
+  cached_stock INTEGER,
+  cached_price REAL,
+  erpnext_item_code TEXT,
+  erpnext_modified TEXT
+);
+INSERT OR IGNORE INTO _rb_erpnext_product_sync (product_id, erpnext_product_id, last_synced_at, erpnext_write_date, cached_stock, cached_price, erpnext_item_code, erpnext_modified)
+SELECT product_id, erpnext_product_id, last_synced_at, erpnext_write_date, cached_stock, cached_price, erpnext_item_code, erpnext_modified FROM erpnext_product_sync;
+DROP TABLE IF EXISTS erpnext_product_sync;
+ALTER TABLE _rb_erpnext_product_sync RENAME TO erpnext_product_sync;
 DROP INDEX IF EXISTS idx_erpnext_mappings_tenant_id;
 DROP INDEX IF EXISTS idx_dindin_config_tenant_id;
 ALTER TABLE dindin_config DROP COLUMN tenant_id;

@@ -56,7 +56,7 @@ function isFreshTiWebhookTimestamp(
 async function checkTiWebhookReplay(
   env: Env | undefined,
   rawBody: string,
-): Promise<{ status: 'ok' | 'duplicate' | 'unavailable' }> {
+): Promise<{ status: 'ok' | 'duplicate' | 'unavailable'; release?: () => Promise<void> }> {
   const kv = (env?.AUTH_KV ?? (env as unknown as Record<string, unknown>)?.AURA_KV) as
     | import('@cloudflare/workers-types').KVNamespace
     | undefined;
@@ -82,7 +82,10 @@ async function checkTiWebhookReplay(
     if (typeof kv.put === 'function') {
       await kv.put(replayKey, '1', { expirationTtl: WEBHOOK_REPLAY_TTL_SECONDS });
     }
-    return { status: 'ok' };
+    return {
+      status: 'ok',
+      release: typeof kv.delete === 'function' ? async () => { await kv.delete(replayKey); } : undefined,
+    };
   } catch {
     return { status: 'unavailable' };
   }
@@ -412,9 +415,15 @@ export function createTIRoutes() {
       if (replayCheck.status === 'unavailable') {
         return c.json({ success: false, error: 'Webhook replay store unavailable' }, 503);
       }
-      const explicitTenant = configuredWebhookTenant;
-      const result = await processTIWebhook(c.env as Record<string, unknown>, body, explicitTenant);
-      return c.json({ ...result, success: true });
+      try {
+        const result = await processTIWebhook(c.env as Record<string, unknown>, body, configuredWebhookTenant);
+        return c.json({ ...result, success: true });
+      } catch (err) {
+        if (replayCheck.release) {
+          try { await replayCheck.release(); } catch { /* preserve the processing error */ }
+        }
+        throw err;
+      }
     } catch (err) {
       log.error('ti_webhook_error', { error: (err as Error).message });
       return c.json({ success: false, error: 'Failed to process TastyIgniter webhook' }, 500);
