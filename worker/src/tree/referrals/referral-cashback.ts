@@ -106,55 +106,29 @@ export async function processReferralCashbackOnFirstOrder(db: D1Database, custom
   const txId = `cbt_ref_${pending.id}_referrer`;
   const stampTenant = effectiveTenant || 'default';
 
+  const claimRes = await db.prepare(
+    "UPDATE referrals SET status = 'completed', cashback_awarded_vnd = ?, first_order_id = ?, first_order_amount = ?, reward_paid_at = ? WHERE id = ? AND status = 'pending' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+  ).bind(REFERRER_CASHBACK_VND, orderId, orderAmount, now, pending.id, stampTenant).run();
+  const claimChanges = (claimRes as { meta?: { changes?: number } } | undefined)?.meta?.changes;
+  if (claimChanges === 0) {
+    return { success: false, reason: 'no_pending_referral' };
+  }
+
   batch.push(
-    effectiveTenant
-      ? db.prepare(
-          "UPDATE cashback_wallets SET balance = balance + ?, total_earned = total_earned + ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-        ).bind(REFERRER_CASHBACK_VND, REFERRER_CASHBACK_VND, now, wallet.id, effectiveTenant)
-      : db.prepare('UPDATE cashback_wallets SET balance = balance + ?, total_earned = total_earned + ?, updated_at = ? WHERE id = ?').bind(REFERRER_CASHBACK_VND, REFERRER_CASHBACK_VND, now, wallet.id)
+    db.prepare(
+      "UPDATE cashback_wallets SET balance = balance + ?, total_earned = total_earned + ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+    ).bind(REFERRER_CASHBACK_VND, REFERRER_CASHBACK_VND, now, wallet.id, stampTenant)
   );
   batch.push(db.prepare(
     `INSERT INTO cashback_transactions (id, wallet_id, customer_id, type, amount, balance_after, description, expires_at, tenant_id, created_at)
      VALUES (?, ?, ?, 'bonus', ?, ?, ?, datetime('now', '+90 days'), ?, ?)`
-  ).bind(txId, wallet.id, referrer.id, REFERRER_CASHBACK_VND, newBalance, `Gi?i thi?u b?n (referral_id=${pending.id}): +${REFERRER_CASHBACK_VND}d cashback`, stampTenant, now));
-  const referralClaimBatchIndex = batch.length;
-  batch.push(
-    effectiveTenant
-      ? db.prepare(
-          "UPDATE referrals SET status = 'completed', cashback_awarded_vnd = ?, first_order_id = ?, first_order_amount = ?, reward_paid_at = ? WHERE id = ? AND status = 'pending' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-        ).bind(REFERRER_CASHBACK_VND, orderId, orderAmount, now, pending.id, effectiveTenant)
-      : db.prepare(
-          "UPDATE referrals SET status = 'completed', cashback_awarded_vnd = ?, first_order_id = ?, first_order_amount = ?, reward_paid_at = ? WHERE id = ? AND status = 'pending'"
-        ).bind(REFERRER_CASHBACK_VND, orderId, orderAmount, now, pending.id)
-  );
+  ).bind(txId, wallet.id, referrer.id, REFERRER_CASHBACK_VND, newBalance, `Giới thiệu bạn (referral_id=${pending.id}): +${REFERRER_CASHBACK_VND}đ cashback`, stampTenant, now));
   batch.push(db.prepare(
     `INSERT INTO loyalty_audit_log (customer_id, action, amount_vnd, order_id, metadata, tenant_id, created_at)
      VALUES (?, 'referral_cashback', ?, ?, ?, ?, ?)`
   ).bind(referrer.id, REFERRER_CASHBACK_VND, orderId, JSON.stringify({ referral_id: pending.id, referred_customer_id: customerId, order_amount: orderAmount }), stampTenant, now));
 
-  try {
-    const batchRes = await db.batch(batch);
-    const claimStmtRes = Array.isArray(batchRes) ? (batchRes[referralClaimBatchIndex] as { meta?: { changes?: number } } | undefined) : undefined;
-    if (claimStmtRes?.meta?.changes === 0) {
-      return { success: false, reason: 'no_pending_referral' };
-    }
-  } catch {
-    const fallbackBatch: ReturnType<typeof db.prepare>[] = [];
-    if (!hadExistingWallet) {
-      fallbackBatch.push(
-        db.prepare('INSERT OR IGNORE INTO cashback_wallets (id, customer_id, balance, total_earned, total_spent, created_at) VALUES (?, ?, 0, 0, 0, ?)').bind(wallet.id, referrer.id, now)
-      );
-    }
-    fallbackBatch.push(
-      db.prepare('UPDATE cashback_wallets SET balance = balance + ?, total_earned = total_earned + ?, updated_at = ? WHERE id = ?').bind(REFERRER_CASHBACK_VND, REFERRER_CASHBACK_VND, now, wallet.id),
-      db.prepare(
-        `INSERT INTO cashback_transactions (id, wallet_id, customer_id, type, amount, balance_after, description, expires_at, created_at)
-         VALUES (?, ?, ?, 'bonus', ?, ?, ?, datetime('now', '+90 days'), ?)`
-      ).bind(txId, wallet.id, referrer.id, REFERRER_CASHBACK_VND, newBalance, `Gi?i thi?u b?n (referral_id=${pending.id}): +${REFERRER_CASHBACK_VND}d cashback`, now),
-      db.prepare("UPDATE referrals SET status = 'completed' WHERE id = ? AND status = 'pending'").bind(pending.id)
-    );
-    await db.batch(fallbackBatch);
-  }
+  await db.batch(batch);
 
   return { success: true, referrer_id: referrer.id, cashback_awarded_vnd: REFERRER_CASHBACK_VND, new_balance: newBalance };
 }

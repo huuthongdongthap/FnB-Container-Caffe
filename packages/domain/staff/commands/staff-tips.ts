@@ -121,7 +121,7 @@ staffTipsRouter.get('/', async (c) => {
 
   // Use a scalar subquery for table_sessions rather than a LEFT JOIN so multiple
   // sessions on the same table never multiply order tip totals.
-  const waiterSubquery = `(SELECT ts.waiter_id FROM table_sessions ts WHERE ts.table_id = o.table_id AND ts.tenant_id = o.tenant_id AND ts.created_at <= o.created_at ORDER BY ts.created_at DESC LIMIT 1)`;
+  const waiterSubquery = `(SELECT ts.waiter_id FROM table_sessions ts WHERE ts.table_id = o.table_id AND COALESCE(NULLIF(TRIM(ts.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') AND ts.created_at <= o.created_at ORDER BY ts.created_at DESC LIMIT 1)`;
   const sessionSubquery = `(SELECT ts.id FROM table_sessions ts WHERE ts.table_id = o.table_id AND COALESCE(NULLIF(TRIM(ts.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') AND COALESCE(ts.created_at, '') <= COALESCE(o.created_at, '') ORDER BY ts.created_at DESC LIMIT 1)`;
   let query = `SELECT
       COALESCE(o.updated_by, ${waiterSubquery}, 'unassigned') AS staff_id,
@@ -132,7 +132,7 @@ staffTipsRouter.get('/', async (c) => {
       COUNT(DISTINCT ${sessionSubquery}) AS session_count
     FROM orders o
     LEFT JOIN users u ON u.id = COALESCE(o.updated_by, ${waiterSubquery}) AND COALESCE(NULLIF(TRIM(u.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default')
-    WHERE date(o.created_at) = ? AND o.tip_amount > 0
+    WHERE date(datetime(o.created_at, '+7 hours')) = ? AND o.tip_amount > 0
       AND COALESCE(o.status, '') NOT IN ('cancelled', 'rejected', 'failed', 'expired', 'refunded')
       AND COALESCE(o.payment_status, '') != 'refunded'`;
   const params: unknown[] = [date, date];
@@ -173,7 +173,7 @@ staffTipsRouter.get('/', async (c) => {
           COUNT(DISTINCT ${activeSessionSubquery}) AS session_count
         FROM orders o
         LEFT JOIN users u ON u.id = o.updated_by AND COALESCE(NULLIF(TRIM(u.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default')
-        WHERE date(o.created_at) = ? AND o.tip_amount > 0
+        WHERE date(datetime(o.created_at, '+7 hours')) = ? AND o.tip_amount > 0
           AND COALESCE(o.status, '') NOT IN ('cancelled', 'rejected', 'failed', 'expired', 'refunded')
           AND COALESCE(o.payment_status, '') != 'refunded'`;
       if (tenantId !== '*') {
@@ -209,7 +209,7 @@ staffTipsRouter.get('/', async (c) => {
             0 AS session_count
           FROM orders o
           LEFT JOIN users u ON u.id = o.updated_by
-          WHERE date(o.created_at) = ? AND o.tip_amount > 0
+          WHERE date(datetime(o.created_at, '+7 hours')) = ? AND o.tip_amount > 0
             AND COALESCE(o.status, '') NOT IN ('cancelled', 'rejected', 'failed', 'expired', 'refunded')
             AND COALESCE(o.payment_status, '') != 'refunded'`;
         if (tenantId !== '*') {
@@ -222,33 +222,11 @@ staffTipsRouter.get('/', async (c) => {
         const rows = results || [];
         const tipTotal = rows.reduce((sum, r) => sum + Number(r.tip_total), 0);
         return c.json({ success: true, data: rows, summary: { date, tip_total: tipTotal, staff_count: rows.length } });
-      } catch {
-        if (tenantId !== 'default') {
+      } catch (err) {
+        if (/no such (column|table):/i.test(String(err))) {
           return c.json({ success: true, data: [], summary: { date, tip_total: 0, staff_count: 0 } });
         }
-        try {
-          const legacyParams: unknown[] = [date, date];
-          let legacyQuery = `SELECT
-              COALESCE(o.updated_by, 'unassigned') AS staff_id,
-              COALESCE(u.name, u.full_name, u.username, 'Unassigned') AS staff_name,
-              ? AS date,
-              COALESCE(SUM(o.tip_amount), 0) AS tip_total,
-              COUNT(DISTINCT o.id) AS order_count,
-              0 AS session_count
-            FROM orders o
-            LEFT JOIN users u ON u.id = o.updated_by
-            WHERE date(o.created_at) = ? AND o.tip_amount > 0
-              AND COALESCE(o.status, '') NOT IN ('cancelled', 'rejected', 'failed', 'expired', 'refunded')
-              AND COALESCE(o.payment_status, '') != 'refunded'`;
-          if (staffId) { legacyQuery += ' AND o.updated_by = ?'; legacyParams.push(staffId); }
-          legacyQuery += ' GROUP BY COALESCE(o.updated_by, \'unassigned\') ORDER BY tip_total DESC';
-          const { results } = await db.prepare(legacyQuery).bind(...legacyParams).all<StaffTipRow>();
-          const rows = results || [];
-          const tipTotal = rows.reduce((sum, r) => sum + Number(r.tip_total), 0);
-          return c.json({ success: true, data: rows, summary: { date, tip_total: tipTotal, staff_count: rows.length } });
-        } catch {
-          return c.json({ success: true, data: [], summary: { date, tip_total: 0, staff_count: 0 } });
-        }
+        return c.json({ success: false, error: 'Failed to load staff tips' }, 500);
       }
     }
   }
@@ -478,29 +456,14 @@ staffTipsRouter.post('/assign', async (c) => {
 
   const now = new Date().toISOString();
   try {
-    if (effectiveOrderTenant !== '*') {
-      await db.prepare(
-        "UPDATE orders SET tip_amount = ?, updated_by = ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-      ).bind(tipAmount, staffId, now, orderId, effectiveOrderTenant).run();
-    } else {
-      await db.prepare('UPDATE orders SET tip_amount = ?, updated_by = ?, updated_at = ? WHERE id = ?')
-        .bind(tipAmount, staffId, now, orderId).run();
+    const updRes = await db.prepare(
+      "UPDATE orders SET tip_amount = ?, updated_by = ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+    ).bind(tipAmount, staffId, now, orderId, effectiveOrderTenant).run();
+    if (updRes?.meta?.changes === 0) {
+      return c.json({ success: false, error: 'Order not found' }, 404);
     }
   } catch {
-    if (effectiveOrderTenant !== 'default' && tenantId !== '*') {
-      return c.json({ success: false, error: 'Failed to assign tip' }, 500);
-    }
-    try {
-      await db.prepare('UPDATE orders SET tip_amount = ?, updated_by = ?, updated_at = ? WHERE id = ?')
-        .bind(tipAmount, staffId, now, orderId).run();
-    } catch {
-      try {
-        await db.prepare('UPDATE orders SET updated_by = ?, updated_at = ? WHERE id = ?')
-          .bind(staffId, now, orderId).run();
-      } catch {
-        // non-blocking if columns absent
-      }
-    }
+    return c.json({ success: false, error: 'Failed to assign tip' }, 500);
   }
 
   return c.json({ success: true, order_id: orderId, staff_id: staffId, tip_amount: tipAmount });

@@ -252,20 +252,32 @@ franchiseRouter.get('/locations/:id/metrics', requireAuth(['owner', 'admin', 'ma
   const isStartDateOnly = Boolean(startDate && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(startDate));
   const isEndDateOnly = Boolean(endDate && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(endDate));
 
-  let dateClause = '';
   let dateClauseAlias = '';
   const dateParams: unknown[] = [];
   if (startDate) {
-    dateClause += isStartDateOnly ? " AND DATE(datetime(created_at, '+7 hours')) >= ?" : ' AND datetime(created_at) >= datetime(?)';
     dateClauseAlias += isStartDateOnly ? " AND DATE(datetime(o.created_at, '+7 hours')) >= ?" : ' AND datetime(o.created_at) >= datetime(?)';
     dateParams.push(startDate);
   }
   if (endDate) {
-    dateClause += isEndDateOnly ? " AND DATE(datetime(created_at, '+7 hours')) <= ?" : ' AND datetime(created_at) <= datetime(?)';
     dateClauseAlias += isEndDateOnly ? " AND DATE(datetime(o.created_at, '+7 hours')) <= ?" : ' AND datetime(o.created_at) <= datetime(?)';
     dateParams.push(endDate);
   }
 
+  let hasOrderLocationId = false;
+  try {
+    const pragmaStmt = db.prepare('PRAGMA table_info(orders)');
+    if (typeof pragmaStmt.all === 'function') {
+      const colsRes = await pragmaStmt.all<{ name: string }>();
+      hasOrderLocationId = (colsRes.results ?? []).some((col) => col.name === 'location_id');
+    }
+  } catch {
+    hasOrderLocationId = false;
+  }
+
+  const locationCode = typeof location.code === 'string' ? location.code.trim() : '';
+  const locationClause = hasOrderLocationId
+    ? "\n      AND (o.location_id IS NULL OR o.location_id = '' OR o.location_id = ?2 OR (?3 != '' AND o.location_id = ?3))"
+    : '';
   const primaryQuery = `
     SELECT COUNT(*) as order_count,
            COALESCE(SUM(MAX(0, COALESCE(o.total, 0) - COALESCE(o.shipping_fee, 0) - COALESCE(o.service_fee, 0) - COALESCE(o.tip_amount, 0) - COALESCE(p.refund_amount, 0))), 0) as gross_sales
@@ -276,37 +288,50 @@ franchiseRouter.get('/locations/:id/metrics', requireAuth(['owner', 'admin', 'ma
       WHERE (COALESCE(NULLIF(tenant_id, ''), 'default') = ?1 OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?1)
       GROUP BY order_id
     ) p ON p.order_id = o.id
-    WHERE (COALESCE(NULLIF(o.tenant_id, ''), 'default') = ?1 OR COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = ?1)
+    WHERE (COALESCE(NULLIF(o.tenant_id, ''), 'default') = ?1 OR COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = ?1)${locationClause}
       AND LOWER(TRIM(COALESCE(o.status, ''))) NOT IN ('cancelled', 'canceled', 'refunded', 'failed', 'rejected', 'expired')
       AND LOWER(TRIM(COALESCE(o.payment_status, ''))) IN ('paid', 'partially_refunded')
       AND NOT (COALESCE(o.total, 0) = 0 AND (COALESCE(o.customer_name, '') = 'Khách QR - cho don mon' OR COALESCE(o.items, '') IN ('', '[]')))${dateClauseAlias}
   `;
-  const paidFallbackQuery = `
-    SELECT COUNT(*) as order_count, COALESCE(SUM(total), 0) as gross_sales
-    FROM orders
-    WHERE (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?1)
-      AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled', 'refunded', 'failed', 'rejected', 'expired')
-      AND LOWER(TRIM(COALESCE(payment_status, ''))) IN ('paid', 'partially_refunded')${dateClause}
-  `;
-  const statusOnlyScopedQuery = `
-    SELECT COUNT(*) as order_count, COALESCE(SUM(total), 0) as gross_sales
-    FROM orders
-    WHERE (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?1)
-      AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled', 'refunded', 'failed', 'rejected', 'expired')${dateClause}
-  `;
+
+  const queryParams = hasOrderLocationId
+    ? [locTenant, location.id, locationCode, ...dateParams]
+    : [locTenant, ...dateParams];
 
   let stats: { order_count: number; gross_sales: number } | null = null;
   try {
-    stats = await db.prepare(primaryQuery).bind(locTenant, ...dateParams).first<{ order_count: number; gross_sales: number }>();
-  } catch {
+    stats = await db
+      .prepare(primaryQuery)
+      .bind(...queryParams)
+      .first<{ order_count: number; gross_sales: number }>();
+  } catch (err) {
+    if (!/no such (column|table):/i.test(String(err))) {
+      console.error('[franchise-locations] metrics query failed:', err);
+      return c.json({ success: false, error: 'Failed to load location metrics' }, 500);
+    }
     try {
-      stats = await db.prepare(paidFallbackQuery).bind(locTenant, ...dateParams).first<{ order_count: number; gross_sales: number }>();
+      const dateClause = dateClauseAlias.replaceAll('o.created_at', 'created_at');
+      stats = await db
+        .prepare(
+          `SELECT COUNT(*) as order_count, COALESCE(SUM(total), 0) as gross_sales
+           FROM orders
+           WHERE (COALESCE(NULLIF(tenant_id, ''), 'default') = ?1 OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?1)
+             AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled', 'refunded', 'failed', 'rejected', 'expired')
+             AND LOWER(TRIM(COALESCE(payment_status, ''))) IN ('paid', 'partially_refunded')${dateClause}`
+        )
+        .bind(locTenant, ...dateParams)
+        .first<{ order_count: number; gross_sales: number }>();
     } catch {
-      try {
-        stats = await db.prepare(statusOnlyScopedQuery).bind(locTenant, ...dateParams).first<{ order_count: number; gross_sales: number }>();
-      } catch {
-        stats = { order_count: 0, gross_sales: 0 };
-      }
+      const dateClause = dateClauseAlias.replaceAll('o.created_at', 'created_at');
+      stats = await db
+        .prepare(
+          `SELECT COUNT(*) as order_count, COALESCE(SUM(total), 0) as gross_sales
+           FROM orders
+           WHERE (COALESCE(NULLIF(tenant_id, ''), 'default') = ?1 OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?1)
+             AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled', 'refunded', 'failed', 'rejected', 'expired')${dateClause}`
+        )
+        .bind(locTenant, ...dateParams)
+        .first<{ order_count: number; gross_sales: number }>();
     }
   }
   const grossSales = Number(stats?.gross_sales || 0);

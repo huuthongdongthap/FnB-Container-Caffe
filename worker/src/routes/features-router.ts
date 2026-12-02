@@ -100,7 +100,7 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
   app.get('/api/admin/customers', requireAuth(['owner', 'manager', 'supervisor', 'admin']), (c) => getAdminCustomers(c.req.raw, c.env, getTenantId(c)));
   app.post('/api/admin/customers', requireAuth(['owner', 'manager', 'supervisor', 'admin']), (c) => createAdminCustomer(c.req.raw, c.env, getTenantId(c)));
   app.patch('/api/admin/customers/:id', requireAuth(['owner', 'manager', 'supervisor', 'admin']), (c) => updateAdminCustomer(c.req.raw, c.env, c.req.param('id'), getTenantId(c)));
-  app.delete('/api/admin/customers/:id', requireAuth(['owner', 'manager', 'supervisor', 'admin']), (c) => deleteAdminCustomer(c.env, c.req.param('id'), getTenantId(c)));
+  app.delete('/api/admin/customers/:id', requireAuth(['owner', 'manager', 'supervisor', 'admin']), (c) => deleteAdminCustomer(c.env, c.req.param('id'), getTenantId(c), c.get('user')));
   app.get('/api/admin/payments/stuck', requireAuth(['owner', 'manager', 'supervisor', 'admin']), (c) => getStuckPayments(c.req.raw, c.env, getTenantId(c)));
   app.post('/api/admin/payments/:id/reconcile', requireAuth(['owner', 'admin', 'manager', 'supervisor']), audit('payment_reconcile'), manualReconcilePayment);
   app.route('/api/admin/dindin', dindinRouter);

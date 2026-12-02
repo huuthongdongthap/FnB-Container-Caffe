@@ -754,12 +754,12 @@ export async function handleRecallKdsOrder(c: Context<{ Bindings: Env }>) {
   if (String(orderRow.payment_status ?? '').trim().toLowerCase() === 'refunded') {
     return c.json({ success: false, error: 'Cannot recall a refunded order' }, 409);
   }
-  if (currentStatus === 'served' && (await hasIssuedEInvoice(db, id))) {
+  if (await hasIssuedEInvoice(db, id)) {
     return c.json(
       {
         success: false,
         code: 'EINVOICE_ADJUSTMENT_REQUIRED',
-        error: 'Cannot recall a served order after e-invoice issuance; issue an adjustment e-invoice instead',
+        error: 'Cannot recall an order after e-invoice issuance; issue an adjustment e-invoice instead',
       },
       409,
     );

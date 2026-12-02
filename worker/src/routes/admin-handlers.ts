@@ -325,11 +325,17 @@ export async function updateAdminCustomer(request: Request, env: Record<string, 
   return Response.json({ success: true, id });
 }
 
-export async function deleteAdminCustomer(env: Record<string, unknown>, id: string, effectiveTenantId?: string) {
+export async function deleteAdminCustomer(
+  env: Record<string, unknown>,
+  id: string,
+  effectiveTenantId?: string,
+  actorUser?: { id?: string; sub?: string; role?: string } | null
+) {
   const db = (env.AURA_DB ?? env.DB) as import('@cloudflare/workers-types').D1Database;
   const tenantId = resolveEnvTenant(env, effectiveTenantId);
-  const actorId = String((env as { user?: { id?: string } })?.user?.id || 'admin');
-  const actorRole = String((env as { user?: { role?: string } })?.user?.role || 'admin');
+  const resolvedUser = actorUser ?? (env as { user?: { id?: string; sub?: string; role?: string } })?.user;
+  const actorId = String(resolvedUser?.id || resolvedUser?.sub || 'admin');
+  const actorRole = String(resolvedUser?.role || 'admin');
   const kv = env.AUTH_KV as import('@cloudflare/workers-types').KVNamespace | undefined;
   const res = await eraseCustomerPii(db, {
     customerId: id,

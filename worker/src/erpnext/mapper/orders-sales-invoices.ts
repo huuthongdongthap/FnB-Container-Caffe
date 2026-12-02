@@ -76,8 +76,15 @@ function extractInvoiceItems(erpnextInvoice: SalesInvoice): Array<Record<string,
   const items: Array<Record<string, unknown>> = [];
   const lines = Array.isArray(erpnextInvoice.items) ? erpnextInvoice.items : [];
 
+  const invoiceSubtotal = erpnextInvoice.total ?? 0;
+  const invoiceTaxTotal = erpnextInvoice.total_taxes_and_charges ?? 0;
+  const derivedTaxRate =
+    invoiceSubtotal > 0 && invoiceTaxTotal > 0
+      ? Math.round((invoiceTaxTotal / invoiceSubtotal) * 10000) / 100
+      : 0;
+
   for (const line of lines) {
-    const itemLine = line as InvoiceLineItem;
+    const itemLine = line as InvoiceLineItem & { tax_rate?: number; tax_amount?: number };
     if (!itemLine.item_code) {
       const isTaxAccount = itemLine.income_account && itemLine.income_account.includes('Tax');
       const isTaxName = itemLine.item_name && itemLine.item_name.toLowerCase().includes('tax');
@@ -91,6 +98,12 @@ function extractInvoiceItems(erpnextInvoice: SalesInvoice): Array<Record<string,
     const amount = itemLine.amount ?? (quantity * unitPrice);
 
     if (quantity > 0 && unitPrice >= 0) {
+      const lineTaxRate = typeof itemLine.tax_rate === 'number' && Number.isFinite(itemLine.tax_rate)
+        ? itemLine.tax_rate
+        : derivedTaxRate;
+      const lineTaxAmount = typeof itemLine.tax_amount === 'number' && Number.isFinite(itemLine.tax_amount)
+        ? itemLine.tax_amount
+        : Math.round(amount * (lineTaxRate / 100));
       items.push({
         itemName: itemLine.item_name || 'Unknown Item',
         itemCode: itemLine.item_code || null,
@@ -98,8 +111,8 @@ function extractInvoiceItems(erpnextInvoice: SalesInvoice): Array<Record<string,
         unitPrice,
         unit: 'cái',
         priceSubtotal: amount,
-        taxRate: 10,
-        taxAmount: amount * 0.1
+        taxRate: lineTaxRate,
+        taxAmount: lineTaxAmount
       });
     }
   }
@@ -153,11 +166,6 @@ export function mapOrderToInvoice(
   const validItems = Array.isArray(items) ? items.filter(Boolean) : [];
   for (const item of validItems) {
     invoiceLines.push(mapInvoiceLine(item, companyConfig));
-  }
-
-  const taxAmount = order.tax ? parseFloat(String(order.tax)) : 0;
-  if (taxAmount > 0) {
-    invoiceLines.push(mapTaxLine(order, companyConfig));
   }
 
   if (invoiceLines.length === 0) {
@@ -292,8 +300,21 @@ export function mapInvoiceForVAT(
       idNumber: companyConfig.signingAuthority?.idNumber,
       idDate: companyConfig.signingAuthority?.idDate
     },
-    paymentMethod: 'CASH',
-    paymentStatus: 'UNPAID'
+    paymentMethod: (() => {
+      const invMeta = erpnextInvoice as SalesInvoice & { mode_of_payment?: string; payment_method?: string };
+      const raw = String(invMeta.mode_of_payment || invMeta.payment_method || '').trim().toUpperCase();
+      return raw || 'UNKNOWN';
+    })(),
+    paymentStatus: (() => {
+      const invMeta = erpnextInvoice as SalesInvoice & { status?: string; outstanding_amount?: number; is_pos?: number };
+      const status = String(invMeta.status || '').trim().toUpperCase();
+      if (status === 'PAID' || (typeof invMeta.outstanding_amount === 'number' && invMeta.outstanding_amount <= 0 && totalAmount > 0)) {
+        return 'PAID';
+      }
+      if (status === 'PARTLY PAID' || status === 'PARTIALLY PAID') return 'PARTIALLY_PAID';
+      if (status) return status;
+      return 'UNPAID';
+    })()
   };
 }
 

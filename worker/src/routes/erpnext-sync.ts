@@ -749,29 +749,45 @@ export function erpnextSyncRoutes(app: import('hono').Hono<{ Bindings: Env }>): 
         await client.list('Sales Order', { fields: ['name'], limit: 1 });
         return 0;
       }
+      const tenantCreds = await resolveTenantErpnextCredentials(envForSync, effectiveTenant);
+      const tenantErpnextEnv = tenantCreds
+        ? {
+            ERPNEXT_URL: tenantCreds.url,
+            ERPNEXT_API_KEY: tenantCreds.apiKey,
+            ERPNEXT_API_SECRET: tenantCreds.apiSecret,
+          }
+        : null;
       let directSynced = 0;
       for (const ord of unsyncedOrders) {
         const ordId = String(ord.id || '');
-        if (!ordId) continue;
+        if (!ordId || !tenantErpnextEnv) continue;
         let syncOk = false;
+        let erpnextName = '';
         try {
-          const syncRes = await syncOrderToERPNext(
-            envForSync as unknown as { ERPNEXT_URL: string; ERPNEXT_API_KEY: string; ERPNEXT_API_SECRET: string },
+          const syncRes = (await syncOrderToERPNext(
+            tenantErpnextEnv,
             ordId,
             ord,
-          );
-          syncOk = !syncRes || !('ok' in syncRes) || syncRes.ok !== false;
+          )) as { ok?: boolean; skipped?: boolean; erpnext_name?: string; name?: string } | null | undefined;
+          const candidateName =
+            typeof syncRes?.erpnext_name === 'string' && syncRes.erpnext_name.trim()
+              ? syncRes.erpnext_name.trim()
+              : typeof syncRes?.name === 'string' && syncRes.name.trim()
+                ? syncRes.name.trim()
+                : '';
+          syncOk = Boolean(syncRes && syncRes.ok !== false && !syncRes.skipped && candidateName);
+          erpnextName = candidateName;
         } catch {
           syncOk = false;
         }
-        if (syncOk) {
+        if (syncOk && erpnextName) {
           await db
             .prepare(
               `INSERT INTO erpnext_mappings (id, local_type, local_id, erpnext_id, erpnext_model, sync_status, last_synced_at, tenant_id)
                VALUES (?, 'order', ?, ?, 'Sales Order', 'synced', ?, ?)
-               ON CONFLICT(id) DO UPDATE SET sync_status = 'synced', last_synced_at = excluded.last_synced_at`
+               ON CONFLICT(id) DO UPDATE SET erpnext_id = excluded.erpnext_id, sync_status = 'synced', last_synced_at = excluded.last_synced_at`
             )
-            .bind(`map_order_${effectiveTenant}_${ordId}`, ordId, ordId, now, effectiveTenant)
+            .bind(`map_order_${effectiveTenant}_${ordId}`, ordId, erpnextName, now, effectiveTenant)
             .run()
             .catch(() => {});
           directSynced++;

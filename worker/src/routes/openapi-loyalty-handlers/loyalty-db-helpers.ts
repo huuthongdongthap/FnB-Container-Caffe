@@ -983,23 +983,37 @@ export async function syncLoyaltyAccountAndCustomerBalance(
       if (effectiveTenant) {
         try {
           await db
-            .prepare("UPDATE customers SET loyalty_tier = ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
-            .bind(newTier, now, customerId, effectiveTenant)
+            .prepare("UPDATE customers SET loyalty_tier = ?, tier = ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
+            .bind(newTier, newTier, now, customerId, effectiveTenant)
             .run();
         } catch (err) {
-          if (!allowUnscopedFallback) {
-            throw err;
+          try {
+            await db
+              .prepare("UPDATE customers SET loyalty_tier = ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
+              .bind(newTier, now, customerId, effectiveTenant)
+              .run();
+          } catch (scopedErr) {
+            if (!allowUnscopedFallback) {
+              throw scopedErr ?? err;
+            }
+            await db
+              .prepare('UPDATE customers SET loyalty_tier = ?, updated_at = ? WHERE id = ?')
+              .bind(newTier, now, customerId)
+              .run();
           }
+        }
+      } else {
+        try {
+          await db
+            .prepare('UPDATE customers SET loyalty_tier = ?, tier = ?, updated_at = ? WHERE id = ?')
+            .bind(newTier, newTier, now, customerId)
+            .run();
+        } catch {
           await db
             .prepare('UPDATE customers SET loyalty_tier = ?, updated_at = ? WHERE id = ?')
             .bind(newTier, now, customerId)
             .run();
         }
-      } else {
-        await db
-          .prepare('UPDATE customers SET loyalty_tier = ?, updated_at = ? WHERE id = ?')
-          .bind(newTier, now, customerId)
-          .run();
       }
     } catch {
       // Ignore when customers table lacks loyalty_tier in minimal test fixtures

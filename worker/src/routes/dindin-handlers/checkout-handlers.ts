@@ -414,12 +414,31 @@ export function registerCheckoutHandlers(router: Hono<{ Bindings: Env }>): void 
       const tenantId = effectiveWriteTenant;
       const idempotencyKey = c.req.header('Idempotency-Key');
       if (idempotencyKey) {
-        const cached = await kvGet<{ ok?: boolean; queued?: boolean; orderId?: string; status?: string; at?: string }>(
+        const cached = await kvGet<{
+          ok?: boolean;
+          queued?: boolean;
+          orderId?: string;
+          status?: string;
+          paymentId?: string;
+          paymentStatus?: string;
+          paymentUrl?: string | null;
+          orderCode?: number | null;
+          at?: string;
+        }>(
           c.env.AUTH_KV,
           idempotencyKVKey(idempotencyKey, tenantId)
         );
         if (cached && cached.orderId) {
-          return c.json({ success: true, orderId: cached.orderId, status: cached.status || 'pending', cached: true });
+          return c.json({
+            success: true,
+            orderId: cached.orderId,
+            status: cached.status || 'pending',
+            ...(cached.paymentId ? { paymentId: cached.paymentId } : {}),
+            ...(cached.paymentStatus ? { paymentStatus: cached.paymentStatus } : {}),
+            ...(cached.paymentUrl ? { paymentUrl: cached.paymentUrl } : {}),
+            ...(cached.orderCode ? { orderCode: cached.orderCode } : {}),
+            cached: true,
+          });
         }
         if (cached && cached.queued && !cached.orderId) {
           return c.json({ success: false, error: 'Checkout with this Idempotency-Key is already in progress' }, 409);
@@ -619,8 +638,6 @@ export function registerCheckoutHandlers(router: Hono<{ Bindings: Env }>): void 
         return errorResponse(c as DindinContext, err('D06', 500, 'Lỗi ghi CSDL - vui lòng thử lại sau'));
       }
 
-      await writeCart(c.env, sessionId, emptyCart(), tenantId);
-
       // Deduct BOM / inventory stock for the checked-out DinDin order (non-blocking on minimal mock schemas)
       await deductInventoryForOrder(
         c.env as unknown as Parameters<typeof deductInventoryForOrder>[0],
@@ -707,20 +724,12 @@ export function registerCheckoutHandlers(router: Hono<{ Bindings: Env }>): void 
             paymentUrl,
             writeTenant
           );
-        } catch {
-          if (writeTenant === 'default') {
-            await execute(
-              c.env.AURA_DB,
-              'INSERT INTO payments (id, order_id, method, amount, status, transaction_id, payment_url, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)',
-              paymentId,
-              orderId,
-              'payos',
-              orderTotal,
-              'pending',
-              String(orderCode),
-              paymentUrl
-            ).catch(() => {});
+        } catch (payErr) {
+          if (idempotencyKey && c.env.AUTH_KV) {
+            await c.env.AUTH_KV.delete(idempotencyKVKey(idempotencyKey, tenantId)).catch(() => {});
           }
+          console.error('[dindin-checkout] Failed to persist PayOS payment record:', payErr);
+          return errorResponse(c as DindinContext, err('D06', 500, 'Lỗi ghi nhận thanh toán - vui lòng thử lại sau'));
         }
       } else {
         try {
@@ -734,10 +743,17 @@ export function registerCheckoutHandlers(router: Hono<{ Bindings: Env }>): void 
             'pending',
             writeTenant
           );
-        } catch {
-          // Optional in minimal DinDin test schemas
+        } catch (payErr) {
+          if (idempotencyKey && c.env.AUTH_KV) {
+            await c.env.AUTH_KV.delete(idempotencyKVKey(idempotencyKey, tenantId)).catch(() => {});
+          }
+          console.error('[dindin-checkout] Failed to persist payment record:', payErr);
+          return errorResponse(c as DindinContext, err('D06', 500, 'Lỗi ghi nhận thanh toán - vui lòng thử lại sau'));
         }
       }
+
+      // Clear cart only after order, payment record, and PayOS link creation succeed
+      await writeCart(c.env, sessionId, emptyCart(), tenantId);
 
       if (c.env.AUTH_KV) {
         const ts = new Date().toISOString();
@@ -868,24 +884,7 @@ export function registerCheckoutHandlers(router: Hono<{ Bindings: Env }>): void 
     const wasAlreadyPaid = payStatus === 'paid' || payStatus === 'completed';
     if (!isCashOrCod && !wasAlreadyPaid) {
       const existingPayStatus = String(existingPayRow?.status || '').trim().toLowerCase();
-      let hasVerifiedOnlinePayment = existingPayStatus === 'completed' || existingPayStatus === 'paid';
-      if (
-        !hasVerifiedOnlinePayment &&
-        paymentMethod === 'payos' &&
-        existingPayRow &&
-        existingPayStatus === 'pending' &&
-        !existingPayRow.payment_url &&
-        Boolean(existingPayRow.transaction_id)
-      ) {
-        const creds = await resolvePayosReconcileCredentials(c.env.AURA_DB, c.env, rowTenant).catch(() => null);
-        const checkoutEvent = c.env.AUTH_KV
-          ? (await kvGet(c.env.AUTH_KV, `order_event:${rowTenant}:${orderId}`).catch(() => null)) ||
-            (rowTenant === 'default' ? await kvGet(c.env.AUTH_KV, `order_event:${orderId}`).catch(() => null) : null)
-          : null;
-        if (!creds && checkoutEvent) {
-          hasVerifiedOnlinePayment = true;
-        }
-      }
+      const hasVerifiedOnlinePayment = existingPayStatus === 'completed' || existingPayStatus === 'paid';
       if (!hasVerifiedOnlinePayment) {
         return c.json(
           { success: false, error: 'Non-cash payment must be verified via payment webhook or reconciliation before confirmation' },

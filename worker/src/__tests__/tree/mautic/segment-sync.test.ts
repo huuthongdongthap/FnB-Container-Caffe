@@ -241,7 +241,8 @@ describe('syncSegments', () => {
       MAUTIC_SEGMENT_INACTIVE: '0',
       MAUTIC_SEGMENT_BIRTHDAY_THIS_MONTH: '13'
     };
-    const customers = [makeCustomer({ birthday: '1990-12-25', last_order_date: null })];
+    const otherMonth = String((((new Date().getMonth() + 6) % 12) + 1)).padStart(2, '0');
+    const customers = [makeCustomer({ birthday: `1990-${otherMonth}-25`, last_order_date: null })];
     const contactIdMap: Record<string, number> = { 'cust@example.com': 42 };
     await syncSegments(env, client as never, customers, contactIdMap);
     const calls = (client.addContactToSegment.mock.calls as Array<[number, number]>).map((c) => c[1]);

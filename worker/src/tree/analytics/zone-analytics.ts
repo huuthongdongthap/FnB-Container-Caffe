@@ -98,10 +98,11 @@ export async function getZoneStats(
     COALESCE(SUM(COALESCE(o.total, o.total_amount, 0)), 0) AS value,
     COUNT(*) AS count
   FROM orders o
-  LEFT JOIN tables t ON t.id = o.table_id AND COALESCE(NULLIF(TRIM(t.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default')
+  LEFT JOIN cafe_tables t ON t.id = o.table_id AND COALESCE(NULLIF(TRIM(t.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default')
   WHERE o.status != 'cancelled'
     AND o.status NOT IN ('cancelled', 'refunded', 'failed', 'rejected', 'expired')
     AND LOWER(COALESCE(TRIM(o.status), '')) NOT IN ('cancelled', 'canceled', 'refunded', 'failed', 'rejected', 'expired')
+    AND LOWER(COALESCE(TRIM(o.payment_status), '')) IN ('paid', 'partially_refunded', 'completed')
     AND o.created_at >= datetime('now', '-' || ? || ' days')${tenantClause}
   GROUP BY label
   ORDER BY value DESC
@@ -118,10 +119,11 @@ export async function getZoneStats(
     COALESCE(SUM(COALESCE(o.total, o.total_amount, 0)), 0) AS value,
     COUNT(*) AS count
   FROM orders o
-  LEFT JOIN tables t ON t.id = o.table_id
+  LEFT JOIN cafe_tables t ON t.id = o.table_id
   WHERE o.status != 'cancelled'
     AND o.status NOT IN ('cancelled', 'refunded', 'failed', 'rejected', 'expired')
     AND LOWER(COALESCE(TRIM(o.status), '')) NOT IN ('cancelled', 'canceled', 'refunded', 'failed', 'rejected', 'expired')
+    AND LOWER(COALESCE(TRIM(o.payment_status), '')) IN ('paid', 'partially_refunded', 'completed')
     AND o.created_at >= datetime('now', '-' || ? || ' days')${tenantClause}
   GROUP BY label
   ORDER BY value DESC

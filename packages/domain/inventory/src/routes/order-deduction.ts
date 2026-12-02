@@ -286,56 +286,74 @@ async function restoreInventoryForOrderInternal(
 
   try {
     let movements: { results: Array<{ id?: string; ingredient_id: string; quantity: number }> };
+    // Query BOTH SKU ('out') and BOM ('consumption', 'order_deduction', 'deduction') movements
+    // so hybrid orders containing both retail SKUs and recipe-based drinks restore all stock.
+    const collectedMovements: Array<{ id?: string; ingredient_id: string; quantity: number }> = [];
+    const seenMovKeys = new Set<string>();
+    const appendMovements = (rows?: Array<{ id?: string; ingredient_id: string; quantity: number }>) => {
+      for (const row of rows || []) {
+        const key = row.id ? `id:${row.id}` : `ing:${row.ingredient_id}:${row.quantity}`;
+        if (seenMovKeys.has(key)) continue;
+        seenMovKeys.add(key);
+        collectedMovements.push(row);
+      }
+    };
+
     try {
-      movements = await env.AURA_DB.prepare(
+      const skuMovs = await env.AURA_DB.prepare(
         `SELECT id, ingredient_id, quantity FROM stock_movements WHERE reference_id = ? AND type = 'out' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
       )
         .bind(orderId, effectiveTenant)
         .all<{ id?: string; ingredient_id: string; quantity: number }>();
+      appendMovements(skuMovs.results);
     } catch {
       if (effectiveTenant === 'default') {
         try {
-          movements = await env.AURA_DB.prepare(
+          const skuMovs = await env.AURA_DB.prepare(
             `SELECT id, ingredient_id, quantity FROM stock_movements WHERE reference_id = ? AND type = 'out'`
           )
             .bind(orderId)
             .all<{ id?: string; ingredient_id: string; quantity: number }>();
+          appendMovements(skuMovs.results);
         } catch {
-          movements = await env.AURA_DB.prepare(
+          const skuMovs = await env.AURA_DB.prepare(
             `SELECT ingredient_id, quantity FROM stock_movements WHERE reference_id = ? AND type = 'out'`
           )
             .bind(orderId)
             .all<{ id?: string; ingredient_id: string; quantity: number }>();
+          appendMovements(skuMovs.results);
         }
-      } else {
-        movements = { results: [] };
       }
     }
 
-    if (!movements.results || movements.results.length === 0) {
-      try {
-        movements = await env.AURA_DB.prepare(
-          `SELECT id, ingredient_id, quantity FROM stock_movements
-           WHERE reference_id = ? AND reference_type = 'order' AND type IN ('consumption', 'order_deduction', 'deduction')
-             AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
-        )
-          .bind(orderId, effectiveTenant)
-          .all<{ id?: string; ingredient_id: string; quantity: number }>();
-      } catch {
-        movements = { results: [] };
-      }
-      if ((!movements.results || movements.results.length === 0) && effectiveTenant === 'default') {
-        const fallbackMovs = await env.AURA_DB.prepare(
-          `SELECT id, ingredient_id, quantity FROM stock_movements
-           WHERE reference_id = ? AND reference_type = 'order' AND type = 'consumption'`
-        )
-          .bind(orderId)
-          .all<{ id?: string; ingredient_id: string; quantity: number; tenant_id?: string | null }>();
-        movements = {
-          results: (fallbackMovs.results || []).filter((m) => matchesItemTenant(m as unknown as Record<string, unknown>)),
-        };
+    try {
+      const bomMovs = await env.AURA_DB.prepare(
+        `SELECT id, ingredient_id, quantity FROM stock_movements
+         WHERE reference_id = ? AND reference_type = 'order' AND type IN ('consumption', 'order_deduction', 'deduction')
+           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+      )
+        .bind(orderId, effectiveTenant)
+        .all<{ id?: string; ingredient_id: string; quantity: number }>();
+      appendMovements(bomMovs.results);
+    } catch {
+      if (effectiveTenant === 'default') {
+        try {
+          const fallbackMovs = await env.AURA_DB.prepare(
+            `SELECT id, ingredient_id, quantity FROM stock_movements
+             WHERE reference_id = ? AND reference_type = 'order' AND type = 'consumption'`
+          )
+            .bind(orderId)
+            .all<{ id?: string; ingredient_id: string; quantity: number; tenant_id?: string | null }>();
+          appendMovements(
+            (fallbackMovs.results || []).filter((m) => matchesItemTenant(m as unknown as Record<string, unknown>))
+          );
+        } catch {
+          // Ignore if consumption movements cannot be queried in minimal schema
+        }
       }
     }
+
+    movements = { results: collectedMovements };
 
     if (!movements.results || movements.results.length === 0) return;
 

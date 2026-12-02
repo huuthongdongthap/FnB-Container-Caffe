@@ -1050,8 +1050,11 @@ export async function splitOrders(
         }
       }
       // Full idempotent compensation for the cancelled parent order: cancels all pending parent
-      // payments (COD & PayOS), releases BOM/SKU inventory, refunds cashback_used, restores
-      // loyalty_points_redeemed, loyalty_vouchers, and promotions/promotion_redemptions.
+      // payments (COD & PayOS) and releases BOM/SKU inventory. When parentOrder.discount was
+      // preserved/prorated onto child orders, skip restoring cashback/points/voucher/promo so
+      // splitting cannot double-apply discounts and refund incentives simultaneously.
+      const totalAllocatedChildDiscount = allocatedDiscounts.reduce((sum, d) => sum + Math.max(0, d), 0);
+      const preserveParentIncentives = parentDiscount > 0 && totalAllocatedChildDiscount > 0;
       await compensateVoidedOrder({
         db,
         env: env as Record<string, unknown>,
@@ -1063,6 +1066,7 @@ export async function splitOrders(
         preCancelStatus: claimedParentPriorStatus || 'pending',
         actorId: actor?.id ?? null,
         skipTableRelease: true,
+        skipIncentiveRestore: preserveParentIncentives,
       }).catch((err) => {
         log.warn('Failed to compensate split parent order side-effects', {
           parentId: parentOrder?.id,
