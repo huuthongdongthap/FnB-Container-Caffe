@@ -24,7 +24,7 @@ import type { Env } from '../types/env';
 export const staffMobileRouter = new Hono<{ Bindings: Env }>();
 
 // ── Public: device login + token refresh + me ──
-const ALL_STAFF_ROLES = ['owner', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'kitchen', 'barista', 'chef', 'admin', 'shipper'];
+const ALL_STAFF_ROLES = ['owner', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'cashier', 'kitchen', 'barista', 'chef', 'bep', 'admin', 'shipper', 'rider'];
 
 const enforceMobileTenantScope = async (c: any, next: () => Promise<void>) => {
   const candidates = [
@@ -62,8 +62,10 @@ const enforceMobileTenantScope = async (c: any, next: () => Promise<void>) => {
   await next();
 };
 
+import { loginRateLimit } from '../middleware/rate-limit-login';
+
 const mobilePublic = new Hono<{ Bindings: Env }>();
-mobilePublic.post('/login', enforceMobileTenantScope, staffMobileLogin);
+mobilePublic.post('/login', loginRateLimit(), enforceMobileTenantScope, staffMobileLogin);
 mobilePublic.post('/refresh', enforceMobileTenantScope, staffTokenRefresh);
 mobilePublic.get('/me', requireStaff(ALL_STAFF_ROLES), enforceMobileTenantScope, (c) => getCurrentUser(c.req.raw, c.env));
 staffMobileRouter.route('/', mobilePublic);

@@ -186,12 +186,12 @@ describe('Phase 47 Slice AT1 — Payment Reconcile, Refund Boundary, OpenAPI Pay
         prepare: (sql: string) => ({
           bind: (..._args: unknown[]) => ({
             first: async () => {
-              if (sql.includes('reconcile_attempts')) {
+              if (sql.includes('job_attempts')) {
                 return {
                   id: 'pay_ERR',
                   order_id: 'ORD_ERR',
                   transaction_id: '999111',
-                  reconcile_attempts: 3,
+                  job_attempts: 3,
                   tenant_id: 'default',
                 };
               }

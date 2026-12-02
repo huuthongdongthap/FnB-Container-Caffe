@@ -154,7 +154,12 @@ export async function runSaasLifecycleCron(env: Env, now: Date = new Date()): Pr
          WHERE LOWER(t.id) NOT IN ('default', 'hq', '*')`
       )
       .all<TenantLifecycleRow>();
-    tenants = res.results || [];
+    const seenTenantIds = new Set<string>();
+    tenants = (res.results || []).filter((row) => {
+      if (!row?.id || seenTenantIds.has(row.id)) return false;
+      seenTenantIds.add(row.id);
+      return true;
+    });
   } catch {
     return summary;
   }

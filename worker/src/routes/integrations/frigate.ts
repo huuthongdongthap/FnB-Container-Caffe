@@ -52,8 +52,61 @@ function resolveFrigateTenant(c: Parameters<typeof getTenantId>[0]): string {
 }
 
 /**
- * A concrete tenant may only snapshot a camera it has recorded events for.
- * Fails closed: missing DB binding, query errors and unknown cameras all deny.
+ * Resolve admin-configured Frigate camera allowlist for a tenant.
+ * Reads from env.FRIGATE_TENANT_CAMERAS (JSON map) and tenants.settings_json (frigate_cameras / frigateCameras).
+ * Fails closed: returns an empty set if no allowlist is configured.
+ */
+async function getTenantAllowedCameras(
+  env: Env,
+  tenantId: string
+): Promise<Set<string>> {
+  const allowed = new Set<string>();
+  const rawEnvMap = (env as unknown as Record<string, unknown>).FRIGATE_TENANT_CAMERAS;
+  if (typeof rawEnvMap === 'string' && rawEnvMap.trim()) {
+    try {
+      const parsed = JSON.parse(rawEnvMap) as Record<string, unknown>;
+      const list = parsed[tenantId];
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          if (typeof item === 'string' && CAMERA_ID_REGEX.test(item.trim())) {
+            allowed.add(item.trim());
+          }
+        }
+      }
+    } catch {
+      log.warn('frigate_env_allowlist_parse_failed', { tenantId });
+    }
+  }
+
+  const db = (env.AURA_DB ?? (env as unknown as Record<string, unknown>).DB) as D1Database | undefined;
+  if (db) {
+    try {
+      const row = await db
+        .prepare('SELECT settings_json FROM tenants WHERE id = ? LIMIT 1')
+        .bind(tenantId)
+        .first<{ settings_json?: string | null }>();
+      if (row?.settings_json) {
+        const settings = JSON.parse(row.settings_json) as Record<string, unknown>;
+        const list = settings.frigate_cameras ?? settings.frigateCameras;
+        if (Array.isArray(list)) {
+          for (const item of list) {
+            if (typeof item === 'string' && CAMERA_ID_REGEX.test(item.trim())) {
+              allowed.add(item.trim());
+            }
+          }
+        }
+      }
+    } catch (err) {
+      log.warn('frigate_db_allowlist_lookup_failed', { tenantId, error: (err as Error).message });
+    }
+  }
+
+  return allowed;
+}
+
+/**
+ * A concrete tenant may only access cameras explicitly configured in its admin allowlist.
+ * Fails closed: missing allowlist, query errors and unknown cameras all deny.
  */
 async function verifyCameraTenant(
   env: Env,
@@ -61,25 +114,8 @@ async function verifyCameraTenant(
   tenantId: string
 ): Promise<boolean> {
   if (tenantId === '*') return true;
-  const db = (env.AURA_DB ?? (env as unknown as Record<string, unknown>).DB) as D1Database | undefined;
-  if (!db) {
-    log.error('frigate_camera_tenant_check_unavailable', { reason: 'db_binding_missing' });
-    return false;
-  }
-  try {
-    const row = await db
-      .prepare(
-        `SELECT 1 AS owned FROM frigate_events
-         WHERE camera = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
-         LIMIT 1`
-      )
-      .bind(camera, tenantId)
-      .first<{ owned?: number }>();
-    return Boolean(row);
-  } catch (err) {
-    log.error('frigate_camera_tenant_check_failed', { error: (err as Error).message });
-    return false;
-  }
+  const allowedCameras = await getTenantAllowedCameras(env, tenantId);
+  return allowedCameras.has(camera);
 }
 
 export function createFrigateRoutes() {
@@ -127,9 +163,20 @@ export function createFrigateRoutes() {
         return c.json({ success: false, error: 'Concrete store tenant required for Frigate event sync', mock: false }, 400);
       }
       const syncTenant = resolvedTenant === '*' ? 'default' : resolvedTenant;
+      let allowedCameras: string[] | undefined;
+      if (resolvedTenant !== '*') {
+        const allowSet = await getTenantAllowedCameras(c.env, syncTenant);
+        if (allowSet.size === 0) {
+          return c.json({ success: false, error: 'No Frigate cameras configured for current tenant', mock: false }, 403);
+        }
+        if (camera && !allowSet.has(camera)) {
+          return c.json({ success: false, error: 'Camera does not belong to current tenant', mock: false }, 403);
+        }
+        allowedCameras = Array.from(allowSet);
+      }
       const result = await syncFrigateEvents(
         c.env,
-        { camera: camera ?? undefined, limit: parsedLimit, tenantId: syncTenant },
+        { camera: camera ?? undefined, limit: parsedLimit, tenantId: syncTenant, allowedCameras },
         c.executionCtx as unknown as ExecutionContext
       );
       if (!result.ok) {

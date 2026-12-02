@@ -24,15 +24,10 @@ async function queryMetricsFirst<T>(
   tenantId: string
 ): Promise<T | null> {
   if (tenantId !== '*') {
-    try {
-      return await db
-        .prepare(`${baseSql}${TENANT_METRIC_PREDICATE}`)
-        .bind(...baseBinds, tenantId)
-        .first<T>();
-    } catch (err) {
-      if (tenantId === 'default') throw err;
-      return null;
-    }
+    return db
+      .prepare(`${baseSql}${TENANT_METRIC_PREDICATE}`)
+      .bind(...baseBinds, tenantId)
+      .first<T>();
   }
   return db.prepare(baseSql).bind(...baseBinds).first<T>();
 }
@@ -45,15 +40,10 @@ async function queryMetricsAll<T>(
   tenantId: string
 ): Promise<{ results?: T[] }> {
   if (tenantId !== '*') {
-    try {
-      return await db
-        .prepare(`${baseSql}${TENANT_METRIC_PREDICATE}${tailSql ? ` ${tailSql}` : ''}`)
-        .bind(...baseBinds, tenantId)
-        .all<T>();
-    } catch (err) {
-      if (tenantId === 'default') throw err;
-      return { results: [] };
-    }
+    return db
+      .prepare(`${baseSql}${TENANT_METRIC_PREDICATE}${tailSql ? ` ${tailSql}` : ''}`)
+      .bind(...baseBinds, tenantId)
+      .all<T>();
   }
   return db
     .prepare(`${baseSql}${tailSql ? ` ${tailSql}` : ''}`)

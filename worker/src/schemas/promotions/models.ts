@@ -35,6 +35,14 @@ export const PromotionRuleSchema = z.object({
   excludedCategoryIds: z.array(z.string().uuid()).max(200).optional(),
   customerTier: z.enum(['bronze', 'silver', 'gold', 'platinum']).optional(),
   maxUsesPerCustomer: z.number().int().positive().optional(),
+}).superRefine((data, ctx) => {
+  if (data.type === 'percentage' && data.value > 100) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['value'],
+      message: 'Percentage discount value cannot exceed 100',
+    });
+  }
 });
 
 export const PromotionScheduleSchema = z.object({
@@ -49,39 +57,79 @@ export const PromotionScheduleSchema = z.object({
 });
 
 export const PromotionCreateSchema = z.object({
-  slug: SlugSchema,
+  slug: SlugSchema.optional(),
   name: z.string().min(1).max(100),
   description: z.string().max(500).optional(),
-  type: z.enum(['code', 'auto', 'loyalty', 'referral']),
+  type: z.enum(['code', 'auto', 'loyalty', 'referral', 'percentage', 'percent', 'fixed', 'fixed_amount']).default('code'),
   status: z.enum(['draft', 'scheduled', 'active', 'paused', 'expired']).default('draft'),
-  rule: PromotionRuleSchema,
-  schedule: PromotionScheduleSchema,
+  rule: PromotionRuleSchema.optional(),
+  schedule: PromotionScheduleSchema.optional(),
   usageLimit: z.number().int().positive().nullable().optional(),
   usageLimitPerCustomer: z.number().int().positive().default(1),
-  code: z.string().min(3).max(50).regex(/^[A-Z0-9-_]+$/).optional(),
+  code: z.string().min(3).max(50).regex(/^[A-Za-z0-9-_]+$/),
+  discountType: z.enum(['percentage', 'percent', 'fixed', 'fixed_amount']).optional(),
+  discountValue: z.number().nonnegative().optional(),
+  maxUses: z.number().int().positive().nullable().optional(),
+  minOrderValue: MoneySchema.nullable().optional(),
+  maxDiscountValue: MoneySchema.nullable().optional(),
+  validFrom: z.string().min(1).nullable().optional(),
+  validTo: z.string().min(1).nullable().optional(),
+  isActive: z.boolean().optional(),
+  applicableItems: z.array(z.string().min(1)).max(200).nullable().optional(),
+  excludedItems: z.array(z.string().min(1)).max(200).nullable().optional(),
   stackable: z.boolean().default(false),
   priority: z.number().int().default(0),
-  locationIds: z.array(z.string().uuid()).max(100).optional(),
+  locationIds: z.array(z.string().min(1)).max(100).optional(),
   translations: z.array(PromotionTranslationSchema).max(20).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
+}).superRefine((data, ctx) => {
+  const effectiveType = data.discountType ?? data.rule?.type;
+  const effectiveValue = data.discountValue ?? data.rule?.value;
+  if ((effectiveType === 'percentage' || effectiveType === 'percent') && typeof effectiveValue === 'number' && effectiveValue > 100) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['discountValue'],
+      message: 'Percentage discount value cannot exceed 100',
+    });
+  }
 }).openapi('PromotionCreate');
 
 export const PromotionUpdateSchema = z.object({
   slug: SlugSchema.optional(),
   name: z.string().min(1).max(100).optional(),
   description: z.string().max(500).optional(),
-  type: z.enum(['code', 'auto', 'loyalty', 'referral']).optional(),
+  type: z.enum(['code', 'auto', 'loyalty', 'referral', 'percentage', 'percent', 'fixed', 'fixed_amount']).optional(),
   status: z.enum(['draft', 'scheduled', 'active', 'paused', 'expired']).optional(),
   rule: PromotionRuleSchema.optional(),
   schedule: PromotionScheduleSchema.optional(),
   usageLimit: z.number().int().positive().nullable().optional(),
   usageLimitPerCustomer: z.number().int().positive().optional(),
-  code: z.string().min(3).max(50).regex(/^[A-Z0-9-_]+$/).optional(),
+  code: z.string().min(3).max(50).regex(/^[A-Za-z0-9-_]+$/).optional(),
+  discountType: z.enum(['percentage', 'percent', 'fixed', 'fixed_amount']).optional(),
+  discountValue: z.number().nonnegative().optional(),
+  maxUses: z.number().int().positive().nullable().optional(),
+  minOrderValue: MoneySchema.nullable().optional(),
+  maxDiscountValue: MoneySchema.nullable().optional(),
+  validFrom: z.string().min(1).nullable().optional(),
+  validTo: z.string().min(1).nullable().optional(),
+  isActive: z.boolean().optional(),
+  applicableItems: z.array(z.string().min(1)).max(200).nullable().optional(),
+  excludedItems: z.array(z.string().min(1)).max(200).nullable().optional(),
   stackable: z.boolean().optional(),
   priority: z.number().int().optional(),
-  locationIds: z.array(z.string().uuid()).max(100).optional(),
+  locationIds: z.array(z.string().min(1)).max(100).optional(),
   translations: z.array(PromotionTranslationSchema).max(20).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
+}).superRefine((data, ctx) => {
+  const effectiveType = data.discountType ?? data.rule?.type;
+  const effectiveValue = data.discountValue ?? data.rule?.value;
+  if ((effectiveType === 'percentage' || effectiveType === 'percent') && typeof effectiveValue === 'number' && effectiveValue > 100) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['discountValue'],
+      message: 'Percentage discount value cannot exceed 100',
+    });
+  }
 }).openapi('PromotionUpdate');
 
 export const PromotionResponseSchema = z.object({
@@ -178,11 +226,14 @@ export const PromotionSummarySchema = z.object({
 }).openapi('PromotionSummary');
 
 export const PromotionUseRequestSchema = z.object({
-  promotionId: z.string().uuid(),
-  orderId: z.string().uuid(),
-  customerId: z.string().uuid().optional(),
+  promotionId: z.string().min(1).max(128),
+  orderId: z.string().min(1).max(128),
+  customerId: z.string().min(1).max(128).optional(),
   discountAmount: MoneySchema,
-  locationId: z.string().uuid().optional(),
+  orderAmount: MoneySchema.optional(),
+  orderValue: MoneySchema.optional(),
+  idempotencyKey: z.string().min(1).max(128).optional(),
+  locationId: z.string().min(1).max(128).optional(),
 }).openapi('PromotionUseRequest');
 
 // Export types

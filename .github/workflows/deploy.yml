@@ -155,7 +155,7 @@ jobs:
         run: |
           set -euo pipefail
           PATH="$GITHUB_WORKSPACE/worker/node_modules/.bin:$PATH" \
-            bash worker/scripts/apply-migrations.sh --remote --file "$MIGRATION_FILE_INPUT"
+            bash worker/scripts/apply-migrations.sh --remote --resume-existing --file "$MIGRATION_FILE_INPUT"
 
   deploy-pages:
     name: Deploy Cloudflare Pages
@@ -384,13 +384,14 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           set -euo pipefail
-          TARGET_VERSION="$WORKER_VERSION_ID"
+          TARGET_VERSION="${WORKER_VERSION_ID:-}"
           if [ -z "$TARGET_VERSION" ]; then
-            TARGET_VERSION="$BASELINE_VERSION_ID"
+            TARGET_VERSION="${BASELINE_VERSION_ID:-}"
           fi
+          ROLLBACK_REASON="${ROLLBACK_REASON_INPUT:-Manual rollback triggered through GitHub Actions}"
           if [ -z "$TARGET_VERSION" ]; then
             echo "No explicit target version supplied; rolling back to the previous deployment."
-            npx --no-install wrangler rollback --message "$ROLLBACK_REASON_INPUT" --yes
+            npx --no-install wrangler rollback --message "$ROLLBACK_REASON" --yes
             exit 0
           fi
           if ! printf '%s' "$TARGET_VERSION" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'; then
@@ -398,4 +399,4 @@ jobs:
             exit 1
           fi
           echo "Rolling back Worker to version $TARGET_VERSION..."
-          npx --no-install wrangler rollback "$TARGET_VERSION" --message "$ROLLBACK_REASON_INPUT" --yes
+          npx --no-install wrangler rollback "$TARGET_VERSION" --message "$ROLLBACK_REASON" --yes

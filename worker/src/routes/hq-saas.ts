@@ -480,9 +480,13 @@ export function createHqSaasRoutes() {
 
     await db.batch([
       db.prepare('UPDATE saas_tenants SET status = ?, updated_at = ? WHERE id = ?').bind(nextStatus, nowIso, tenantId),
-      db
-        .prepare('UPDATE tenant_subscriptions SET status = ?, updated_at = ? WHERE tenant_id = ?')
-        .bind(nextStatus, nowIso, tenantId),
+      suspend
+        ? db
+            .prepare("UPDATE tenant_subscriptions SET status = 'suspended', updated_at = ? WHERE tenant_id = ? AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled')")
+            .bind(nowIso, tenantId)
+        : db
+            .prepare("UPDATE tenant_subscriptions SET status = 'active', updated_at = ? WHERE tenant_id = ? AND LOWER(TRIM(COALESCE(status, ''))) = 'suspended'")
+            .bind(nowIso, tenantId),
       db
         .prepare(
           `INSERT INTO saas_audit_logs (id, tenant_id, actor_user_id, actor_role, action, after_json, reason, created_at)

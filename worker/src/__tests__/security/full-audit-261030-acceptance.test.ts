@@ -6590,6 +6590,11 @@ describe('Full Security Audit Acceptance — KDS Surfaces & Collection Guards', 
       expect(metricsDefJson.errors.total).toBe(0);
 
       // AK1.4: OpenAPI Cron stamps payload.tenant_id server-side and isolates summary for empty default tenant
+      try {
+        sql.exec("ALTER TABLE cron_jobs ADD COLUMN tenant_id TEXT DEFAULT 'default'");
+      } catch {
+        // column already present
+      }
       sql.prepare(
         `INSERT INTO cron_runs (id, job_id, status, started_at, duration_ms)
          VALUES ('crun-ak-b-1', 'cjob-foreign-b', 'success', ?, 120)`

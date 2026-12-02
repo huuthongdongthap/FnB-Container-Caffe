@@ -282,18 +282,7 @@ export async function handleRealtimeChannel(c: Context) {
         .map((v) => (typeof v === 'string' ? v.trim() : ''))
         .filter(Boolean);
       const ordCustId = orderRow.customer_id ? String(orderRow.customer_id).trim() : '';
-      let customerOwnsOrder = Boolean(ordCustId) && actorCandidateIds.includes(ordCustId);
-      if (!customerOwnsOrder && ordCustId && actorRec?.id) {
-        try {
-          const linkStmt = db.prepare(
-            "SELECT id FROM customers WHERE id = ? AND user_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
-          );
-          const linkRow = await linkStmt?.bind?.(ordCustId, actorRec.id, rowTenant)?.first?.<{ id?: string }>();
-          customerOwnsOrder = Boolean(linkRow?.id);
-        } catch {
-          // Optional customers.user_id linkage
-        }
-      }
+      const customerOwnsOrder = Boolean(ordCustId) && actorCandidateIds.includes(ordCustId);
       if (!customerOwnsOrder) {
         if (orderRow.guest_token_hash) {
           const providedToken = (
@@ -309,9 +298,9 @@ export async function handleRealtimeChannel(c: Context) {
           if (!timingSafeHexEqual(candidateHash, String(orderRow.guest_token_hash))) {
             return c.json({ error: 'Forbidden: invalid order tracking token' }, 403);
           }
-        } else if (ordCustId) {
+        } else {
           return c.json(
-            { error: actor ? 'Forbidden: order belongs to another customer' : 'Unauthorized' },
+            { error: actor ? 'Forbidden: order ownership cannot be verified' : 'Unauthorized' },
             actor ? 403 : 401
           );
         }
@@ -360,6 +349,7 @@ export async function handleRealtimeChannel(c: Context) {
       const headers = new Headers(c.req.raw.headers);
       if (tenantId) headers.set('X-Tenant-ID', tenantId);
       headers.set('X-Realtime-Audience', audience);
+      headers.set('X-Realtime-Role', actorRole || 'guest');
       if (audience === 'guest') {
         headers.set('X-Realtime-Order-ID', rawOrderId);
       }

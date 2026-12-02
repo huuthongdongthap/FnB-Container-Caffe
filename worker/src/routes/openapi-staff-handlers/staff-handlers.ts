@@ -273,15 +273,18 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       .map((r) => String(r.id));
     if (missingEmailIds.length > 0) {
       try {
-        const placeholders = missingEmailIds.map(() => '?').join(', ');
-        const idRows = (await db
-          .prepare(`SELECT staff_id, email FROM staff_login_identities WHERE staff_id IN (${placeholders})`)
-          .bind(...missingEmailIds)
-          .all()) as { results?: Array<{ staff_id: string; email?: string | null }> };
         const emailById = new Map<string, string>();
-        for (const row of idRows.results || []) {
-          if (row?.staff_id && row?.email) {
-            emailById.set(row.staff_id, row.email);
+        for (let i = 0; i < missingEmailIds.length; i += 80) {
+          const idChunk = missingEmailIds.slice(i, i + 80);
+          const placeholders = idChunk.map(() => '?').join(', ');
+          const idRows = (await db
+            .prepare(`SELECT staff_id, email FROM staff_login_identities WHERE staff_id IN (${placeholders})`)
+            .bind(...idChunk)
+            .all()) as { results?: Array<{ staff_id: string; email?: string | null }> };
+          for (const row of idRows.results || []) {
+            if (row?.staff_id && row?.email) {
+              emailById.set(row.staff_id, row.email);
+            }
           }
         }
         if (emailById.size > 0) {
@@ -753,9 +756,15 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     }
     const normalizedBodyEmail = body.email !== undefined ? String(body.email).trim().toLowerCase() : undefined;
     if (normalizedBodyEmail !== undefined) {
-      if (await staffEmailInUse(c.env, normalizedBodyEmail, id)) return c.json({ success: false, error: 'Email already exists' }, 409);
-      const identity = await db.prepare('SELECT staff_id FROM staff_login_identities WHERE LOWER(email) = ? AND staff_id != ?')
-        .bind(normalizedBodyEmail, id).first().catch(() => null);
+      if (await staffEmailInUse(c.env, normalizedBodyEmail, id, targetAccountTenant)) return c.json({ success: false, error: 'Email already exists' }, 409);
+      const identity = await db.prepare(
+        `SELECT sli.staff_id
+         FROM staff_login_identities sli
+         JOIN users u ON u.id = sli.staff_id
+         WHERE LOWER(sli.email) = ? AND sli.staff_id != ?
+           AND COALESCE(NULLIF(TRIM(u.tenant_id), ''), 'default') = ?`
+      )
+        .bind(normalizedBodyEmail, id, targetAccountTenant).first().catch(() => null);
       if (identity) return c.json({ success: false, error: 'Email already exists' }, 409);
       let emailExists: Record<string, unknown> | null = null;
       try {
@@ -866,11 +875,24 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       // Both statements use the same account/version/tenant guard and execute
       // in one D1 batch. The directory runs first so a stale write cannot rename
       // credentials after a competing account mutation advances the version.
-      const identity = db.prepare(`INSERT INTO staff_login_identities (email, staff_id)
-        SELECT ?, id FROM users WHERE ${guard.sql}
-        ON CONFLICT(staff_id) DO UPDATE SET email = excluded.email`).bind(normalizedBodyEmail, ...guard.values);
-      const results = await db.batch([identity, update]);
-      return results[1];
+      const tenantScopedIdentity = db.prepare(`INSERT INTO staff_login_identities (tenant_id, email, staff_id)
+        SELECT COALESCE(NULLIF(TRIM(tenant_id), ''), 'default'), ?, id FROM users WHERE ${guard.sql}
+        ON CONFLICT(staff_id) DO UPDATE SET tenant_id = excluded.tenant_id, email = excluded.email`)
+        .bind(normalizedBodyEmail, ...guard.values);
+      try {
+        const results = await db.batch([tenantScopedIdentity, update]);
+        return results[1];
+      } catch (err) {
+        if (!/no such column:\s*tenant_id|has no column named tenant_id/i.test(String(err))) {
+          throw err;
+        }
+        const legacyIdentity = db.prepare(`INSERT INTO staff_login_identities (email, staff_id)
+          SELECT ?, id FROM users WHERE ${guard.sql}
+          ON CONFLICT(staff_id) DO UPDATE SET email = excluded.email`)
+          .bind(normalizedBodyEmail, ...guard.values);
+        const results = await db.batch([legacyIdentity, update]);
+        return results[1];
+      }
     };
     let saved;
     try {

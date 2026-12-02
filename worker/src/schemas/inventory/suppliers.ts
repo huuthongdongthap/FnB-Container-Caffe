@@ -5,6 +5,7 @@ import {
   SuccessResponseSchema,
   ErrorResponseSchema,
   DateTimeSchema,
+  QueryBooleanSchema,
 } from '../common';
 import { IdParamsSchema } from './common';
 
@@ -83,8 +84,8 @@ export const supplierRoutes = {
     security: [{ BearerAuth: [] }],
     request: {
       query: PaginationQuerySchema.extend({
-        isActive: z.coerce.boolean().optional(),
-        is_active: z.coerce.boolean().optional(),
+        isActive: QueryBooleanSchema.optional(),
+        is_active: QueryBooleanSchema.optional(),
         search: z.string().optional(),
       }),
     },

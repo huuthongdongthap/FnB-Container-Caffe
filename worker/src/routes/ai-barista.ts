@@ -222,7 +222,7 @@ aiBaristaRouter.post('/recommend', async (c) => {
     'anonymous'
   ).slice(0, 64);
   const now = Date.now();
-  const bucketKey = `${tenantId === '*' ? 'default' : tenantId}:${clientIp}`;
+  const bucketKey = `ip:${clientIp}`;
 
   if (
     c.env?.AUTH_KV &&

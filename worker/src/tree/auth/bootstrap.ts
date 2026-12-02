@@ -18,7 +18,13 @@ export async function bootstrapOwner(request: Request, env: Record<string, unkno
       return errorResponse('AUTH_KV binding chưa cấu hình', 500);
     }
 
-    const existingOwner = await findExistingOwner(env as { AUTH_KV: import('@cloudflare/workers-types').KVNamespace });
+    const pilotTenantRaw = typeof env.PILOT_TENANT_ID === 'string' ? env.PILOT_TENANT_ID.trim() : '';
+    const bootstrapTenant = pilotTenantRaw && pilotTenantRaw !== '*' ? pilotTenantRaw : 'default';
+
+    const existingOwner = await findExistingOwner(
+      env as { AUTH_KV: import('@cloudflare/workers-types').KVNamespace; AURA_DB?: import('@cloudflare/workers-types').D1Database },
+      bootstrapTenant
+    );
     if (existingOwner) {
       return jsonResponse({
         success: false,

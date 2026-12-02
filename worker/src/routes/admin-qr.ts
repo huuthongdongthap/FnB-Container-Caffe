@@ -375,6 +375,17 @@ async function upsertTenantTableQrRows(
       .prepare(
         `INSERT INTO table_qr_codes (table_id, slug, tenant_id, updated_at)
          VALUES (?, ?, ?, datetime('now'))
+         ON CONFLICT(tenant_id, table_id) DO UPDATE SET
+           slug = excluded.slug,
+           updated_at = excluded.updated_at`
+      )
+      .bind(item.idKey, item.slug, item.tenantId);
+
+  const insertWithLegacyUnique = (item: { idKey: number | string; slug: string; tenantId: string }) =>
+    db
+      .prepare(
+        `INSERT INTO table_qr_codes (table_id, slug, tenant_id, updated_at)
+         VALUES (?, ?, ?, datetime('now'))
          ON CONFLICT(table_id) DO UPDATE SET
            slug = excluded.slug,
            tenant_id = excluded.tenant_id,
@@ -392,6 +403,21 @@ async function upsertTenantTableQrRows(
     }
     return generated;
   } catch (err) {
+    const errMsg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+    if (errMsg.includes('on conflict')) {
+      try {
+        if (typeof db.batch === 'function') {
+          await db.batch(entries.map(insertWithLegacyUnique));
+        } else {
+          for (const item of entries) {
+            await insertWithLegacyUnique(item).run();
+          }
+        }
+        return generated;
+      } catch {
+        // fall through to existing fallback
+      }
+    }
     const msg = String((err as Error)?.message || '').toLowerCase();
     if (msg.includes('no such table')) return generated;
     if (msg.includes('unique constraint failed') && msg.includes('slug')) {

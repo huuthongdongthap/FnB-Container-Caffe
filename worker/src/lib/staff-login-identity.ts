@@ -1,12 +1,26 @@
 import type { Env } from '../types/env';
 import { SessionUnavailableError } from './staff-session';
 
-export async function staffEmailInUse(env: Env, email: string, staffId?: string) {
+export async function staffEmailInUse(env: Env, email: string, staffId?: string, tenantId?: string) {
   const normalizedEmail = String(email || '').trim().toLowerCase();
+  const effectiveTenant = String(tenantId || 'default').trim() || 'default';
   try {
-    const raw = await env.AUTH_KV?.get(`user:${normalizedEmail}`);
-    if (!raw) return false;
-    const existing = JSON.parse(raw);
+    // Prefer tenant-scoped KV key so staff emails shared across tenants do not
+    // collide globally. Only fall back to the legacy global key when no tenant
+    // is requested, which happens for default-tenant accounts created before
+    // tenant-scoping was introduced.
+    const tenantKey = `user:${effectiveTenant}:${normalizedEmail}`;
+    const legacyKey = `user:${normalizedEmail}`;
+    const raw = await env.AUTH_KV?.get(tenantKey);
+    if (raw) {
+      const existing = JSON.parse(raw);
+      return !staffId || existing.id !== staffId;
+    }
+    const legacy = await env.AUTH_KV?.get(legacyKey);
+    if (!legacy) return false;
+    const existing = JSON.parse(legacy);
+    const legacyTenant = String(existing?.tenant_id || existing?.tenantId || '').trim();
+    if (legacyTenant && legacyTenant !== effectiveTenant) return false;
     return !staffId || existing.id !== staffId;
   } catch { throw new SessionUnavailableError(); }
 }
@@ -27,7 +41,15 @@ export async function findLoginUser(
   let legacy: Record<string, any> | null = null;
   let kvFailed = false;
   try {
-    const rawKv = (await env.AUTH_KV.get(`user:${normalizedEmail}`))
+    // Tenant-scoped KV reads first so staff emails shared across tenants do not
+    // clobber one another. Fall back to legacy global key only when no tenant
+    // is requested or the tenant-scoped read misses.
+    let tenantKvRaw: string | null = null;
+    if (requestedTenant) {
+      tenantKvRaw = await env.AUTH_KV.get(`user:${requestedTenant}:${normalizedEmail}`);
+    }
+    const rawKv = tenantKvRaw
+      || await env.AUTH_KV.get(`user:${normalizedEmail}`)
       || (normalizedEmail !== email ? await env.AUTH_KV.get(`user:${email}`) : null);
     legacy = JSON.parse(rawKv || 'null');
   }
@@ -144,8 +166,9 @@ export async function createStaffIdentity(env: Env, user: {
   password: string; email: string; active?: boolean;
 }, firstOwner = false) {
   const normalizedEmail = String(user.email || '').trim().toLowerCase();
+  const effectiveTenant = String(user.tenant_id || 'default').trim() || 'default';
   // Legacy customer/Staff accounts may not yet have a D1 login directory entry.
-  if (await staffEmailInUse(env, normalizedEmail, user.id)) return false;
+  if (await staffEmailInUse(env, normalizedEmail, user.id, effectiveTenant)) return false;
   const now = new Date().toISOString();
   const values = [user.id, user.name, user.role, user.phone, user.tenant_id,
     user.active === false ? 0 : 1, user.password, now, now];
@@ -153,13 +176,26 @@ export async function createStaffIdentity(env: Env, user: {
     (id, name, role, phone, tenant_id, is_active, auth_version, password_hash, created_at, updated_at)
     ${firstOwner ? "SELECT ?, ?, ?, ?, ?, ?, 1, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM users WHERE role = 'owner')" : 'VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)'}`)
     .bind(...values);
-  const identity = env.AURA_DB.prepare(`INSERT INTO staff_login_identities (email, staff_id)
-    SELECT ?, id FROM users WHERE id = ?`).bind(normalizedEmail, user.id);
+  const identity = env.AURA_DB.prepare(`INSERT INTO staff_login_identities (tenant_id, email, staff_id)
+    SELECT ?, ?, id FROM users WHERE id = ?`).bind(effectiveTenant, normalizedEmail, user.id);
   try {
     const result = await env.AURA_DB.batch([account, identity]);
     return (result[0]?.meta.changes || 0) > 0 && (result[1]?.meta.changes || 0) > 0;
   } catch (error) {
-    if (/UNIQUE constraint failed/i.test(String(error))) return false;
+    const message = String(error);
+    if (/UNIQUE constraint failed/i.test(message)) return false;
+    // Older installs do not yet have tenant_id on the identity directory.
+    if (/no such column:\s*tenant_id|has no column named tenant_id/i.test(message)) {
+      try {
+        const legacyIdentity = env.AURA_DB.prepare(`INSERT INTO staff_login_identities (email, staff_id)
+          SELECT ?, id FROM users WHERE id = ?`).bind(normalizedEmail, user.id);
+        const result = await env.AURA_DB.batch([account, legacyIdentity]);
+        return (result[0]?.meta.changes || 0) > 0 && (result[1]?.meta.changes || 0) > 0;
+      } catch (legacyError) {
+        if (/UNIQUE constraint failed/i.test(String(legacyError))) return false;
+        throw new SessionUnavailableError();
+      }
+    }
     throw new SessionUnavailableError();
   }
 }

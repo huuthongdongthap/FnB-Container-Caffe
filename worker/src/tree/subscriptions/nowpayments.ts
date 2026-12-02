@@ -32,7 +32,7 @@ export interface NowPaymentsInvoiceResponse {
   * Returns the reservation payload on success, or null if the gateway is not configured.
   */
 export async function createNowPaymentsInvoice(
-  env: { NOWPAYMENTS_API_KEY?: string; APP_URL?: string },
+  env: { NOWPAYMENTS_API_KEY?: string; API_BASE_URL?: string; FE_BASE_URL?: string; APP_URL?: string },
   invoiceId: string,
   amountVnd: number,
   orderDescription = 'AURA CAFE Container Rental'
@@ -45,7 +45,11 @@ export async function createNowPaymentsInvoice(
     throw new Error('NowPayments invoice amountVnd must be a positive finite number');
   }
 
-  const ipnUrl = `${env.APP_URL || 'http://localhost:3000'}/api/webhooks/nowpayments`;
+  const baseUrl = (env.API_BASE_URL || env.FE_BASE_URL || env.APP_URL || '').trim().replace(/\/+$/, '');
+  if (!baseUrl) {
+    throw new Error('NowPayments IPN base URL (API_BASE_URL or FE_BASE_URL) is not configured');
+  }
+  const ipnUrl = `${baseUrl}/api/webhooks/nowpayments`;
 
   const payload: NowPaymentsInvoicePayload = {
     price_amount: amountVnd,

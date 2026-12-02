@@ -568,6 +568,18 @@ describe('Loyalty, Referrals, Inventory PO, Customer Events & Audit Cutover (202
     sqlite.exec(migration1128_02Down);
     sqlite.exec(migration1128_02Up);
 
+    const migration1202_01Up = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261202_01_remaining_tenant_scoped_uniques.sql'),
+      'utf8'
+    );
+    const migration1202_01Down = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261202_01_remaining_tenant_scoped_uniques.down.sql'),
+      'utf8'
+    );
+    sqlite.exec(migration1202_01Up);
+    sqlite.exec(migration1202_01Down);
+    sqlite.exec(migration1202_01Up);
+
     const canonicalSqlite = new DatabaseSync(':memory:');
     canonicalSqlite.exec(readFileSync(resolve(__dirname, '../../../schema.sql'), 'utf8'));
     const getSchemaMap = (conn: DatabaseSync) => {

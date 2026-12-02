@@ -67,8 +67,15 @@ describe('findExistingOwner', () => {
       (kv as unknown as { paginationCursor: number }).paginationCursor = 1;
     }
 
-    const env = createMockEnv({ AUTH_KV: kv });
-    const result = await findExistingOwner(env as { AUTH_KV: typeof kv });
+    const mockDb = {
+      prepare: () => ({
+        bind: () => ({
+          first: async () => ({ id: 'owner@example.com', name: 'Owner Name', created_at: '2026-01-01T00:00:00Z' }),
+        }),
+      }),
+    };
+    const env = createMockEnv({ AUTH_KV: kv, AURA_DB: mockDb as unknown as D1Database });
+    const result = await findExistingOwner(env as { AUTH_KV: typeof kv; AURA_DB: D1Database });
 
     expect(result).not.toBeNull();
     expect(result).toEqual({
@@ -98,9 +105,7 @@ describe('findExistingOwner', () => {
     expect(result).toBeNull();
   });
 
-  it('handles malformed JSON entries gracefully and continues scanning', async() => {
-    // One valid non-owner entry and one malformed entry after it.
-    // The function must skip the bad entry and not throw.
+  it('returns null when KV has entries but D1 has no owner (no KV scan fallback)', async() => {
     const kv = createMockKV({
       'user:1': JSON.stringify({ email: 'staff@example.com', role: 'staff' }),
       'user:2': 'not-valid-json',
@@ -110,9 +115,7 @@ describe('findExistingOwner', () => {
     const env = createMockEnv({ AUTH_KV: kv });
     const result = await findExistingOwner(env as { AUTH_KV: typeof kv });
 
-    // Should still find the owner despite the malformed entry
-    expect(result).not.toBeNull();
-    expect(result!.email).toBe('owner@example.com');
+    expect(result).toBeNull();
   });
 
   it('skips entries missing the role field', async() => {
@@ -127,12 +130,17 @@ describe('findExistingOwner', () => {
   });
 
   it('defaults created_at to null when missing', async() => {
-    const kv = createMockKV({
-      'user:1': JSON.stringify({ email: 'owner@example.com', name: 'Owner', role: 'owner' })
-    });
+    const kv = createMockKV();
+    const mockDb = {
+      prepare: () => ({
+        bind: () => ({
+          first: async () => ({ id: 'owner@example.com', name: 'Owner', created_at: null }),
+        }),
+      }),
+    };
 
-    const env = createMockEnv({ AUTH_KV: kv });
-    const result = await findExistingOwner(env as { AUTH_KV: typeof kv });
+    const env = createMockEnv({ AUTH_KV: kv, AURA_DB: mockDb as unknown as D1Database });
+    const result = await findExistingOwner(env as { AUTH_KV: typeof kv; AURA_DB: D1Database });
 
     expect(result).not.toBeNull();
     expect(result!.email).toBe('owner@example.com');

@@ -90,35 +90,51 @@ export async function listRunsForStaffDay(
   if (rows.length === 0) return [];
 
   try {
+    const chunkArray = <T,>(items: readonly T[], size = 80): T[][] => {
+      const chunks: T[][] = [];
+      for (let i = 0; i < items.length; i += size) {
+        chunks.push(items.slice(i, i + size));
+      }
+      return chunks;
+    };
+
     const runIds = rows.map((row) => row.id);
-    const runPlaceholders = runIds.map(() => '?').join(', ');
-    const allItems = await sopDatabase(scope)
-      .prepare(
-        `SELECT id, tenant_id, run_id, template_item_id, is_checked, checked_at, checked_by,
-                note, value, created_at
-         FROM sop_run_items WHERE tenant_id = ? AND run_id IN (${runPlaceholders})`
-      )
-      .bind(scope.tenantId, ...runIds)
-      .all<SopRunItemRow>();
+    const allItemRows: SopRunItemRow[] = [];
+    for (const runChunk of chunkArray(runIds, 80)) {
+      const runPlaceholders = runChunk.map(() => '?').join(', ');
+      const chunkRes = await sopDatabase(scope)
+        .prepare(
+          `SELECT id, tenant_id, run_id, template_item_id, is_checked, checked_at, checked_by,
+                  note, value, created_at
+           FROM sop_run_items WHERE tenant_id = ? AND run_id IN (${runPlaceholders})`
+        )
+        .bind(scope.tenantId, ...runChunk)
+        .all<SopRunItemRow>();
+      allItemRows.push(...(chunkRes.results ?? []));
+    }
 
     const templateIds = [...new Set(rows.map((row) => row.template_id))];
-    const tplPlaceholders = templateIds.map(() => '?').join(', ');
-    const allTemplateItems = await sopDatabase(scope)
-      .prepare(
-        `${RUN_TEMPLATE_COLUMNS} WHERE ti.tenant_id = ? AND ti.template_id IN (${tplPlaceholders}) ORDER BY ti.order_index, ti.id`
-      )
-      .bind(scope.tenantId, ...templateIds)
-      .all<SopTemplateItemRow>();
+    const allTemplateItemRows: SopTemplateItemRow[] = [];
+    for (const tplChunk of chunkArray(templateIds, 80)) {
+      const tplPlaceholders = tplChunk.map(() => '?').join(', ');
+      const chunkRes = await sopDatabase(scope)
+        .prepare(
+          `${RUN_TEMPLATE_COLUMNS} WHERE ti.tenant_id = ? AND ti.template_id IN (${tplPlaceholders}) ORDER BY ti.order_index, ti.id`
+        )
+        .bind(scope.tenantId, ...tplChunk)
+        .all<SopTemplateItemRow>();
+      allTemplateItemRows.push(...(chunkRes.results ?? []));
+    }
 
     const itemsByRun = new Map<string, SopRunItemRow[]>();
-    for (const item of allItems.results ?? []) {
+    for (const item of allItemRows) {
       const list = itemsByRun.get(item.run_id) ?? [];
       list.push(item);
       itemsByRun.set(item.run_id, list);
     }
 
     const tplItemsByTemplate = new Map<string, SopTemplateItemRow[]>();
-    for (const tplItem of allTemplateItems.results ?? []) {
+    for (const tplItem of allTemplateItemRows) {
       const list = tplItemsByTemplate.get(tplItem.template_id) ?? [];
       list.push(tplItem);
       tplItemsByTemplate.set(tplItem.template_id, list);

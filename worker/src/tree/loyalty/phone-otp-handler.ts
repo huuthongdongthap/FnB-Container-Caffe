@@ -306,9 +306,10 @@ export async function handlePhoneOtpRequest(c: Context<{ Bindings: Env }>) {
       }
     }
 
-    if (c.env.TELEGRAM_BOT_TOKEN && c.env.TELEGRAM_CHAT_ID) {
+    if (!isStaffCaller && !remoteChannel && c.env.TELEGRAM_BOT_TOKEN && c.env.TELEGRAM_CHAT_ID) {
+      const maskedPhone = phone.length >= 4 ? `***${phone.slice(-4)}` : '****';
       const tgUrl = `https://api.telegram.org/bot${c.env.TELEGRAM_BOT_TOKEN}/sendMessage`;
-      const text = `🔐 [AURA OTP] Khách hàng: ${customer?.name || 'Thành viên mới'} (${phone})\nMã xác thực: ${otp} (hiệu lực 5 phút)`;
+      const text = `[OTP ALERT] Delivery fallback to store_counter for tenant ${tenantId} (${maskedPhone}). ZNS/SMS channels unavailable.`;
       safeWaitUntil(
         c,
         fetch(tgUrl, {

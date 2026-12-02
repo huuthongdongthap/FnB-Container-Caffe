@@ -336,7 +336,7 @@ describe('Wave 5 Regressions (#214, #215, #217, #218, #233, #238)', () => {
     // Customer has cashback_balance = 0 & visit_count = 0 on customers table, but live wallet = 45,000 and 2 completed orders = 190,000
     f.sqlite
       .prepare(
-        "INSERT INTO customers (id, email, name, phone, loyalty_points, lifetime_points, loyalty_tier, cashback_balance, total_spent, visit_count, tenant_id, updated_at, created_at) VALUES ('CUS_LIVE_1', 'live@aura.vn', 'Lê Minh', '0905556667', 190, 190, 'gold', 0, 0, 0, 'cafe-a', ?, '2026-01-01T00:00:00Z')",
+        "INSERT INTO customers (id, email, name, phone, loyalty_points, lifetime_points, loyalty_tier, cashback_balance, total_spent, visit_count, marketing_consent, tenant_id, updated_at, created_at) VALUES ('CUS_LIVE_1', 'live@aura.vn', 'Lê Minh', '0905556667', 190, 190, 'gold', 0, 0, 0, 1, 'cafe-a', ?, '2026-01-01T00:00:00Z')",
       )
       .run(new Date().toISOString());
     f.sqlite

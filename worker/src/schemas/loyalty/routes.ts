@@ -188,7 +188,7 @@ export const LoyaltyRoutes = {
       summary: 'Adjust customer points (admin)',
       tags: ['Loyalty'],
       security: [{ BearerAuth: [] }],
-      request: { body: { content: { 'application/json': { schema: z.object({ customerId: z.string().min(1), points: z.number().int(), reason: z.string().max(200), idempotencyKey: z.string().min(1) }) } } } },
+      request: { body: { content: { 'application/json': { schema: z.object({ customerId: z.string().min(1), points: z.number().int().min(-1_000_000).max(1_000_000), reason: z.string().max(200), idempotencyKey: z.string().min(1).max(128) }) } } } },
       responses: {
         200: { description: 'Adjusted', content: { 'application/json': { schema: SuccessResponseSchema(LoyaltyTransactionSchema) } } },
         400: { description: 'Validation error', content: { 'application/json': { schema: ErrorResponseSchema } } },
