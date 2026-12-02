@@ -121,17 +121,17 @@ staffTipsRouter.get('/', async (c) => {
 
   // Use a scalar subquery for table_sessions rather than a LEFT JOIN so multiple
   // sessions on the same table never multiply order tip totals.
-  const waiterSubquery = `(SELECT ts.waiter_id FROM table_sessions ts WHERE ts.table_id = o.table_id AND COALESCE(NULLIF(TRIM(ts.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') AND ts.created_at <= o.created_at ORDER BY ts.created_at DESC LIMIT 1)`;
-  const sessionSubquery = `(SELECT ts.id FROM table_sessions ts WHERE ts.table_id = o.table_id AND COALESCE(NULLIF(TRIM(ts.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') AND COALESCE(ts.created_at, '') <= COALESCE(o.created_at, '') ORDER BY ts.created_at DESC LIMIT 1)`;
+  // Tip attribution uses orders.updated_by (table_sessions has no waiter_id column in canonical schema).
+  const sessionSubquery = `(SELECT ts.id FROM table_sessions ts WHERE ts.table_id = o.table_id AND COALESCE(NULLIF(TRIM(ts.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') AND ts.created_at <= o.created_at ORDER BY ts.created_at DESC LIMIT 1)`;
   let query = `SELECT
-      COALESCE(o.updated_by, ${waiterSubquery}, 'unassigned') AS staff_id,
+      COALESCE(o.updated_by, 'unassigned') AS staff_id,
       COALESCE(u.name, 'Unassigned') AS staff_name,
       ? AS date,
       COALESCE(SUM(o.tip_amount), 0) AS tip_total,
       COUNT(DISTINCT o.id) AS order_count,
       COUNT(DISTINCT ${sessionSubquery}) AS session_count
     FROM orders o
-    LEFT JOIN users u ON u.id = COALESCE(o.updated_by, ${waiterSubquery}) AND COALESCE(NULLIF(TRIM(u.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default')
+    LEFT JOIN users u ON u.id = o.updated_by AND COALESCE(NULLIF(TRIM(u.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default')
     WHERE date(datetime(o.created_at, '+7 hours')) = ? AND o.tip_amount > 0
       AND COALESCE(o.status, '') NOT IN ('cancelled', 'rejected', 'failed', 'expired', 'refunded')
       AND COALESCE(o.payment_status, '') != 'refunded'`;
@@ -140,8 +140,8 @@ staffTipsRouter.get('/', async (c) => {
     query += " AND (COALESCE(NULLIF(o.tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = ?3)";
     params.push(tenantId);
   }
-  if (staffId) { query += ` AND COALESCE(o.updated_by, ${waiterSubquery}) = ?`; params.push(staffId); }
-  query += ` GROUP BY COALESCE(o.updated_by, ${waiterSubquery}, 'unassigned') ORDER BY tip_total DESC`;
+  if (staffId) { query += ' AND o.updated_by = ?'; params.push(staffId); }
+  query += " GROUP BY COALESCE(o.updated_by, 'unassigned') ORDER BY tip_total DESC";
 
   try {
     const stmt = db.prepare(query).bind(...params);

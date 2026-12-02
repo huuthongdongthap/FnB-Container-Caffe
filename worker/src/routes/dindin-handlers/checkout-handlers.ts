@@ -6,6 +6,7 @@ import { resolvePayosReconcileCredentials } from '../../lib/merchant-payment';
 import type { Env } from '../../types/env';
 import { queryFirst, execute, matchesTenantRow } from '../../lib/db';
 import { kvGet, kvSet } from '../../lib/kv';
+import { createLogger } from '../../middleware/logger';
 import {
   dindinCheckoutSchema,
   err,
@@ -21,6 +22,8 @@ import {
   idempotencyKVKey,
   type DindinContext,
 } from './types';
+
+const log = createLogger({ route: 'dindin-checkout' });
 
 export function registerCheckoutHandlers(router: Hono<{ Bindings: Env }>): void {
   // ── GET /checkouts ──────────────────────────────────────────────────────────
@@ -728,7 +731,10 @@ export function registerCheckoutHandlers(router: Hono<{ Bindings: Env }>): void 
           if (idempotencyKey && c.env.AUTH_KV) {
             await c.env.AUTH_KV.delete(idempotencyKVKey(idempotencyKey, tenantId)).catch(() => {});
           }
-          console.error('[dindin-checkout] Failed to persist PayOS payment record:', payErr);
+          log.error('Failed to persist PayOS payment record', {
+            order_id: orderId,
+            message: payErr instanceof Error ? payErr.message : String(payErr),
+          });
           return errorResponse(c as DindinContext, err('D06', 500, 'Lỗi ghi nhận thanh toán - vui lòng thử lại sau'));
         }
       } else {
@@ -747,7 +753,10 @@ export function registerCheckoutHandlers(router: Hono<{ Bindings: Env }>): void 
           if (idempotencyKey && c.env.AUTH_KV) {
             await c.env.AUTH_KV.delete(idempotencyKVKey(idempotencyKey, tenantId)).catch(() => {});
           }
-          console.error('[dindin-checkout] Failed to persist payment record:', payErr);
+          log.error('Failed to persist payment record', {
+            order_id: orderId,
+            message: payErr instanceof Error ? payErr.message : String(payErr),
+          });
           return errorResponse(c as DindinContext, err('D06', 500, 'Lỗi ghi nhận thanh toán - vui lòng thử lại sau'));
         }
       }

@@ -448,7 +448,9 @@ referralRouter.post('/apply', async(c) => {
         .run();
     }
   }
-  const changes = Number((usageRes as unknown as { meta?: { changes?: number } })?.meta?.changes ?? 0);
+  const changes = Number((usageRes as unknown as { meta?: { changes?: number }; changes?: number })?.meta?.changes
+    ?? (usageRes as { changes?: number } | undefined)?.changes
+    ?? 1);
   if (changes === 0) {
     await db.prepare('DELETE FROM referrals WHERE id = ?').bind(refId).run().catch(() => {});
     return c.json({ success: false, error: 'Mã giới thiệu đã hết lượt sử dụng' }, 409);

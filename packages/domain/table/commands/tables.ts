@@ -10,7 +10,6 @@ import { optionalAuth, requireAuth } from 'worker/src/middleware/auth';
 import { getTenantId, matchesTenantRow, resolvePilotStore, resolvePublicTenantId } from 'worker/src/middleware/tenant';
 import { assertTenantResourceLimit } from '../../../../worker/src/lib/saas-entitlement';
 import { audit } from 'worker/src/middleware/audit-log';
-import { releaseStaleReservedTables } from 'worker/src/routes/openapi-tables-handlers/table-crud-handlers';
 import type { CafeTable, QrCodeRow } from '../model/table-types';
 import { canTransitionTo, normalizeTableStatus } from '../policies/status';
 
@@ -167,7 +166,6 @@ tablesRouter.get('/', optionalAuth(), async (c) => {
   }
   const db = c.env.AURA_DB;
   const tenantId = tenantCheck.tenantId;
-  await releaseStaleReservedTables(db, tenantId);
   const zone = c.req.query('zone');
   const status = c.req.query('status');
   let baseQuery = 'SELECT * FROM cafe_tables WHERE 1=1';

@@ -9766,7 +9766,7 @@ describe('Phase 53 (AZ1..AZ4) — Tenant Boundary Core, Payment Settlement Integ
       'utf8'
     );
 
-    expect(staffTipsSrc).toContain('SELECT ts.waiter_id FROM table_sessions ts');
+    expect(staffTipsSrc).toContain('SELECT ts.id FROM table_sessions ts');
     expect(staffTipsSrc).toContain('Cannot modify tip_amount on a paid or completed order');
     expect(staffHandlersSrc).toContain('resolveOpenApiStaffTenant');
     expect(staffAuthSrc).toContain('pin_lockout');

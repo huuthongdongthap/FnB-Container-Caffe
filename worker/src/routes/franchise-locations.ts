@@ -275,8 +275,24 @@ franchiseRouter.get('/locations/:id/metrics', requireAuth(['owner', 'admin', 'ma
   }
 
   const locationCode = typeof location.code === 'string' ? location.code.trim() : '';
+  let locationCount = 1;
+  if (hasOrderLocationId) {
+    try {
+      const count = await db
+        .prepare("SELECT COUNT(*) AS count FROM franchise_locations WHERE COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
+        .bind(locTenant)
+        .first<{ count: number }>();
+      locationCount = Number(count?.count ?? 1);
+    } catch {
+      // If the legacy schema lacks franchise_locations tenancy, do not attribute unassigned orders.
+      locationCount = 2;
+    }
+  }
+  const includeUnassignedOrders = locationCount <= 1;
   const locationClause = hasOrderLocationId
-    ? "\n      AND (o.location_id IS NULL OR o.location_id = '' OR o.location_id = ?2 OR (?3 != '' AND o.location_id = ?3))"
+    ? includeUnassignedOrders
+      ? "\n      AND (o.location_id IS NULL OR o.location_id = '' OR o.location_id = ?2 OR (?3 != '' AND o.location_id = ?3))"
+      : "\n      AND (o.location_id = ?2 OR (?3 != '' AND o.location_id = ?3))"
     : '';
   const primaryQuery = `
     SELECT COUNT(*) as order_count,
@@ -306,7 +322,7 @@ franchiseRouter.get('/locations/:id/metrics', requireAuth(['owner', 'admin', 'ma
       .first<{ order_count: number; gross_sales: number }>();
   } catch (err) {
     if (!/no such (column|table):/i.test(String(err))) {
-      console.error('[franchise-locations] metrics query failed:', err);
+      log.error('metrics query failed', { message: err instanceof Error ? err.message : String(err) });
       return c.json({ success: false, error: 'Failed to load location metrics' }, 500);
     }
     try {

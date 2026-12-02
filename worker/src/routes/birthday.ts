@@ -146,7 +146,7 @@ async function findBirthdayCustomer(
     if (tenantId !== '*') {
       try {
         row = await db
-          .prepare(`SELECT *, date_of_birth AS birthday FROM customers WHERE ${col} = ? ORDER BY CASE WHEN COALESCE(NULLIF(tenant_id, ''), 'default') = ? THEN 0 ELSE 1 END`)
+          .prepare(`SELECT *, COALESCE(NULLIF(TRIM(birthday), ''), date_of_birth) AS birthday FROM customers WHERE ${col} = ? ORDER BY CASE WHEN COALESCE(NULLIF(tenant_id, ''), 'default') = ? THEN 0 ELSE 1 END`)
           .bind(val, tenantId)
           .first<BirthdayCustomerRow>();
       } catch {
@@ -158,7 +158,7 @@ async function findBirthdayCustomer(
     } else {
       try {
         row = await db
-          .prepare(`SELECT *, date_of_birth AS birthday FROM customers WHERE ${col} = ?`)
+          .prepare(`SELECT *, COALESCE(NULLIF(TRIM(birthday), ''), date_of_birth) AS birthday FROM customers WHERE ${col} = ?`)
           .bind(val)
           .first<BirthdayCustomerRow>();
       } catch {
@@ -174,7 +174,7 @@ async function findBirthdayCustomer(
     }
     try {
       row = await db
-        .prepare(`SELECT *, date_of_birth AS birthday FROM customers WHERE ${col} = ?`)
+        .prepare(`SELECT *, COALESCE(NULLIF(TRIM(birthday), ''), date_of_birth) AS birthday FROM customers WHERE ${col} = ?`)
         .bind(val)
         .first<BirthdayCustomerRow>();
     } catch {

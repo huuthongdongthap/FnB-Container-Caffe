@@ -14,7 +14,7 @@ import type {
   VatInvoicePayload
 } from './types';
 import { getDefaultAccountConfig } from './customers-crm';
-import { mapInvoiceLine, mapTaxLine } from './items-menu';
+import { mapInvoiceLine } from './items-menu';
 
 function generateInvoiceName(order: OrderRecord, invoiceDate: string): string {
   const dateParts = invoiceDate.split('-');

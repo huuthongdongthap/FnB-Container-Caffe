@@ -286,8 +286,8 @@ describe('processReferralCashbackOnFirstOrder', () => {
     expect(result.cashback_awarded_vnd).toBe(10000);
     expect(result.new_balance).toBe(10000);
     expect(t.batchCount).toBe(1);
-    // referral update runs first to claim atomically; batch has wallet insert + wallet update + tx insert + audit insert = 4
-    expect(t.batchLengths[0]).toBe(4);
+    // wallet insert + wallet update + tx insert + referral update + audit insert = 5
+    expect(t.batchLengths[0]).toBe(5);
   });
 
   it('success: uses existing wallet without inserting new one', async () => {
@@ -304,8 +304,8 @@ describe('processReferralCashbackOnFirstOrder', () => {
     expect(result.success).toBe(true);
     expect(result.new_balance).toBe(15000); // 5000 + 10000
     expect(t.batchCount).toBe(1);
-    // referral update runs first to claim atomically; batch has wallet update + tx insert + audit insert = 3
-    expect(t.batchLengths[0]).toBe(3);
+    // no wallet insert: wallet update + tx insert + referral update + audit insert = 4
+    expect(t.batchLengths[0]).toBe(4);
   });
 });
 

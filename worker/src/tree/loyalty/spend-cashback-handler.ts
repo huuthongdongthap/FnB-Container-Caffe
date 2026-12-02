@@ -331,6 +331,42 @@ export async function handleSpendCashback(c: Context<{ Bindings: Env }>) {
     );
   }
 
+  const buildOrderRollbackSql = () => {
+    const parts = ['cashback_used = 0'];
+    const binds: unknown[] = [];
+    if (orderHasDiscount) {
+      parts.push('discount = MAX(0, COALESCE(discount, 0) - ?)');
+      binds.push(amount);
+    }
+    if (orderHasTotalAmount) {
+      parts.push(
+        'total = COALESCE(total, 0) + ?',
+        'total_amount = COALESCE(total_amount, COALESCE(total, 0)) + ?',
+      );
+      binds.push(amount, amount);
+    } else {
+      parts.push('total = COALESCE(total, 0) + ?');
+      binds.push(amount);
+    }
+    binds.push(order_id, amount, storeTenant);
+    return {
+      sql: `UPDATE orders SET ${parts.join(', ')} WHERE id = ? AND COALESCE(cashback_used, 0) = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`,
+      binds,
+    };
+  };
+
+  const compensateOrderUpdate = async (): Promise<number> => {
+    const { sql, binds } = buildOrderRollbackSql();
+    const res = await db.prepare(sql).bind(...binds).run().catch(() => null);
+    return getChanges(res as { meta?: { changes?: number }; changes?: number } | undefined);
+  };
+
+  const compensateWalletDebit = async (): Promise<void> => {
+    await db.prepare(
+      "UPDATE cashback_wallets SET balance = balance + ?, total_spent = MAX(0, total_spent - ?), updated_at = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+    ).bind(amount, amount, now, cust.id, storeTenant).run().catch(() => {});
+  };
+
   let orderChanges = 0;
   let walletChanges = 0;
   let txChanges = 0;
@@ -343,19 +379,8 @@ export async function handleSpendCashback(c: Context<{ Bindings: Env }>) {
     } catch (batchErr) {
       // On real D1, db.batch() rolls back atomically so cashback_used is already 0 (no-op).
       // On non-transactional SQLite test wrappers, compensate if order/wallet mutated before ledger insert failed.
-      const ordRollback = await db.prepare(
-        orderHasTotalAmount
-          ? "UPDATE orders SET cashback_used = 0, discount = MAX(0, COALESCE(discount, 0) - ?), total = COALESCE(total, 0) + ?, total_amount = COALESCE(total_amount, COALESCE(total, 0)) + ? WHERE id = ? AND COALESCE(cashback_used, 0) = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-          : "UPDATE orders SET cashback_used = 0, discount = MAX(0, COALESCE(discount, 0) - ?), total = COALESCE(total, 0) + ? WHERE id = ? AND COALESCE(cashback_used, 0) = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-      ).bind(
-        ...(orderHasTotalAmount
-          ? [amount, amount, amount, order_id, amount, storeTenant]
-          : [amount, amount, order_id, amount, storeTenant])
-      ).run().catch(() => null);
-      if (getChanges(ordRollback as { meta?: { changes?: number }; changes?: number } | undefined) > 0) {
-        await db.prepare(
-          "UPDATE cashback_wallets SET balance = balance + ?, total_spent = MAX(0, total_spent - ?), updated_at = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-        ).bind(amount, amount, now, cust.id, storeTenant).run().catch(() => {});
+      if ((await compensateOrderUpdate()) > 0) {
+        await compensateWalletDebit();
       }
       throw batchErr;
     }
@@ -368,18 +393,16 @@ export async function handleSpendCashback(c: Context<{ Bindings: Env }>) {
     const wRes = await walletUpdateStmt.run();
     walletChanges = getChanges(wRes as { meta?: { changes?: number }; changes?: number } | undefined);
     if (walletChanges === 0) {
+      // Wallet debit failed: revert the order update so the customer never gets a free discount.
+      await compensateOrderUpdate();
       return c.json({ success: false, error: 'So du khong du (race condition)', balance: wallet.balance }, 400);
     }
     try {
       const tRes = await txInsertStmt.run();
       txChanges = getChanges(tRes as { meta?: { changes?: number }; changes?: number } | undefined);
     } catch (txErr) {
-      await db.prepare(
-        "UPDATE orders SET cashback_used = 0, discount = MAX(0, COALESCE(discount, 0) - ?), total = COALESCE(total, 0) + ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-      ).bind(amount, amount, order_id, storeTenant).run().catch(() => {});
-      await db.prepare(
-        "UPDATE cashback_wallets SET balance = balance + ?, total_spent = MAX(0, total_spent - ?), updated_at = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-      ).bind(amount, amount, now, cust.id, storeTenant).run().catch(() => {});
+      await compensateOrderUpdate();
+      await compensateWalletDebit();
       throw txErr;
     }
     if (stmts[3]) {
@@ -388,6 +411,13 @@ export async function handleSpendCashback(c: Context<{ Bindings: Env }>) {
   }
 
   if (orderChanges !== 1 || walletChanges !== 1 || txChanges !== 1) {
+    // Compensate any partial commit (e.g. order updated while wallet/ledger matched 0 rows).
+    if (orderChanges > 0) {
+      await compensateOrderUpdate();
+    }
+    if (walletChanges > 0) {
+      await compensateWalletDebit();
+    }
     if (orderChanges === 0) {
       return c.json({ success: false, error: 'Ví đã được dùng cho đơn này hoặc đơn không hợp lệ' }, 409);
     }

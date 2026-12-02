@@ -13,6 +13,14 @@ const log = createLogger({ route: 'cal-booking-webhook' });
 const WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS = 300;
 const WEBHOOK_REPLAY_TTL_SECONDS = 600;
 
+function isMissingTable(error: unknown, table: 'reservations' | 'bookings'): boolean {
+  return new RegExp(`no such table:\\s*${table}`, 'i').test(String(error));
+}
+
+function isMissingColumn(error: unknown, column: string): boolean {
+  return new RegExp(`no such column:\\s*${column}`, 'i').test(String(error));
+}
+
 function isFreshCalWebhookTimestamp(
   rawTs: string | undefined | null,
   requireTimestamp = false,
@@ -420,7 +428,7 @@ export function registerWebhookHandler(router: Hono<{ Bindings: Env }>): void {
         const insertLegacyBooking = async (): Promise<boolean> => {
           const allowBooking = await canMutateBookingByUid(db, payload.uid, effectiveTenant);
           if (!allowBooking) return false;
-          try {
+          const insertTenantIdBooking = async (): Promise<void> => {
             await db.prepare(
               `INSERT INTO bookings (cal_uid, title, start_time, end_time, attendee_name, attendee_email, status, metadata, tenant_id, created_at, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?)`
@@ -429,19 +437,31 @@ export function registerWebhookHandler(router: Hono<{ Bindings: Env }>): void {
               attendee.name, attendee.email,
               JSON.stringify(metaWithTenant), effectiveTenant, now, now
             ).run();
+          };
+          try {
+            await insertTenantIdBooking();
             return true;
-          } catch {
-            if (effectiveTenant !== 'default') throw new Error('Failed to insert booking');
+          } catch (error) {
+            if (!isMissingColumn(error, 'tenant_id')) throw error;
           }
-          await db.prepare(
-            `INSERT INTO bookings (cal_uid, title, start_time, end_time, attendee_name, attendee_email, status, metadata, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?)`
-          ).bind(
-            payload.uid, payload.title, payload.startTime, payload.endTime,
-            attendee.name, attendee.email,
-            JSON.stringify(metaWithTenant), now, now
-          ).run();
-          return true;
+          // Legacy bookings table without a tenant_id column: write without tenant_id
+          // only for the default tenant, to avoid cross-tenant attribution. Canonical
+          // schema owns reservations otherwise; missing table is tolerated below.
+          if (effectiveTenant !== 'default') return false;
+          try {
+            await db.prepare(
+              `INSERT INTO bookings (cal_uid, title, start_time, end_time, attendee_name, attendee_email, status, metadata, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?)`
+            ).bind(
+              payload.uid, payload.title, payload.startTime, payload.endTime,
+              attendee.name, attendee.email,
+              JSON.stringify(metaWithTenant), now, now
+            ).run();
+            return true;
+          } catch (error) {
+            if (!isMissingTable(error, 'bookings')) throw error;
+          }
+          return false;
         };
         try {
           const result = await createReservationFromBooking(db, payload, activeTenant);
@@ -486,7 +506,9 @@ export function registerWebhookHandler(router: Hono<{ Bindings: Env }>): void {
           const res = await db.prepare(
             "UPDATE reservations SET status = 'cancelled', updated_at = ? WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND cal_booking_uid = ?"
           ).bind(now, activeTenant, activeTenant, payload.uid).run();
-          if ((res as { meta?: { changes?: number } })?.meta?.changes === 0) {
+          if (((res as { meta?: { changes?: number }; changes?: number })?.meta?.changes
+            ?? (res as { changes?: number })?.changes
+            ?? 0) === 0) {
             await db.prepare(
               "UPDATE bookings SET status = 'cancelled', cancellation_reason = ?, updated_at = ? WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND cal_uid = ?"
             ).bind(payload.cancellationReason || '', now, activeTenant, activeTenant, payload.uid).run().catch(() => {});

@@ -597,15 +597,12 @@ describe('Phase 49 Slice AV1 — Loyalty, Cashback, Referrals & Admin Loyalty Ha
     expect(countRefsForB.bonus_type).toBe('cashback');
 
     // 4d. processReferralCashbackOnFirstOrder detects 0 changes when referral status is concurrently claimed
-    const origPrepareRef = d1.prepare.bind(d1);
-    const refSpy = vi.spyOn(d1, 'prepare').mockImplementation((query: string) => {
-      if (query.includes("UPDATE referrals SET status = 'completed'")) {
-        sql.exec("UPDATE referrals SET status = 'completed' WHERE id = 'ref_inplace_1'");
-      }
-      return origPrepareRef(query);
+    const origBatch = d1.batch.bind(d1);
+    vi.spyOn(d1, 'batch').mockImplementationOnce(async (stmts) => {
+      sql.exec("UPDATE referrals SET status = 'completed' WHERE id = 'ref_inplace_1'");
+      return origBatch(stmts);
     });
     const concurrentCashbackRes = await processReferralCashbackOnFirstOrder(d1 as any, 'ref_new_b', 'ord_first_b', 50000, 'store_a');
-    refSpy.mockRestore();
     expect(concurrentCashbackRes).toEqual({ success: false, reason: 'no_pending_referral' });
 
     // 4e. processReferralOnFirstOrder scopes referral_codes and loyalty_accounts updates by tenant
