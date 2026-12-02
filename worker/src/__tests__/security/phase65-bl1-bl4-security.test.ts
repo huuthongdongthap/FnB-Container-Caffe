@@ -782,6 +782,15 @@ describe('Phase 65 Security & Operational Regression Suite (BL1-BL4)', () => {
           price_vnd INTEGER,
           billing_cycle TEXT
         );
+        CREATE TABLE users (
+          id TEXT PRIMARY KEY,
+          name TEXT,
+          role TEXT,
+          tenant_id TEXT DEFAULT 'default',
+          is_active INTEGER DEFAULT 1,
+          auth_version INTEGER DEFAULT 1
+        );
+        INSERT INTO users (id, name, role, tenant_id, is_active, auth_version) VALUES ('owner_a', 'Owner A', 'owner', 'store-a', 1, 1);
         CREATE TABLE subscription_invoices (
           id TEXT PRIMARY KEY,
           tenant_id TEXT,

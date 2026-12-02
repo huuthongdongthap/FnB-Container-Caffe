@@ -9,7 +9,7 @@ import { errorHandler } from './middleware/error-handler';
 import { correlationId } from './middleware/correlation-id';
 import { requestMetrics } from './middleware/request-metrics';
 import { securityHeaders } from './middleware/security-headers';
-import { orderBodyLimit, authBodyLimit } from './middleware/body-limit';
+import { orderBodyLimit, authBodyLimit, paymentBodyLimit, defaultBodyLimit } from './middleware/body-limit';
 import { requireAuth } from './middleware/auth';
 import { tenantMiddleware } from './middleware/tenant';
 import { hostTenantMiddleware } from './middleware/host-tenant';
@@ -170,14 +170,19 @@ app.use('*', correlationId());
 app.use('*', securityHeaders());
 app.use('*', requestMetrics());
 app.use('*', hostTenantMiddleware);
-app.use('*', saasWriteGuard);
-// Body ceilings go before the routers so an oversized payload is rejected
-// before any route handler pays to parse it.
+// Body ceilings MUST run before saasWriteGuard so oversized payloads are rejected
+// with 413 before any middleware or route handler parses JSON.
 app.use('/api/orders/*', orderBodyLimit());
 app.use('/api/orders', orderBodyLimit());
 app.use('/api/kds/orders/*', orderBodyLimit());
 app.use('/api/auth/*', authBodyLimit());
 app.use('/mobile/*', authBodyLimit());
+app.use('/api/webhooks/*', paymentBodyLimit());
+app.use('/api/webhook/*', paymentBodyLimit());
+app.use('/api/payments/*', paymentBodyLimit());
+app.use('/api/payment/*', paymentBodyLimit());
+app.use('/api/*', defaultBodyLimit());
+app.use('*', saasWriteGuard);
 app.onError(errorHandler);
 
 // ── Menu & Unified Orders Router (Single Runtime Owner) ──

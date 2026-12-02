@@ -9,6 +9,7 @@
 
 import type { Env } from 'worker/src/types/env';
 import type { AuthUser } from 'worker/src/middleware/auth';
+import { isHQSuperAdmin } from 'worker/src/middleware/tenant';
 
 export const SOP_ROLES = [
   'owner',
@@ -98,9 +99,7 @@ export function sopScope(
   const envTenant = envRecord?.SOP_TENANT_ID?.trim() || envRecord?.PILOT_TENANT_ID?.trim() || undefined;
   const concreteEnvTenant =
     envTenant && envTenant !== '*' && envTenant.toLowerCase() !== 'hq' ? envTenant : undefined;
-  const isHq =
-    (role === 'owner' || role === 'admin') &&
-    (!userTenant || userTenant === 'default' || userTenant.toLowerCase() === 'hq' || userTenant === '*');
+  const isHq = isHQSuperAdmin(user);
   if (
     !isHq &&
     (userTenant === '*' ||

@@ -8,7 +8,7 @@ export const ALL_TRIGGERS: CampaignTrigger[] = [
   'cashback_expiry'
 ];
 
-export const ALL_CHANNELS: CampaignChannel[] = ['sms', 'email', 'zalo'];
+export const ALL_CHANNELS: CampaignChannel[] = ['sms', 'email', 'zalo', 'push'];
 
 export interface CampaignConfig {
   trigger: CampaignTrigger;

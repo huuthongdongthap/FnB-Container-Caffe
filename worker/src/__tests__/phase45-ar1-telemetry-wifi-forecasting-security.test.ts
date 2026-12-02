@@ -219,10 +219,10 @@ describe('Phase 45 Slice AR1: Telemetry, WiFi Portal, Inventory & Demand Forecas
         '/login',
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Tenant-ID': 'tenant_sadec_02' },
+          headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ mac: 'aa:bb:cc:dd:ee:02', phone: '0901234567', name: 'Guest Franchise' }),
         },
-        env
+        { ...env, PILOT_TENANT_ID: 'tenant_sadec_02' }
       );
       expect(resFranchise.status).toBe(200);
       const bodyFranchise = (await resFranchise.json()) as { success: boolean; customer_id: string; session_id: string };

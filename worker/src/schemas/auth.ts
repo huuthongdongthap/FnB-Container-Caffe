@@ -11,6 +11,7 @@ import {
   LoyaltyTierEnum,
   DeviceFingerprintSchema,
   IdempotencyKeySchema,
+  QueryBooleanSchema,
 } from './common';
 
 /**
@@ -254,7 +255,7 @@ export const AuthRoutes = {
     summary: 'List all staff members (owner only)',
     tags: ['Auth'],
     security: [{ BearerAuth: [] }],
-    request: { query: PaginationQuerySchema.extend({ role: StaffRoleEnum.optional(), isActive: z.coerce.boolean().optional() }) },
+    request: { query: PaginationQuerySchema.extend({ role: StaffRoleEnum.optional(), isActive: QueryBooleanSchema.optional() }) },
     responses: {
       200: { description: 'Staff list', content: { 'application/json': { schema: SuccessResponseSchema(StaffListResponseSchema) } } },
       401: { description: 'Unauthorized', content: { 'application/json': { schema: ErrorResponseSchema } } },

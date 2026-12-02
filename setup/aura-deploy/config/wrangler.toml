@@ -1,3 +1,7 @@
+# DEPRECATED TEMPLATE — DO NOT USE FOR PRODUCTION DEPLOYS.
+# Canonical Worker configuration is maintained exclusively in `worker/wrangler.toml`.
+# This legacy template is retained only for reference and lacks current bindings/vars.
+
 name = "aura-cafe-{{DOMAIN_SLUG}}"
 main = "src/index.ts"
 compatibility_date = "2026-07-01"

@@ -26,11 +26,17 @@ const EXEMPT_PREFIXES = [
   '/api/auth/refresh',
   '/api/auth/forgot-password',
   '/api/auth/reset-password',
+  '/api/auth/verify-email',
+  '/api/auth/change-password',
+  '/mobile/login',
+  '/mobile/refresh',
   '/api/v1/auth/login',
   '/api/v1/auth/logout',
   '/api/v1/auth/refresh',
   '/api/v1/auth/forgot-password',
   '/api/v1/auth/reset-password',
+  '/api/v1/auth/verify-email',
+  '/api/v1/auth/change-password',
   '/api/saas/signup',
   '/api/saas/check-slug',
   '/api/saas/billing',
@@ -81,9 +87,15 @@ async function resolveGuestCandidateTenants(c: Context<{ Bindings: Env }>): Prom
   addCandidate(readQuery('tenant_id') || readQuery('tenantId'));
   addCandidate(readQuery('store_id') || readQuery('storeId'));
 
-  // Inspect JSON body for tenant_id / store_id on public guest write routes
+  // Inspect JSON body for tenant_id / store_id on public guest write routes (bounded by Content-Length)
   const contentType = (readHeader('content-type') || readHeader('Content-Type') || '').toLowerCase();
-  if (contentType.includes('application/json') && c.req.raw && typeof c.req.raw.clone === 'function') {
+  const contentLength = Number(readHeader('content-length') || readHeader('Content-Length') || '0');
+  if (
+    contentType.includes('application/json') &&
+    (!Number.isFinite(contentLength) || contentLength <= 65536) &&
+    c.req.raw &&
+    typeof c.req.raw.clone === 'function'
+  ) {
     try {
       const parsed = (await c.req.raw.clone().json()) as Record<string, unknown> | null;
       if (parsed && typeof parsed === 'object') {
@@ -161,10 +173,20 @@ export async function enforceSaasWriteGuard(
   const userTenant = resolvedUser
     ? String(resolvedUser.tenantId || resolvedUser.tenant_id || '').trim()
     : '';
-  const candidateTenants = await resolveGuestCandidateTenants(c);
+  // Only scan guest candidate headers/body when the caller is NOT authenticated.
+  const candidateTenants = resolvedUser ? [] : await resolveGuestCandidateTenants(c);
+  const pilotTenant =
+    typeof c.env?.PILOT_TENANT_ID === 'string' &&
+    c.env.PILOT_TENANT_ID.trim() &&
+    c.env.PILOT_TENANT_ID.trim() !== '*'
+      ? c.env.PILOT_TENANT_ID.trim()
+      : '';
   const targetTenants = Array.from(
     new Set([userTenant, ...candidateTenants].filter((tid) => !isControlTenantId(tid)))
   );
+  if (targetTenants.length === 0 && pilotTenant && !isControlTenantId(pilotTenant)) {
+    targetTenants.push(pilotTenant);
+  }
 
   if (targetTenants.length === 0) {
     return null;

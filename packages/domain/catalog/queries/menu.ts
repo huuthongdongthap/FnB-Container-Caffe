@@ -4,7 +4,8 @@
  * Business logic preserved exactly.
  */
 import { jsonResponse, errorResponse } from 'worker/src/middleware/cors';
-import { verifyJWT } from 'worker/src/lib/jwt';
+import { authenticateRequest } from 'worker/src/lib/staff-session-auth';
+import type { Env } from 'worker/src/types/env';
 import { createLogger } from 'worker/src/middleware/logger';
 import { isHQSuperAdmin, matchesTenantRow, resolvePilotStore } from 'worker/src/middleware/tenant';
 import type { MenuItem } from 'worker/src/types/models';
@@ -41,13 +42,19 @@ async function resolveMenuTenant(
       (env as { user?: Record<string, unknown> }).user) ||
     null;
   if (!callerUser) {
-    const authHeader = request.headers.get('Authorization') || request.headers.get('authorization') || '';
-    const jwtSecret = typeof env?.JWT_SECRET === 'string' ? env.JWT_SECRET : '';
-    if (authHeader.startsWith('Bearer ') && jwtSecret.length >= 16) {
-      const token = authHeader.slice(7).trim();
-      const verified = await verifyJWT(token, jwtSecret).catch(() => null);
-      if (verified && typeof verified === 'object') {
-        callerUser = verified as unknown as Record<string, unknown>;
+    const hasAuth = Boolean(
+      request.headers.get('Authorization') ||
+      request.headers.get('authorization') ||
+      request.headers.get('Cookie') ||
+      request.headers.get('cookie')
+    );
+    if (hasAuth) {
+      const session = await authenticateRequest(request, env as unknown as Env, { optional: true }).catch(() => null);
+      if (session && 'blocked' in session) {
+        return { ok: false, status: 403, error: session.blocked };
+      }
+      if (session && 'payload' in session && session.payload) {
+        callerUser = session.payload as unknown as Record<string, unknown>;
       }
     }
   }
@@ -94,12 +101,16 @@ async function resolveMenuTenant(
     return { ok: false, status: 403, error: 'Cross-tenant menu access denied' };
   }
   if (explicitOverride) {
+    if (requestedOverride && requestedOverride !== explicitOverride) {
+      return { ok: false, status: 403, error: 'Cross-tenant menu access denied' };
+    }
     return { ok: true, tenantId: explicitOverride };
   }
-  if (requestedOverride) {
-    return { ok: true, tenantId: requestedOverride };
+  const pilotTenant = resolvePilotStore(env as unknown as Parameters<typeof resolvePilotStore>[0]);
+  if (requestedOverride && requestedOverride !== pilotTenant) {
+    return { ok: false, status: 403, error: 'Cross-tenant menu access denied' };
   }
-  return { ok: true, tenantId: resolvePilotStore(env as unknown as Parameters<typeof resolvePilotStore>[0]) };
+  return { ok: true, tenantId: pilotTenant };
 }
 
 function parseTags(raw: unknown): unknown[] {
@@ -128,7 +139,7 @@ export async function getMenu(request: Request, env: Record<string, unknown>, te
     const search = url.searchParams.get('search');
     const limit = url.searchParams.get('limit') || '50';
     const offset = url.searchParams.get('offset') || '0';
-    const parsedLimit = Math.max(1, parseInt(limit) || 50);
+    const parsedLimit = Math.min(200, Math.max(1, parseInt(limit) || 50));
     const parsedOffset = Math.max(0, parseInt(offset) || 0);
     const db = env.AURA_DB as import('@cloudflare/workers-types').D1Database;
     const availableFlag = parseAvailabilityFilter(available);

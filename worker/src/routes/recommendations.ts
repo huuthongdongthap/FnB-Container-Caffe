@@ -31,11 +31,24 @@ function hasCrossTenantOverride(c: Context<{ Bindings: Env }>): boolean {
   if (new Set([...headerCandidates, ...queryCandidates]).size > 1) {
     return true;
   }
-  if (!user || isHQSuperAdmin(user)) {
+  if (user && isHQSuperAdmin(user)) {
     return false;
   }
   const headerTenant = headerCandidates[0] || '';
   const queryTenant = queryCandidates[0] || '';
+  if (!user) {
+    const hostTenant = String((c.get('hostTenantId' as never) as string | undefined) || '').trim();
+    const expectedTenant = (hostTenant && hostTenant !== '*' && hostTenant.toLowerCase() !== 'hq' ? hostTenant : '') ||
+      resolvePilotStore(c.env as unknown as Parameters<typeof resolvePilotStore>[0]) ||
+      'default';
+    if (
+      (headerTenant && (headerTenant === '*' || headerTenant.toLowerCase() === 'hq' || headerTenant !== expectedTenant)) ||
+      (queryTenant && (queryTenant === '*' || queryTenant.toLowerCase() === 'hq' || queryTenant !== expectedTenant))
+    ) {
+      return true;
+    }
+    return false;
+  }
   const boundTenant = (user.tenantId || user.tenant_id || '').trim() || 'default';
   const isMockFnDb = typeof (c.env?.AURA_DB?.prepare as unknown as { mock?: unknown })?.mock === 'object';
   if (
@@ -50,6 +63,14 @@ function hasCrossTenantOverride(c: Context<{ Bindings: Env }>): boolean {
 }
 
 function resolveRecommendationsTenant(c: Context<{ Bindings: Env }>): string {
+  const user = c.get('user' as never) as { role?: string; tenantId?: string; tenant_id?: string } | undefined;
+  if (!user) {
+    const hostTenant = String((c.get('hostTenantId' as never) as string | undefined) || '').trim();
+    if (hostTenant && hostTenant !== '*' && hostTenant.toLowerCase() !== 'hq') {
+      return hostTenant;
+    }
+    return resolvePilotStore(c.env as unknown as Parameters<typeof resolvePilotStore>[0]) || 'default';
+  }
   const raw = (resolveRecommendationsTenantId(c) || 'default').trim();
   return raw.toLowerCase() === 'hq' ? '*' : (raw || 'default');
 }

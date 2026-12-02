@@ -15,6 +15,7 @@ import { describe, it, expect } from 'vitest';
 import { Hono } from 'hono';
 import {
   canAccessOrder,
+  hashOrderToken,
   projectCustomerOrderPayload,
   publishOrderEvent,
   isTerminal,
@@ -132,14 +133,15 @@ describe('Customer Order Tracking Contract', () => {
   });
 
   it('stops streaming and closes connection when order is in terminal state', async () => {
+    const guestToken = 'term-guest-token-1';
     const terminalOrder = {
-      id: 'ORD_TERM_1', customer_id: null, status: 'completed', payment_status: 'paid', total_amount: 40000, items: '[]', created_at: new Date().toISOString(),
+      id: 'ORD_TERM_1', customer_id: null, guest_token_hash: await hashOrderToken(guestToken), status: 'completed', payment_status: 'paid', total_amount: 40000, items: '[]', created_at: new Date().toISOString(),
     };
 
     expect(isTerminal(terminalOrder.status as any)).toBe(true);
     const { app, env } = makeMockApp([terminalOrder]);
 
-    const res = await app.fetch(new Request('https://auracafe.vn/api/orders/ORD_TERM_1/events'), env);
+    const res = await app.fetch(new Request(`https://auracafe.vn/api/orders/ORD_TERM_1/events?order_token=${guestToken}`), env);
     expect(res.status).toBe(200);
 
     const reader = res.body?.getReader();

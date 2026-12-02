@@ -30,7 +30,10 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       return c.json({ success: false, error: 'Order ID is required to use promotion' }, 400);
     }
 
-    const promotion = (await db.prepare('SELECT * FROM promotions WHERE id = ?').bind(body.promotionId).first()) as any;
+    const promotion = (await db
+      .prepare("SELECT * FROM promotions WHERE id = ? AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)")
+      .bind(body.promotionId, tenantId, tenantId)
+      .first()) as Record<string, unknown> | null;
 
     if (!promotion || !matchesTenantRow(promotion, tenantId)) {
       return c.json({ success: false, error: 'Promotion not found' }, 404);
@@ -42,9 +45,9 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
 
     const nowDate = new Date(now);
     const validFromRaw = promotion.valid_from ?? promotion.starts_at ?? null;
-    const validFrom = validFromRaw ? new Date(validFromRaw) : null;
+    const validFrom = validFromRaw ? new Date(String(validFromRaw)) : null;
     const validToRaw = promotion.valid_to ?? promotion.expires_at ?? null;
-    const validTo = validToRaw ? new Date(validToRaw) : null;
+    const validTo = validToRaw ? new Date(String(validToRaw)) : null;
     if (validFrom && validFrom > nowDate) {
       return c.json({ success: false, error: 'Promotion not yet valid' }, 400);
     }

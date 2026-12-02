@@ -41,26 +41,31 @@ REG=$(curl -sS -X POST "$BASE/api/auth/register" \
   -d "$REG_BODY") || fail "register-connect"
 echo "$REG" | jq -e '.email' >/dev/null 2>/dev/null && pass "register" || fail "register: $REG"
 
-# 2 Verify (lookup latest code from D1 if needed — smoke only confirms endpoint exists)
-# Use GET /api/auth/session to extract unverified state
-SES=$(curl -sS "$BASE/api/auth/session")
-echo "$SES" | jq -e '.email' >/dev/null 2>/dev/null && pass "session-ok" || fail "session: $SES"
+# 2 Session check (unauthenticated request must return 401 or authenticated user payload)
+SES_RESP=$(curl -sS -w "\n%{http_code}" "$BASE/api/auth/session") || fail "session-connect"
+SES_STATUS=$(echo "$SES_RESP" | tail -n1)
+SES_BODY=$(echo "$SES_RESP" | sed '$d')
+if [[ "$SES_STATUS" == "401" ]] || echo "$SES_BODY" | jq -e '.email // .user.email' >/dev/null 2>/dev/null; then
+  pass "session-check ($SES_STATUS)"
+else
+  fail "session: HTTP $SES_STATUS $SES_BODY"
+fi
 
-# 3 Create tenant (as unverified this may 403 — record that behavior explicitly)
+# 3 Create tenant (unauthenticated/unverified must return 401/403, not 500)
 TENANT_BODY=$(cat <<EOF
 {"name":"Smoke Tenant","slug":"smoke-tenant","container_size":"20ft","zone":"A"}
 EOF
 )
-TEN=$(curl -sS -X POST "$BASE/api/saas/tenants/create" \
+TEN_RESP=$(curl -sS -w "\n%{http_code}" -X POST "$BASE/api/saas/tenants/create" \
   -H 'Content-Type: application/json' \
-  -d "$TENANT_BODY") || TEN=""
-echo "$TEN" | jq -e '.id' >/dev/null 2>/dev/null && pass "tenant-create" || {
-  if [[ "$TEN" == *"email_not_verified"* ]]; then
-    pass "tenant-create-blocked-by-email-verification"
-  else
-    fail "tenant-create: $TEN"
-  fi
-}
+  -d "$TENANT_BODY") || fail "tenant-create-connect"
+TEN_STATUS=$(echo "$TEN_RESP" | tail -n1)
+TEN_BODY=$(echo "$TEN_RESP" | sed '$d')
+if [[ "$TEN_STATUS" =~ ^(401|403)$ ]] || echo "$TEN_BODY" | jq -e '.id // .data.id' >/dev/null 2>/dev/null; then
+  pass "tenant-create-guard ($TEN_STATUS)"
+else
+  fail "tenant-create: HTTP $TEN_STATUS $TEN_BODY"
+fi
 
 # 4 Pricing
 PRICE=$(curl -sS "$BASE/api/saas/pricing") || fail "pricing-connect"

@@ -183,17 +183,13 @@ export async function changePassword(request: Request, env: Record<string, unkno
           });
         await db
           .prepare(
-            "UPDATE customers SET password_hash = ?, auth_version = MAX(COALESCE(auth_version, 1) + 1, ?), updated_at = datetime('now') WHERE (id = ? OR email = ?) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+            "UPDATE customers SET auth_version = MAX(COALESCE(auth_version, 1) + 1, ?), updated_at = datetime('now') WHERE (id = ? OR email = ?) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
           )
-          .bind(user.password, nextVersion, custId || null, payload.email || null, customerTenant)
+          .bind(nextVersion, custId || null, payload.email || null, customerTenant)
           .run()
-          .catch(async () => {
-            if (customerTenant === 'default') {
-              await db
-                .prepare("UPDATE customers SET password_hash = ?, auth_version = COALESCE(auth_version, 1) + 1, updated_at = datetime('now') WHERE id = ? OR email = ?")
-                .bind(user.password, custId || null, payload.email || null)
-                .run()
-                .catch(() => {});
+          .catch((err: unknown) => {
+            if (!String((err as Error)?.message || '').includes('no such table')) {
+              throw err;
             }
           });
       }

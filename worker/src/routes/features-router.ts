@@ -79,8 +79,8 @@ import type { Env } from '../types/env';
 
 export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
   // Admin Protected (Kitchen/Barista/Chef scoped strictly to /api/admin/orders*)
-  const adminOrderAuth = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin', 'kitchen', 'barista', 'chef', 'waiter', 'cashier', 'shipper']);
-  const adminGeneralAuth = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'admin']);
+  const adminOrderAuth = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin', 'kitchen', 'barista', 'chef', 'bep', 'waiter', 'phuc_vu', 'cashier', 'shipper', 'rider']);
+  const adminGeneralAuth = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'cashier', 'admin']);
   app.use('/api/admin/*', async (c, next) => {
     if (c.req.path === '/api/admin/orders' || c.req.path.startsWith('/api/admin/orders/')) {
       return adminOrderAuth(c, next);
@@ -126,8 +126,8 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
   app.route('/api/products', productsRouter);
   app.route('/api/catalog', catalogRouter);
   app.route('/api/tables', tablesRouter);
-  app.use('/api/table-sessions', requireAuth(['owner', 'staff', 'manager', 'supervisor', 'admin', 'waiter', 'cashier']));
-  app.use('/api/table-sessions/*', requireAuth(['owner', 'staff', 'manager', 'supervisor', 'admin', 'waiter', 'cashier']));
+  app.use('/api/table-sessions', requireAuth(['owner', 'staff', 'manager', 'supervisor', 'admin', 'waiter', 'phuc_vu', 'cashier']));
+  app.use('/api/table-sessions/*', requireAuth(['owner', 'staff', 'manager', 'supervisor', 'admin', 'waiter', 'phuc_vu', 'cashier']));
   app.route('/api/table-sessions', tableSessionsRouter);
   app.route('/api/menu-modifiers', menuModifiersRouter);
   app.route('/api/kitchen-stations', kitchenStationsRouter);

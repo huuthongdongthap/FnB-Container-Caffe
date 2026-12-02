@@ -5,8 +5,8 @@ import { generateJWT } from './jwt';
 
 export const STAFF_SESSION_MAX_AGE_SECONDS = 28_800;
 // The domain's UI role list has four entries; operational sessions support all staff/kitchen/delivery aliases.
-export const STAFF_SESSION_ROLES = ['owner', 'admin', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'kitchen', 'barista', 'chef', 'bep', 'shipper', 'rider'];
-export const isStaffRole = (role: unknown): role is string => typeof role === 'string' && STAFF_SESSION_ROLES.includes(role);
+export const STAFF_SESSION_ROLES = ['owner', 'admin', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'cashier', 'kitchen', 'barista', 'chef', 'bep', 'shipper', 'rider'];
+export const isStaffRole = (role: unknown): role is string => typeof role === 'string' && STAFF_SESSION_ROLES.includes(role.trim().toLowerCase());
 export const isStaffIdentity = (claims: Partial<StaffSession>) =>
   (claims.role !== 'customer' && claims.role !== 'vendor') || Boolean(claims.sessionType);
 
@@ -93,11 +93,11 @@ export async function validateStaffSession(db: D1Database, claims: Partial<Staff
   const result = evaluateStaffSession(claims, account);
   if (!result.valid) throw new StaffSessionError(result.code);
   if (claims.sessionType === 'staff-mobile') {
-    let device;
+    let device: { staff_id: string; is_active?: number | null } | null = null;
     try {
-      device = await db.prepare('SELECT id, staff_id FROM staff_devices WHERE id = ?').bind(claims.deviceId).first<{ staff_id: string }>();
+      device = await db.prepare('SELECT * FROM staff_devices WHERE id = ?').bind(claims.deviceId).first<{ staff_id: string; is_active?: number | null }>();
     } catch { throw new SessionUnavailableError(); }
-    if (!device || device.staff_id !== account.id) throw new StaffSessionError('DEVICE_REVOKED');
+    if (!device || device.is_active === 0 || device.staff_id !== account.id) throw new StaffSessionError('DEVICE_REVOKED');
   }
   return account;
 }

@@ -82,15 +82,29 @@ function hasWifiTenantMismatch(c: Parameters<typeof resolvePublicTenantId>[0]): 
 
 function resolvePortalTenantId(c: Parameters<typeof resolvePublicTenantId>[0], allowHqWildcard = false): string {
   const user = c.get?.('user' as never) as { role?: string; tenantId?: string; tenant_id?: string } | undefined;
-  const rawResolved = (resolvePublicTenantId(c) || 'default').trim();
-  const resolved = rawResolved.toLowerCase() === 'hq' ? '*' : rawResolved;
-  if (allowHqWildcard && resolved === '*' && user && isHQSuperAdmin(user)) {
-    return '*';
+  if (user) {
+    const rawUserTenant = String(
+      user.tenantId || user.tenant_id || (c.get?.('tenantId' as never) as string | undefined) || ''
+    ).trim();
+    const resolved = rawUserTenant.toLowerCase() === 'hq' ? '*' : rawUserTenant;
+    if (allowHqWildcard && resolved === '*' && isHQSuperAdmin(user)) {
+      return '*';
+    }
+    if (resolved && resolved !== '*' && resolved.toLowerCase() !== 'hq' && /^[a-zA-Z0-9_-]{1,64}$/.test(resolved)) {
+      return resolved;
+    }
   }
-  if (!resolved || resolved === '*' || resolved.toLowerCase() === 'hq' || !/^[a-zA-Z0-9_-]{1,64}$/.test(resolved)) {
-    return 'default';
+  const hostTenant = String((c.get?.('hostTenantId' as never) as string | undefined) || '').trim();
+  if (hostTenant && hostTenant !== '*' && hostTenant.toLowerCase() !== 'hq' && /^[a-zA-Z0-9_-]{1,64}$/.test(hostTenant)) {
+    return hostTenant;
   }
-  return resolved;
+  const pilotTenant = typeof (c.env as unknown as Record<string, unknown> | undefined)?.PILOT_TENANT_ID === 'string'
+    ? String((c.env as unknown as Record<string, unknown>).PILOT_TENANT_ID).trim()
+    : '';
+  if (pilotTenant && pilotTenant !== '*' && pilotTenant.toLowerCase() !== 'hq' && /^[a-zA-Z0-9_-]{1,64}$/.test(pilotTenant)) {
+    return pilotTenant;
+  }
+  return 'default';
 }
 
 export function createWifiRoutes() {
@@ -127,7 +141,7 @@ export function createWifiRoutes() {
       const tenantId = resolvePortalTenantId(c);
       const kv = c.env?.AUTH_KV as { get?: (k: string) => Promise<string | null>; put?: (k: string, v: string, opts?: { expirationTtl?: number }) => Promise<void> } | undefined;
       if (kv && typeof kv.get === 'function' && typeof kv.put === 'function') {
-        const ip = c.req.header('CF-Connecting-IP') || c.req.header('X-Forwarded-For')?.split(',')[0]?.trim() || 'unknown';
+        const ip = (c.req.header('CF-Connecting-IP') || '').trim() || 'unknown';
         const ipRlKey = `rl:wifi-login:ip:${ip}`;
         const ipCur = parseInt((await kv.get(ipRlKey).catch(() => null)) || '0', 10);
         const rlKey = `rl:wifi-login:${tenantId}:${ip}`;

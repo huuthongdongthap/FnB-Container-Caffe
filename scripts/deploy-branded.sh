@@ -187,9 +187,26 @@ if [[ "$SKIP_MIGRATIONS" == "true" && ${#MIGRATION_FILES[@]} -gt 0 ]]; then
 fi
 
 PROJECT_NAME="fnb-container-${CLIENT_NAME}"
-WORKER_URL="https://worker-${CLIENT_NAME}.agencyos-openclaw.workers.dev"
+CLEAN_DOMAIN="${DOMAIN#https://}"
+CLEAN_DOMAIN="${CLEAN_DOMAIN#http://}"
+CLEAN_DOMAIN="${CLEAN_DOMAIN%/}"
+WORKER_URL="${BRANDED_WORKER_URL:-https://${PROJECT_NAME}.sadec-marketing-hub.workers.dev}"
 PAGES_URL="https://${PROJECT_NAME}.pages.dev"
-CORS_ORIGIN="${DOMAIN},https://${PROJECT_NAME}.pages.dev"
+CORS_ORIGIN="https://${CLEAN_DOMAIN},https://${PROJECT_NAME}.pages.dev"
+
+PROD_D1_PREFIX="97ae7a5f-"
+PROD_AUTH_KV_PREFIX="789e7cf1-"
+
+if [[ "$PAGES_ONLY" == "false" ]]; then
+  if [[ -z "${BRANDED_D1_DATABASE_ID:-}" || -z "${BRANDED_AUTH_KV_ID:-}" ]]; then
+    echo "ERROR: BRANDED_D1_DATABASE_ID and BRANDED_AUTH_KV_ID env vars are required for branded Worker deploy (refusing to bind production D1/KV)." >&2
+    exit 1
+  fi
+  if [[ "$BRANDED_D1_DATABASE_ID" == ${PROD_D1_PREFIX}* || "$BRANDED_AUTH_KV_ID" == ${PROD_AUTH_KV_PREFIX}* ]]; then
+    echo "ERROR: Refusing to bind production D1 (${PROD_D1_PREFIX}*) or AUTH_KV (${PROD_AUTH_KV_PREFIX}*) in deploy-branded.sh." >&2
+    exit 1
+  fi
+fi
 
 echo ""
 echo "========================================"
@@ -281,14 +298,24 @@ if [[ "$PAGES_ONLY" == "false" ]]; then
   cd "$WORKER_DIR"
   GIT_COMMIT_SHA=$(cd "$PROJECT_DIR" && git rev-parse HEAD 2>/dev/null || echo "unknown")
 
-  # Temporarily patch wrangler.toml with branded vars
+  # Temporarily patch wrangler.toml with branded vars and isolated D1/KV IDs
   WRANGLER_CONFIG="$WORKER_DIR/wrangler.toml"
   WRANGLER_BACKUP="$WORKER_DIR/wrangler.toml.bak"
   cp "$WRANGLER_CONFIG" "$WRANGLER_BACKUP"
+  restore_wrangler_config() {
+    if [[ -f "${WRANGLER_BACKUP:-}" ]]; then
+      mv -f "$WRANGLER_BACKUP" "$WRANGLER_CONFIG"
+    fi
+    rm -f "${WRANGLER_CONFIG}.tmp"
+  }
+  trap restore_wrangler_config EXIT INT TERM
 
-  # Update worker name, CORS_ORIGIN, and project references in wrangler.toml
-  # This is a minimal substitution; for full customization, maintain per-client configs.
+  # Update worker name, CORS_ORIGIN, and isolated D1/AUTH_KV IDs in wrangler.toml
   sed -i.tmp "s/^name = \".*\"/name = \"${PROJECT_NAME}\"/" "$WRANGLER_CONFIG"
+  rm -f "${WRANGLER_CONFIG}.tmp"
+  sed -i.tmp "s/database_id = \"97ae7a5f-[^\"]*\"/database_id = \"${BRANDED_D1_DATABASE_ID}\"/" "$WRANGLER_CONFIG"
+  rm -f "${WRANGLER_CONFIG}.tmp"
+  sed -i.tmp "s/id = \"789e7cf1-[^\"]*\"/id = \"${BRANDED_AUTH_KV_ID}\"/" "$WRANGLER_CONFIG"
   rm -f "${WRANGLER_CONFIG}.tmp"
   if grep -q '^CORS_ORIGIN' "$WRANGLER_CONFIG"; then
     sed -i.tmp "s|^CORS_ORIGIN = \".*\"|CORS_ORIGIN = \"${CORS_ORIGIN}\"|" "$WRANGLER_CONFIG"
@@ -300,8 +327,9 @@ if [[ "$PAGES_ONLY" == "false" ]]; then
   npx wrangler deploy --config wrangler.toml \
     --var GIT_COMMIT_SHA:"$GIT_COMMIT_SHA" 2>&1 | tail -5
 
-  # Restore original wrangler.toml
-  mv "$WRANGLER_BACKUP" "$WRANGLER_CONFIG"
+  # Restore original wrangler.toml and clear trap
+  restore_wrangler_config
+  trap - EXIT INT TERM
   cd "$PROJECT_DIR"
   echo "  OK"
 fi

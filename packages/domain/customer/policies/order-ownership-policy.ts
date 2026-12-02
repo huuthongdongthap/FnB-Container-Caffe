@@ -664,6 +664,14 @@ export async function claimGuestOrder(input: ClaimGuestOrderInput): Promise<Clai
         error: decision.error || 'Verification required to claim this guest order',
       };
     }
+  } else {
+    return {
+      success: false,
+      ok: false,
+      status: 403,
+      statusCode: 403,
+      error: 'Only customers can claim guest orders',
+    };
   }
 
   const now = new Date().toISOString();
