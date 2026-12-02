@@ -34,7 +34,7 @@ export async function hasIssuedEInvoiceForOrder(db: OrderStatusDb, orderId: stri
   const queries: Array<{ sql: string; binds: unknown[] }> = [
     {
       sql: `SELECT id, sync_status, erpnext_id, erpnext_invoice_id FROM erpnext_mappings
-             WHERE (aura_order_id = ? OR (local_type IN ('order', 'sales_invoice') AND local_id = ?))
+             WHERE (aura_order_id = ? OR (local_type IN ('order', 'invoice', 'sales_invoice') AND local_id = ?))
                AND LOWER(COALESCE(sync_status, '')) IN (${placeholders})
                AND COALESCE(NULLIF(TRIM(erpnext_invoice_id), ''), NULLIF(TRIM(CAST(erpnext_id AS TEXT)), '')) IS NOT NULL
              LIMIT 1`,
@@ -42,7 +42,7 @@ export async function hasIssuedEInvoiceForOrder(db: OrderStatusDb, orderId: stri
     },
     {
       sql: `SELECT id, sync_status, erpnext_id FROM erpnext_mappings
-             WHERE local_type IN ('order', 'sales_invoice') AND local_id = ?
+             WHERE local_type IN ('order', 'invoice', 'sales_invoice') AND local_id = ?
                AND LOWER(COALESCE(sync_status, '')) IN (${placeholders})
                AND NULLIF(TRIM(CAST(erpnext_id AS TEXT)), '') IS NOT NULL
              LIMIT 1`,

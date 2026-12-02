@@ -36,7 +36,7 @@ function base64UrlEncodeBinary(uint8Array: Uint8Array): string {
   return btoa(binaryString).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
 }
 
-function base64UrlDecode(s: string): string {
+function base64UrlDecodeBytes(s: string): Uint8Array<ArrayBuffer> {
   if (typeof s !== 'string') {
     throw new Error('base64UrlDecode expects string');
   }
@@ -49,7 +49,16 @@ function base64UrlDecode(s: string): string {
   } else if (pad === 1) {
     throw new Error('Invalid base64url: length % 4 == 1');
   }
-  return atob(b64);
+  const binary = atob(b64);
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function base64UrlDecode(s: string): string {
+  return new TextDecoder('utf-8').decode(base64UrlDecodeBytes(s));
 }
 
 export async function generateJWT(
@@ -131,7 +140,7 @@ export async function verifyJWT(
       ['verify']
     );
 
-    const signature = Uint8Array.from(base64UrlDecode(signatureBase64), c => c.charCodeAt(0));
+    const signature = base64UrlDecodeBytes(signatureBase64);
     const isValid = await crypto.subtle.verify('HMAC', key, signature, encoder.encode(signatureInput));
 
     if (!isValid) {

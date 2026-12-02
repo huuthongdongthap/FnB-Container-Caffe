@@ -252,7 +252,6 @@ export function registerTableCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     if (!tenantCheck.ok) return tenantCheck.response;
     const db = getDatabase(c);
     const tenantId = tenantCheck.tenantId;
-    await releaseStaleReservedTables(db, tenantId);
     const query = c.req.valid('query');
     const { page: rawPage = 1, limit: rawLimit = 20, sort = 'name', order = 'asc', zoneId, status, capacity, locationId, search } = query;
     const page = Math.max(1, Number(rawPage) || 1);

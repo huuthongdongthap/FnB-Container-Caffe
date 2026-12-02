@@ -128,12 +128,13 @@ export class ErpnextClient {
     body: Record<string, unknown> | null = null
   ): Promise<ErpnextApiResponse> {
     let lastError: Error | undefined;
+    const isIdempotent = method.toUpperCase() !== 'POST';
     for (let attempt = 0; attempt < this.maxRetries; attempt++) {
       try {
         return await this._executeRequest(method, path, body);
       } catch (error: unknown) {
         lastError = error instanceof Error ? error : new Error(String(error));
-        const shouldRetry = this._isRetryableError(error);
+        const shouldRetry = isIdempotent && this._isRetryableError(error);
         if (shouldRetry && attempt < this.maxRetries - 1) {
           const delay = this._calculateDelay(attempt);
           await this._sleep(delay);
@@ -166,10 +167,15 @@ export class ErpnextClient {
         method,
         headers,
         body: body !== null ? JSON.stringify(body) : undefined,
+        redirect: 'manual',
         signal: controller.signal
       });
 
       clearTimeout(timeoutId);
+
+      if (response.status >= 300 && response.status < 400) {
+        throw new ErpnextError(`Unexpected redirect response (${response.status})`, response.status, 'RedirectBlocked');
+      }
 
       let data: ErpnextApiResponse;
       try {

@@ -131,7 +131,13 @@ export async function handleHAWebhook(
       }
       await db
         .prepare(
-          "INSERT OR REPLACE INTO ha_device_states (entity_id, state, attributes, last_changed, last_updated) VALUES (?, ?, ?, ?, datetime('now'))"
+          `INSERT INTO ha_device_states (entity_id, state, attributes, last_changed, last_updated)
+           VALUES (?, ?, ?, ?, datetime('now'))
+           ON CONFLICT(entity_id) DO UPDATE SET
+             state = excluded.state,
+             attributes = excluded.attributes,
+             last_changed = excluded.last_changed,
+             last_updated = excluded.last_updated`
         )
         .bind(entityId, state, attributes, lastChanged)
         .run();

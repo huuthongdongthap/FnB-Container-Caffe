@@ -155,7 +155,9 @@ export function registerOrderHandlers(router: Hono<{ Bindings: Env }>): void {
         invalid_channel: 400,
         d1_error: 500,
       };
-      return c.json({ success: false, error: err.error }, (err.status ?? statusByCode[err.code] ?? 400) as any);
+      const statusCode = (err.status ?? statusByCode[err.code] ?? 400) as 400 | 404 | 409 | 500;
+      const safeError = err.code === 'd1_error' ? 'Failed to create order' : err.error;
+      return c.json({ success: false, error: safeError }, statusCode);
     }
 
     if (c.env?.AUTH_KV) {

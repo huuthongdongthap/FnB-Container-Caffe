@@ -109,21 +109,23 @@ if [[ "$BACKUP_FILE" == *.enc ]]; then
     exit 1
   fi
   HMAC_FILE="${BACKUP_FILE}.hmac"
-  if [[ -f "$HMAC_FILE" ]]; then
-    ENCRYPTED_FILE="$BACKUP_FILE" HMAC_FILE="$HMAC_FILE" node -e '
-      const crypto = require("node:crypto");
-      const fs = require("node:fs");
-      const key = process.env.D1_BACKUP_ENCRYPTION_KEY;
-      const expectedHex = (fs.readFileSync(process.env.HMAC_FILE, "utf8").trim().split(/\s+/)[0] || "").toLowerCase();
-      const actualHex = crypto.createHmac("sha256", key).update(fs.readFileSync(process.env.ENCRYPTED_FILE)).digest("hex").toLowerCase();
-      const expectedBuf = Buffer.from(expectedHex, "hex");
-      const actualBuf = Buffer.from(actualHex, "hex");
-      if (expectedBuf.length === 0 || expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
-        console.error("Error: Backup HMAC integrity verification failed.");
-        process.exit(1);
-      }
-    '
+  if [[ ! -f "$HMAC_FILE" ]]; then
+    echo "Error: Missing HMAC signature file '$HMAC_FILE'. Refusing to decrypt unverified backup (fail-closed)." >&2
+    exit 1
   fi
+  ENCRYPTED_FILE="$BACKUP_FILE" HMAC_FILE="$HMAC_FILE" node -e '
+    const crypto = require("node:crypto");
+    const fs = require("node:fs");
+    const key = process.env.D1_BACKUP_ENCRYPTION_KEY;
+    const expectedHex = (fs.readFileSync(process.env.HMAC_FILE, "utf8").trim().split(/\s+/)[0] || "").toLowerCase();
+    const actualHex = crypto.createHmac("sha256", key).update(fs.readFileSync(process.env.ENCRYPTED_FILE)).digest("hex").toLowerCase();
+    const expectedBuf = Buffer.from(expectedHex, "hex");
+    const actualBuf = Buffer.from(actualHex, "hex");
+    if (expectedBuf.length === 0 || expectedBuf.length !== actualBuf.length || !crypto.timingSafeEqual(expectedBuf, actualBuf)) {
+      console.error("Error: Backup HMAC integrity verification failed.");
+      process.exit(1);
+    }
+  '
   TEMP_DECRYPTED_SQL="$(mktemp "${TMPDIR:-/tmp}/d1-restore-XXXXXX.sql")"
   openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 \
     -in "$BACKUP_FILE" \
@@ -149,7 +151,7 @@ if [[ "$AUTO_CONFIRM" != "true" ]]; then
 fi
 
 cd "$WORKER_DIR"
-npx --no-install wrangler d1 execute "$TARGET_DB" "$REMOTE_FLAG" --file "$RESTORE_SQL_FILE" --yes
+npx --no-install wrangler d1 execute "$TARGET_DB" "$REMOTE_FLAG" --file "$RESTORE_SQL_FILE" --config "$WORKER_DIR/wrangler.toml" --yes
 
 echo ""
 echo "=== Restore Complete ==="

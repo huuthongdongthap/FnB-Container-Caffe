@@ -5,12 +5,12 @@
 
 export async function timingSafeEqual(a: string, b: string): Promise<boolean> {
   const encoder = new TextEncoder();
-  const bufA = encoder.encode(a);
-  const bufB = encoder.encode(b);
-
-  if (bufA.length !== bufB.length) {
-    return false;
-  }
+  const [digestA, digestB] = await Promise.all([
+    crypto.subtle.digest('SHA-256', encoder.encode(a)),
+    crypto.subtle.digest('SHA-256', encoder.encode(b)),
+  ]);
+  const bufA = new Uint8Array(digestA);
+  const bufB = new Uint8Array(digestB);
 
   let mismatch = 0;
   for (let i = 0; i < bufA.length; i++) {

@@ -10,7 +10,6 @@ import { optionalAuth, requireAuth } from 'worker/src/middleware/auth';
 import { getTenantId, matchesTenantRow, resolvePilotStore, resolvePublicTenantId } from 'worker/src/middleware/tenant';
 import { assertTenantResourceLimit } from '../../../../worker/src/lib/saas-entitlement';
 import { audit } from 'worker/src/middleware/audit-log';
-import { releaseStaleReservedTables } from 'worker/src/routes/openapi-tables-handlers/table-crud-handlers';
 import type { CafeTable, QrCodeRow } from '../model/table-types';
 import { canTransitionTo, normalizeTableStatus } from '../policies/status';
 
@@ -168,7 +167,6 @@ tablesRouter.get('/', optionalAuth(), async (c) => {
   }
   const db = c.env.AURA_DB;
   const tenantId = tenantCheck.tenantId;
-  await releaseStaleReservedTables(db, tenantId);
   const zone = c.req.query('zone');
   const status = c.req.query('status');
   let baseQuery = 'SELECT * FROM cafe_tables WHERE 1=1';
@@ -235,33 +233,35 @@ tablesRouter.get('/', optionalAuth(), async (c) => {
   let rows: { results: QrCodeRow[] } = { results: [] };
   if (qrSecret && includeSignedQr) {
     if (tenantId !== '*') {
-      try {
-        rows = await db
-          .prepare(
-            "SELECT table_id, slug, tenant_id, is_active FROM table_qr_codes WHERE is_active = 1 AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-          )
-          .bind(tenantId)
-          .all<QrCodeRow>();
-      } catch {
-        rows =
-          tenantId === 'default'
-            ? await db
-                .prepare('SELECT table_id, slug FROM table_qr_codes WHERE is_active = 1')
-                .all<QrCodeRow>()
-                .catch(() => db.prepare('SELECT table_id, slug FROM table_qr_codes').all<QrCodeRow>())
-            : { results: [] };
-      }
+      rows = await db
+        .prepare(
+          "SELECT table_id, slug, tenant_id, is_active FROM table_qr_codes WHERE is_active = 1 AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+        )
+        .bind(tenantId)
+        .all<QrCodeRow>()
+        .catch(() =>
+          db
+            .prepare(
+              "SELECT table_id, slug, tenant_id FROM table_qr_codes WHERE COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+            )
+            .bind(tenantId)
+            .all<QrCodeRow>()
+            .catch(() => ({ results: [] }))
+        );
     } else {
       rows = await db
-        .prepare('SELECT table_id, slug FROM table_qr_codes WHERE is_active = 1')
+        .prepare('SELECT table_id, slug, tenant_id, is_active FROM table_qr_codes WHERE is_active = 1')
         .all<QrCodeRow>()
-        .catch(() => db.prepare('SELECT table_id, slug FROM table_qr_codes').all<QrCodeRow>());
+        .catch(() =>
+          db
+            .prepare('SELECT table_id, slug, tenant_id FROM table_qr_codes')
+            .all<QrCodeRow>()
+            .catch(() => ({ results: [] }))
+        );
     }
   }
-  const filteredQrRows = (rows.results || []).filter(
-    (r) =>
-      (r as unknown as { is_active?: number }).is_active !== 0 &&
-      matchesTenantRow(r as unknown as Record<string, unknown>, tenantId)
+  const filteredQrRows = (rows.results || []).filter((r) =>
+    matchesTenantRow(r as unknown as Record<string, unknown>, tenantId)
   );
   const slugMap = new Map<string | number, string>(filteredQrRows.map((r) => [r.table_id, r.slug]));
 
@@ -275,12 +275,15 @@ tablesRouter.get('/', optionalAuth(), async (c) => {
         notes: undefined,
         qr_slug: undefined,
         qr_code_url: undefined,
+        current_session_id: undefined,
+        current_order_id: undefined,
+        tenant_id: undefined,
       };
     }
     return {
       ...t,
       qr_code_url: slug && qrSecret
-        ? await signQRUrl(slug, qrSecret, baseUrl)
+        ? await signQRUrl(slug, qrSecret, baseUrl, tenantId !== '*' ? tenantId : undefined)
         : null,
     };
   }));
@@ -299,16 +302,25 @@ tablesRouter.get('/:id', optionalAuth(), async (c, next) => {
   const db = c.env.AURA_DB;
   const tenantId = tenantCheck.tenantId;
   const id = c.req.param('id');
-  await releaseStaleReservedTables(db, tenantId);
   const row = await db.prepare('SELECT * FROM cafe_tables WHERE id = ?').bind(id).first<CafeTable>();
   if (!row || !matchesTenantRow(row as unknown as Record<string, unknown>, tenantId)) {
     return c.json({ success: false, error: 'Table not found' }, 404);
   }
   const user = c.get('user') as { id?: string; role?: string } | undefined;
   const isAuthenticated = Boolean(user?.id || user?.role);
-  const rawRow = row as unknown as Record<string, unknown>;
-  if (!isAuthenticated && (rawRow.tenant_id !== undefined || 'notes' in rawRow)) {
-    return c.json({ success: true, data: { ...row, notes: undefined, qr_slug: undefined, qr_code_url: undefined } });
+  if (!isAuthenticated) {
+    return c.json({
+      success: true,
+      data: {
+        ...row,
+        notes: undefined,
+        qr_slug: undefined,
+        qr_code_url: undefined,
+        current_session_id: undefined,
+        current_order_id: undefined,
+        tenant_id: undefined,
+      },
+    });
   }
   return c.json({ success: true, data: row });
 });
@@ -892,6 +904,27 @@ tablesRouter.patch('/:id', tableMutationAuth, audit('table_status_change'), asyn
     return c.json({ success: false, error: 'Table not found' }, 404);
   }
 
+  const rawRowTenant = (existing as unknown as Record<string, unknown>).tenant_id;
+  const effectiveTableTenant =
+    tenantId !== '*' && tenantId.toLowerCase() !== 'hq'
+      ? tenantId
+      : typeof rawRowTenant === 'string' && rawRowTenant.trim() && rawRowTenant.trim() !== '*' && rawRowTenant.trim().toLowerCase() !== 'hq'
+        ? rawRowTenant.trim()
+        : 'default';
+
+  if (hasFieldMutations && nextTableNumber !== undefined && String(nextTableNumber) !== String((existing as unknown as Record<string, unknown>).table_number ?? '')) {
+    const dup = await db
+      .prepare(
+        "SELECT id FROM cafe_tables WHERE CAST(table_number AS TEXT) = ? AND id != ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1",
+      )
+      .bind(String(nextTableNumber), id, effectiveTableTenant)
+      .first<{ id: string }>()
+      .catch(() => null);
+    if (dup) {
+      return c.json({ success: false, error: `Table number ${String(nextTableNumber)} already exists` }, 409);
+    }
+  }
+
   if (parsedStatus !== undefined) {
     const statusResult = await updateTable(db, id, parsedStatus, tenantId);
     if (statusResult === 'UNPAID_ORDER') {
@@ -903,26 +936,6 @@ tablesRouter.patch('/:id', tableMutationAuth, audit('table_status_change'), asyn
   }
 
   if (hasFieldMutations) {
-    const rawRowTenant = (existing as unknown as Record<string, unknown>).tenant_id;
-    const effectiveTableTenant =
-      tenantId !== '*' && tenantId.toLowerCase() !== 'hq'
-        ? tenantId
-        : typeof rawRowTenant === 'string' && rawRowTenant.trim() && rawRowTenant.trim() !== '*' && rawRowTenant.trim().toLowerCase() !== 'hq'
-          ? rawRowTenant.trim()
-          : 'default';
-
-    if (nextTableNumber !== undefined && String(nextTableNumber) !== String((existing as unknown as Record<string, unknown>).table_number ?? '')) {
-      const dup = await db
-        .prepare(
-          "SELECT id FROM cafe_tables WHERE CAST(table_number AS TEXT) = ? AND id != ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1",
-        )
-        .bind(String(nextTableNumber), id, effectiveTableTenant)
-        .first<{ id: string }>()
-        .catch(() => null);
-      if (dup) {
-        return c.json({ success: false, error: `Table number ${String(nextTableNumber)} already exists` }, 409);
-      }
-    }
 
     const buildFieldUpdate = (opts: { useNumberCol?: boolean; omitName?: boolean; omitNotes?: boolean; omitUpdatedAt?: boolean; omitTenant?: boolean }) => {
       const sets: string[] = [];

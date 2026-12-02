@@ -2,10 +2,9 @@
 
 import { jsonResponse, errorResponse } from '../middleware/cors';
 import { createLogger } from '../middleware/logger';
-import { requireStaffAccount, issueStaffSession, staffSessionErrorResponse } from '../lib/staff-session';
-import type { Env } from '../types/env';
+import { staffSessionErrorResponse } from '../lib/staff-session';
 import { generateJWT, timingSafeEqualString } from '../lib/jwt';
-import { lookupVerifyCode, deleteVerifyCode, isExpired } from '../tree/auth/email-verification';
+import { lookupVerifyCode, consumeVerifyCode, deleteVerifyCode, isExpired } from '../tree/auth/email-verification';
 
 const log = createLogger({ route: 'auth-verify' });
 
@@ -50,8 +49,22 @@ const code = String((body as Record<string, unknown>).code ?? '').trim();
       return errorResponse('Thiếu email hoặc mã xác thực', 400);
     }
 
-const db = env.AURA_DB as unknown as { prepare(_sql: string): { bind(..._a: unknown[]): { run(): Promise<{rowCount:number}>; first<T=Record<string, unknown>>(): Promise<T|null> } } };
-    const record = await lookupVerifyCode(db, email);
+    const requestTenantRaw =
+      request.headers.get('X-Tenant-ID') ||
+      request.headers.get('x-tenant-id') ||
+      (typeof body.tenant_id === 'string' ? body.tenant_id : '') ||
+      (typeof body.tenantId === 'string' ? body.tenantId : '');
+    const requestTenantId = requestTenantRaw.trim() || undefined;
+
+    const db = env.AURA_DB as unknown as {
+      prepare(_sql: string): {
+        bind(..._a: unknown[]): {
+          run(): Promise<{ rowCount?: number; meta?: { changes?: number } }>;
+          first<T = Record<string, unknown>>(): Promise<T | null>;
+        };
+      };
+    };
+    const record = await lookupVerifyCode(db, email, requestTenantId);
 
     if (!record) {
       return errorResponse('Không tìm thấy mã xác thực', 404);
@@ -94,8 +107,17 @@ const db = env.AURA_DB as unknown as { prepare(_sql: string): { bind(..._a: unkn
     }
 
     const user = JSON.parse(userStr);
-    if ((!user.role || user.role === 'customer') && isErasedAccountRecord(user)) {
+    // NEVER issue staff/owner JWT from customer email verification flow
+    if (user.role && user.role !== 'customer') {
+      return errorResponse('Tài khoản nhân viên không hỗ trợ xác thực qua luồng khách hàng', 403);
+    }
+    if (isErasedAccountRecord(user)) {
       return errorResponse('Tài khoản không khả dụng', 401);
+    }
+
+    const consumed = await consumeVerifyCode(db, record.id);
+    if (!consumed) {
+      return errorResponse('Mã xác thực đã được sử dụng hoặc đã hết hạn', 401);
     }
     const now = new Date().toISOString();
     const defaultTenant = typeof env.PILOT_TENANT_ID === 'string' && env.PILOT_TENANT_ID.trim() && env.PILOT_TENANT_ID.trim() !== '*'
@@ -209,16 +231,14 @@ const db = env.AURA_DB as unknown as { prepare(_sql: string): { bind(..._a: unkn
     user.updated_at = now;
     await authKV.put(`user:${email}`, JSON.stringify(user));
 
-    await deleteVerifyCode(db, record.id);
+    await deleteVerifyCode(db, record.id).catch(() => {});
 
-    const token = user.role && user.role !== 'customer'
-      ? (await issueStaffSession(env as unknown as Env, await requireStaffAccount((env as unknown as Env).AURA_DB, user.id), { email: user.email, sessionType: 'staff-web' })).token
-      : await generateJWT(
+    const token = await generateJWT(
       {
         email: user.email,
         name: user.name,
         id: user.id,
-        role: user.role || 'customer',
+        role: 'customer',
         tenantId,
         tier: 'BASIC',
         emailVerified: true,

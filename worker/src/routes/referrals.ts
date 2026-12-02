@@ -418,38 +418,42 @@ referralRouter.post('/apply', async(c) => {
     const verifyRows = verifyRes?.results || [];
     if (verifyRows.length > 1 && verifyRows[0]?.id && verifyRows[0].id !== refId) {
       await db.prepare('DELETE FROM referrals WHERE id = ?').bind(refId).run().catch(() => {});
-      return c.json({ success: false, error: 'B?n d? s? d?ng m? gi?i thi?u tru?c d?y' }, 409);
+      return c.json({ success: false, error: 'Bạn đã sử dụng mã giới thiệu trước đây' }, 409);
     }
   } catch {
     // Ignore when test harness does not support .all() on referrals verification
   }
 
+  let usageRes: unknown;
   try {
-    const usageRes = await db
+    usageRes = await db
       .prepare(
         "UPDATE referral_codes SET times_used = times_used + 1 WHERE id = ? AND (max_uses IS NULL OR max_uses <= 0 OR COALESCE(times_used, 0) < max_uses) AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)"
       )
       .bind(rc.id, writeTenant, writeTenant)
       .run();
-    const changes = Number((usageRes as unknown as { meta?: { changes?: number } })?.meta?.changes ?? 1);
-    if (changes === 0) {
-      await db.prepare('DELETE FROM referrals WHERE id = ?').bind(refId).run().catch(() => {});
-      return c.json({ success: false, error: 'Mã giới thiệu đã hết lượt sử dụng' }, 409);
+  } catch (usageErr) {
+    if (writeTenant !== 'default' || !/no such column:/i.test(String(usageErr))) {
+      throw usageErr;
     }
-  } catch {
     try {
-      const usageRes = await db
+      usageRes = await db
         .prepare('UPDATE referral_codes SET times_used = times_used + 1 WHERE id = ? AND (max_uses IS NULL OR max_uses <= 0 OR COALESCE(times_used, 0) < max_uses)')
         .bind(rc.id)
         .run();
-      const changes = Number((usageRes as unknown as { meta?: { changes?: number } })?.meta?.changes ?? 1);
-      if (changes === 0) {
-        await db.prepare('DELETE FROM referrals WHERE id = ?').bind(refId).run().catch(() => {});
-        return c.json({ success: false, error: 'Mã giới thiệu đã hết lượt sử dụng' }, 409);
-      }
     } catch {
-      await db.prepare('UPDATE referral_codes SET times_used = times_used + 1 WHERE id = ?').bind(rc.id).run();
+      usageRes = await db
+        .prepare('UPDATE referral_codes SET times_used = times_used + 1 WHERE id = ?')
+        .bind(rc.id)
+        .run();
     }
+  }
+  const changes = Number((usageRes as unknown as { meta?: { changes?: number }; changes?: number })?.meta?.changes
+    ?? (usageRes as { changes?: number } | undefined)?.changes
+    ?? 1);
+  if (changes === 0) {
+    await db.prepare('DELETE FROM referrals WHERE id = ?').bind(refId).run().catch(() => {});
+    return c.json({ success: false, error: 'Mã giới thiệu đã hết lượt sử dụng' }, 409);
   }
 
   return c.json({
@@ -457,7 +461,7 @@ referralRouter.post('/apply', async(c) => {
     data: {
       referrer_cashback_pending: REFERRER_CASHBACK_VND,
       min_order_required: MIN_ORDER_REQUIRED,
-      message: 'Da ghi nh?n! Ngu?i gi?i thi?u s? nh?n 10.000d vao vi khi b?n c? d?n d?u >= 20.000d.'
+      message: 'Đã ghi nhận! Người giới thiệu sẽ nhận 10.000đ vào ví khi bạn có đơn đầu >= 20.000đ.'
     }
   });
 });

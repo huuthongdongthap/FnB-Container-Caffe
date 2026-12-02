@@ -96,6 +96,7 @@ const STAFF_PUSH_AUTH_ROLES = new Set([
   'admin',
   'staff',
   'waiter',
+  'phuc_vu',
   'cashier',
   'kitchen',
   'bep',
@@ -246,7 +247,7 @@ pushRouter.post('/subscribe', async(c) => {
   // Verify customer identity: authenticated caller must match customer_id, unauthenticated requires existing customer
   let callerUser: { id?: string; customerId?: string; role?: string } | undefined =
     c.get('user' as never) as { id?: string; customerId?: string; role?: string } | undefined;
-  if (!callerUser && (c.req.header('Authorization') || c.req.header('authorization'))) {
+  if (!callerUser && (c.req.header('Authorization') || c.req.header('authorization') || c.req.header('Cookie') || c.req.header('cookie'))) {
     try {
       const session = await authenticateRequest(c.req.raw, c.env);
       if (session && 'payload' in session && session.payload) {
@@ -588,7 +589,7 @@ pushRouter.post('/unsubscribe', async(c) => {
       : '';
 
   let callerUser = c.get('user' as never) as { id?: string; customerId?: string; role?: string } | undefined;
-  if (!callerUser && (c.req.header('Authorization') || c.req.header('authorization'))) {
+  if (!callerUser && (c.req.header('Authorization') || c.req.header('authorization') || c.req.header('Cookie') || c.req.header('cookie'))) {
     try {
       const session = await authenticateRequest(c.req.raw, c.env);
       if (session && 'payload' in session && session.payload) {
@@ -656,11 +657,12 @@ pushRouter.post('/unsubscribe', async(c) => {
   }
 
   const callerAuthId = callerUser?.customerId || callerUser?.id || '';
+  const callerRole = String(callerUser?.role || '').trim().toLowerCase();
   const isCallerAdmin = Boolean(
-    callerUser?.role && ['owner', 'manager', 'supervisor', 'admin'].includes(String(callerUser.role))
+    callerRole && ['owner', 'manager', 'supervisor', 'admin', 'super_admin'].includes(callerRole)
   );
   const isCallerStaffOrAdmin = Boolean(
-    callerUser?.role && STAFF_PUSH_AUTH_ROLES.has(String(callerUser.role))
+    callerRole && (STAFF_PUSH_AUTH_ROLES.has(callerRole) || callerRole === 'super_admin')
   );
   const isAuthorizedByUser = Boolean(
     existing &&

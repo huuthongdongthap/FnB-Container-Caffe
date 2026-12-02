@@ -80,8 +80,8 @@ import type { Env } from '../types/env';
 
 export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
   // Admin Protected (Kitchen/Barista/Chef scoped strictly to /api/admin/orders*)
-  const adminOrderAuth = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin', 'kitchen', 'barista', 'chef', 'waiter', 'cashier', 'shipper']);
-  const adminGeneralAuth = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'admin']);
+  const adminOrderAuth = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin', 'kitchen', 'barista', 'chef', 'bep', 'waiter', 'phuc_vu', 'cashier', 'shipper', 'rider']);
+  const adminGeneralAuth = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'cashier', 'admin']);
   app.use('/api/admin/*', async (c, next) => {
     if (c.req.path === '/api/admin/orders' || c.req.path.startsWith('/api/admin/orders/')) {
       return adminOrderAuth(c, next);
@@ -101,7 +101,7 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
   app.get('/api/admin/customers', requireAuth(['owner', 'manager', 'supervisor', 'admin']), (c) => getAdminCustomers(c.req.raw, c.env, getTenantId(c)));
   app.post('/api/admin/customers', requireAuth(['owner', 'manager', 'supervisor', 'admin']), (c) => createAdminCustomer(c.req.raw, c.env, getTenantId(c)));
   app.patch('/api/admin/customers/:id', requireAuth(['owner', 'manager', 'supervisor', 'admin']), (c) => updateAdminCustomer(c.req.raw, c.env, c.req.param('id'), getTenantId(c)));
-  app.delete('/api/admin/customers/:id', requireAuth(['owner', 'manager', 'supervisor', 'admin']), (c) => deleteAdminCustomer(c.env, c.req.param('id'), getTenantId(c)));
+  app.delete('/api/admin/customers/:id', requireAuth(['owner', 'manager', 'supervisor', 'admin']), (c) => deleteAdminCustomer(c.env, c.req.param('id'), getTenantId(c), c.get('user')));
   app.get('/api/admin/payments/stuck', requireAuth(['owner', 'manager', 'supervisor', 'admin']), (c) => getStuckPayments(c.req.raw, c.env, getTenantId(c)));
   app.post('/api/admin/payments/:id/reconcile', requireAuth(['owner', 'admin', 'manager', 'supervisor']), audit('payment_reconcile'), manualReconcilePayment);
   app.route('/api/admin/dindin', dindinRouter);
@@ -325,9 +325,9 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
   // Inventory Items (domain-inventory)
   const inventoryItemsApp = new Hono<{ Bindings: Env }>();
   inventoryItemsApp.use('/*', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'kitchen', 'barista', 'chef', 'admin']));
+  inventorySnapshots(inventoryItemsApp as any);
   inventoryCRUD(inventoryItemsApp as any);
   inventoryTransactions(inventoryItemsApp as any);
-  inventorySnapshots(inventoryItemsApp as any);
   app.route('/api/inventory/items', inventoryItemsApp);
 
   // Health & System

@@ -86,8 +86,10 @@ mediaRouter.post(
     const user = c.get('user' as never) as
       | { id?: string; role?: string; tenantId?: string; tenant_id?: string }
       | undefined;
+    const rawUserTenant = String(user?.tenantId || user?.tenant_id || '').trim();
+    const isWildcardTenant = !rawUserTenant || rawUserTenant === '*' || rawUserTenant.toLowerCase() === 'hq';
     const rawTenant =
-      String(user?.tenantId || user?.tenant_id || '').trim() ||
+      (!isWildcardTenant ? rawUserTenant : '') ||
       getTenantId(c as Parameters<typeof getTenantId>[0]) ||
       'default';
     const tenantId = sanitizeTenantPrefix(rawTenant);
@@ -186,6 +188,7 @@ mediaRouter.get('/:key{.+}', async (c) => {
   const headers = new Headers();
   headers.set('Content-Type', obj.httpMetadata?.contentType || 'application/octet-stream');
   headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  headers.set('X-Content-Type-Options', 'nosniff');
   return new Response(obj.body as unknown as BodyInit, { status: 200, headers });
 });
 
@@ -216,8 +219,10 @@ mediaRouter.delete(
     const user = c.get('user' as never) as
       | { id?: string; role?: string; tenantId?: string; tenant_id?: string }
       | undefined;
+    const rawUserTenant = String(user?.tenantId || user?.tenant_id || '').trim();
+    const isWildcardTenant = !rawUserTenant || rawUserTenant === '*' || rawUserTenant.toLowerCase() === 'hq';
     const rawTenant =
-      String(user?.tenantId || user?.tenant_id || '').trim() ||
+      (!isWildcardTenant ? rawUserTenant : '') ||
       getTenantId(c as Parameters<typeof getTenantId>[0]) ||
       'default';
     const tenantId = sanitizeTenantPrefix(rawTenant);

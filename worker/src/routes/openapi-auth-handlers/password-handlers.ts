@@ -8,6 +8,7 @@ import { getAuthToken } from '../../lib/jwt';
 import { getClientIdentifier } from '../../middleware/rate-limit';
 import { resolvePublicTenantId } from '../../middleware/tenant';
 import { AuthRoutes } from '../../schemas/auth';
+import { sendEmail } from '../../lib/email';
 import { hashPassword, verifyPassword, writeAuthAuditLog } from './helpers';
 
 const fallbackResetVerifyAttempts = new Map<string, number>();
@@ -148,24 +149,53 @@ async function resolveResetTargetUser(
   return user;
 }
 
-async function invalidatePriorPasswordResetCodes(db: any, normalizedEmail: string, userId?: string): Promise<void> {
+async function invalidatePriorPasswordResetCodes(
+  db: any,
+  normalizedEmail: string,
+  userId?: string,
+  tenantId?: string
+): Promise<void> {
+  const effectiveTenant = tenantId ? String(tenantId).trim() || 'default' : undefined;
   if (userId) {
     await db.prepare(
-      'UPDATE password_resets SET used = 1 WHERE (user_id = ? OR lower(email) = lower(?)) AND COALESCE(used, 0) = 0'
-    ).bind(userId, normalizedEmail).run().catch(() => {
+      'UPDATE password_resets SET used = 1 WHERE (user_id = ? OR (lower(email) = lower(?) AND COALESCE(NULLIF(TRIM(tenant_id), \'\'), \'default\') = ?)) AND COALESCE(used, 0) = 0'
+    ).bind(userId, normalizedEmail, effectiveTenant || 'default').run().catch(() => {
       return db.prepare('UPDATE password_resets SET used = 1 WHERE user_id = ? AND COALESCE(used, 0) = 0').bind(userId).run().catch(() => {});
+    });
+  } else if (effectiveTenant) {
+    await db.prepare(
+      "UPDATE password_resets SET used = 1 WHERE lower(email) = lower(?) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND COALESCE(used, 0) = 0"
+    ).bind(normalizedEmail, effectiveTenant).run().catch(() => {
+      return db.prepare('UPDATE password_resets SET used = 1 WHERE lower(email) = lower(?) AND COALESCE(used, 0) = 0').bind(normalizedEmail).run().catch(() => {});
     });
   } else {
     await db.prepare(
       'UPDATE password_resets SET used = 1 WHERE lower(email) = lower(?) AND COALESCE(used, 0) = 0'
     ).bind(normalizedEmail).run().catch(() => {});
   }
-  await db.prepare(
-    "UPDATE otp_codes SET used = 1 WHERE lower(email) = lower(?) AND purpose = 'password_reset' AND COALESCE(used, 0) = 0"
-  ).bind(normalizedEmail).run().catch(() => {});
-  await db.prepare(
-    "UPDATE email_verifications SET used = 1 WHERE lower(email) = lower(?) AND type = 'password_reset' AND COALESCE(used, 0) = 0"
-  ).bind(normalizedEmail).run().catch(() => {});
+  if (effectiveTenant) {
+    await db.prepare(
+      "UPDATE otp_codes SET used = 1 WHERE lower(email) = lower(?) AND purpose = 'password_reset' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND COALESCE(used, 0) = 0"
+    ).bind(normalizedEmail, effectiveTenant).run().catch(() => {
+      return db.prepare(
+        "UPDATE otp_codes SET used = 1 WHERE lower(email) = lower(?) AND purpose = 'password_reset' AND COALESCE(used, 0) = 0"
+      ).bind(normalizedEmail).run().catch(() => {});
+    });
+    await db.prepare(
+      "UPDATE email_verifications SET used = 1 WHERE lower(email) = lower(?) AND type = 'password_reset' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND COALESCE(used, 0) = 0"
+    ).bind(normalizedEmail, effectiveTenant).run().catch(() => {
+      return db.prepare(
+        "UPDATE email_verifications SET used = 1 WHERE lower(email) = lower(?) AND type = 'password_reset' AND COALESCE(used, 0) = 0"
+      ).bind(normalizedEmail).run().catch(() => {});
+    });
+  } else {
+    await db.prepare(
+      "UPDATE otp_codes SET used = 1 WHERE lower(email) = lower(?) AND purpose = 'password_reset' AND COALESCE(used, 0) = 0"
+    ).bind(normalizedEmail).run().catch(() => {});
+    await db.prepare(
+      "UPDATE email_verifications SET used = 1 WHERE lower(email) = lower(?) AND type = 'password_reset' AND COALESCE(used, 0) = 0"
+    ).bind(normalizedEmail).run().catch(() => {});
+  }
 }
 
 async function storeEmailVerificationResetCode(
@@ -174,11 +204,84 @@ async function storeEmailVerificationResetCode(
   normalizedEmail: string,
   code: string,
   expiresAt: string,
-  now: string
+  now: string,
+  tenantId = 'default'
 ): Promise<void> {
-  const isConflictTargetMissing = (msg: string) =>
-    msg.includes('on conflict') || msg.includes('unique constraint') || msg.includes('primary key');
+  const effectiveTenant = String(tenantId || 'default').trim() || 'default';
+  let missingTenantColumn = false;
+  let missingAttemptsColumn = false;
+  try {
+    await db.prepare(
+      `INSERT INTO email_verifications (id, email, code, type, tenant_id, expires_at, used, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(tenant_id, email, type) DO UPDATE SET
+         id = excluded.id,
+         code = excluded.code,
+         expires_at = excluded.expires_at,
+         used = 0,
+         attempts = 0,
+         created_at = excluded.created_at`
+    ).bind(resetId, normalizedEmail, code, 'password_reset', effectiveTenant, expiresAt, 0, now).run();
+    return;
+  } catch (err: unknown) {
+    const message = String(err).toLowerCase();
+    missingTenantColumn =
+      message.includes('no such column: tenant_id') || message.includes('has no column named tenant_id');
+    missingAttemptsColumn =
+      message.includes('no such column: attempts') || message.includes('has no column named attempts');
+    const isCompatError =
+      missingTenantColumn ||
+      missingAttemptsColumn ||
+      message.includes('conflict clause does not match') ||
+      message.includes('no such column');
+    if (!isCompatError) throw err;
+  }
 
+  // Tenant-aware schemas missing `attempts` still keep composite upsert isolated per tenant.
+  if (!missingTenantColumn && missingAttemptsColumn) {
+    try {
+      await db.prepare(
+        `INSERT INTO email_verifications (id, email, code, type, tenant_id, expires_at, used, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(tenant_id, email, type) DO UPDATE SET
+           id = excluded.id,
+           code = excluded.code,
+           expires_at = excluded.expires_at,
+           used = 0,
+           created_at = excluded.created_at`
+      ).bind(resetId, normalizedEmail, code, 'password_reset', effectiveTenant, expiresAt, 0, now).run();
+      return;
+    } catch (err: unknown) {
+      const message = String(err).toLowerCase();
+      missingTenantColumn =
+        message.includes('no such column: tenant_id') || message.includes('has no column named tenant_id');
+      if (!missingTenantColumn && !message.includes('conflict clause does not match')) throw err;
+    }
+  }
+
+  // Tenant-aware schemas without the composite conflict target must stay tenant-scoped
+  // so resetting in tenant B never deletes or overwrites tenant A's verification row.
+  if (!missingTenantColumn) {
+    try {
+      await db.prepare(
+        `DELETE FROM email_verifications
+         WHERE lower(email) = lower(?) AND type = 'password_reset'
+           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+      ).bind(normalizedEmail, effectiveTenant).run();
+      await db.prepare(
+        `INSERT INTO email_verifications (id, email, code, type, tenant_id, expires_at, used, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(resetId, normalizedEmail, code, 'password_reset', effectiveTenant, expiresAt, 0, now).run();
+      return;
+    } catch (err: unknown) {
+      const message = String(err).toLowerCase();
+      if (!message.includes('no such column: tenant_id') && !message.includes('has no column named tenant_id')) {
+        throw err;
+      }
+    }
+  }
+
+  // Only legacy schemas predating email_verifications.tenant_id reach this fallback.
   try {
     await db.prepare(
       `INSERT INTO email_verifications (id, email, code, type, expires_at, used, created_at)
@@ -189,37 +292,17 @@ async function storeEmailVerificationResetCode(
          type = excluded.type,
          expires_at = excluded.expires_at,
          used = 0,
-         attempts = 0,
          created_at = excluded.created_at`
     ).bind(resetId, normalizedEmail, code, 'password_reset', expiresAt, 0, now).run();
     return;
-  } catch (err: unknown) {
-    const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
-    if (msg.includes('attempts')) {
-      try {
-        await db.prepare(
-          `INSERT INTO email_verifications (id, email, code, type, expires_at, used, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(email) DO UPDATE SET
-             id = excluded.id,
-             code = excluded.code,
-             type = excluded.type,
-             expires_at = excluded.expires_at,
-             used = 0,
-             created_at = excluded.created_at`
-        ).bind(resetId, normalizedEmail, code, 'password_reset', expiresAt, 0, now).run();
-        return;
-      } catch (retryErr: unknown) {
-        const retryMsg = (retryErr instanceof Error ? retryErr.message : String(retryErr)).toLowerCase();
-        if (!isConflictTargetMissing(retryMsg)) {
-          throw retryErr;
-        }
-      }
-    } else if (!isConflictTargetMissing(msg)) {
-      throw err;
-    }
+  } catch {
+    // Legacy schemas without UNIQUE(email): fall through to delete-then-insert below.
   }
 
+  await db.prepare(
+    `DELETE FROM email_verifications
+     WHERE lower(email) = lower(?) AND type = 'password_reset'`
+  ).bind(normalizedEmail).run();
   await db.prepare(
     `INSERT INTO email_verifications (id, email, code, type, expires_at, used, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`
@@ -259,7 +342,8 @@ export function registerForgotPasswordHandler(app: OpenAPIHono<{ Bindings: Env }
       return c.json({ success: true, data: { success: true } });
     }
 
-    await invalidatePriorPasswordResetCodes(db, normalizedEmail, user.id);
+    const resetTenant = String((user as { tenant_id?: string | null }).tenant_id || requestedForgotTenant || 'default').trim() || 'default';
+    await invalidatePriorPasswordResetCodes(db, normalizedEmail, user.id, resetTenant);
 
     const randomBuf = new Uint32Array(1);
     crypto.getRandomValues(randomBuf);
@@ -268,12 +352,24 @@ export function registerForgotPasswordHandler(app: OpenAPIHono<{ Bindings: Env }
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
     const resetId = crypto.randomUUID();
 
-    await storeEmailVerificationResetCode(db, resetId, normalizedEmail, code, expiresAt, now);
+    await storeEmailVerificationResetCode(db, resetId, normalizedEmail, code, expiresAt, now, resetTenant);
 
     await db.prepare(
-      `INSERT INTO otp_codes (id, email, code, purpose, expires_at, used, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).bind(crypto.randomUUID(), normalizedEmail, code, 'password_reset', expiresAt, 0, now).run().catch(() => {});
+      `INSERT INTO otp_codes (id, email, code, purpose, tenant_id, expires_at, used, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(crypto.randomUUID(), normalizedEmail, code, 'password_reset', resetTenant, expiresAt, 0, now).run().catch(async () => {
+      await db.prepare(
+        `INSERT INTO otp_codes (id, email, code, purpose, expires_at, used, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).bind(crypto.randomUUID(), normalizedEmail, code, 'password_reset', expiresAt, 0, now).run().catch(() => {});
+    });
+
+    await sendEmail(c.env, {
+      to: normalizedEmail,
+      subject: 'Mã đặt lại mật khẩu / Password Reset Code',
+      html: `<p>Mã xác thực đặt lại mật khẩu của bạn là: <strong>${code}</strong></p><p>Mã có hiệu lực trong 15 phút.</p>`,
+      text: `Mã đặt lại mật khẩu của bạn là: ${code}. Mã có hiệu lực trong 15 phút.`,
+    }).catch(() => false);
 
     return c.json({ success: true, data: { success: true } });
   });
@@ -324,7 +420,7 @@ export function registerPasswordHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       }
 
       if (failedAttempts >= 5) {
-        await invalidatePriorPasswordResetCodes(db, normalizedEmail, targetUser?.id);
+        await invalidatePriorPasswordResetCodes(db, normalizedEmail, targetUser?.id, resetTenant);
         await writeAuthAuditLog(
           db,
           targetUser?.id || 'anonymous',
@@ -340,9 +436,11 @@ export function registerPasswordHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
 
       const latestPasswordReset = await db.prepare(
         `SELECT id, code, used, expires_at FROM password_resets
-         WHERE (user_id = ? OR lower(email) = lower(?)) AND COALESCE(used, 0) = 0 AND expires_at > ?
+         WHERE (user_id = ? OR lower(email) = lower(?))
+           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+           AND COALESCE(used, 0) = 0 AND expires_at > ?
          ORDER BY created_at DESC LIMIT 1`
-      ).bind(targetUser?.id || '', normalizedEmail, now).first().catch(async () => {
+      ).bind(targetUser?.id || '', normalizedEmail, resetTenant, now).first().catch(async () => {
         return db.prepare(
           `SELECT id, code, used, expires_at FROM password_resets
            WHERE user_id = ? AND COALESCE(used, 0) = 0 AND expires_at > ?
@@ -351,14 +449,33 @@ export function registerPasswordHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       });
       const latestOtp = await db.prepare(
         `SELECT id, code, used, expires_at FROM otp_codes
-         WHERE lower(email) = lower(?) AND purpose = 'password_reset' AND COALESCE(used, 0) = 0 AND expires_at > ?
+         WHERE lower(email) = lower(?)
+           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+           AND purpose = 'password_reset' AND COALESCE(used, 0) = 0 AND expires_at > ?
          ORDER BY created_at DESC LIMIT 1`
-      ).bind(normalizedEmail, now).first().catch(() => null);
+      ).bind(normalizedEmail, resetTenant, now).first().catch(async () => {
+        if (resetTenant !== 'default') return null;
+        return db.prepare(
+          `SELECT id, code, used, expires_at FROM otp_codes
+           WHERE lower(email) = lower(?) AND purpose = 'password_reset' AND COALESCE(used, 0) = 0 AND expires_at > ?
+           ORDER BY created_at DESC LIMIT 1`
+        ).bind(normalizedEmail, now).first().catch(() => null);
+      });
       const latestEmailVer = await db.prepare(
         `SELECT id, code, used, expires_at FROM email_verifications
-         WHERE lower(email) = lower(?) AND type = 'password_reset' AND COALESCE(used, 0) = 0 AND expires_at > ?
+         WHERE lower(email) = lower(?)
+           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+           AND type = 'password_reset' AND COALESCE(used, 0) = 0 AND expires_at > ?
          ORDER BY created_at DESC LIMIT 1`
-      ).bind(normalizedEmail, now).first().catch(() => null);
+      ).bind(normalizedEmail, resetTenant, now).first().catch(async (err: unknown) => {
+        const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+        if (!msg.includes('no such column') && resetTenant !== 'default') return null;
+        return db.prepare(
+          `SELECT id, code, used, expires_at FROM email_verifications
+           WHERE lower(email) = lower(?) AND type = 'password_reset' AND COALESCE(used, 0) = 0 AND expires_at > ?
+           ORDER BY created_at DESC LIMIT 1`
+        ).bind(normalizedEmail, now).first().catch(() => null);
+      });
 
       const passwordResetMatches =
         latestPasswordReset &&
@@ -381,7 +498,7 @@ export function registerPasswordHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
           fallbackResetVerifyAttempts.set(attemptKey, nextAttempts);
         }
         if (nextAttempts >= 5) {
-          await invalidatePriorPasswordResetCodes(db, normalizedEmail, targetUser?.id);
+          await invalidatePriorPasswordResetCodes(db, normalizedEmail, targetUser?.id, resetTenant);
           await writeAuthAuditLog(
             db,
             targetUser?.id || 'anonymous',
@@ -413,7 +530,7 @@ export function registerPasswordHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         fallbackResetVerifyAttempts.delete(attemptKey);
       }
 
-      await invalidatePriorPasswordResetCodes(db, normalizedEmail, targetUser.id);
+      await invalidatePriorPasswordResetCodes(db, normalizedEmail, targetUser.id, resetTenant);
 
       const passwordHash = await hashPassword(submittedNewPassword);
       if (targetUser.role && targetUser.role !== 'customer') {
@@ -442,13 +559,13 @@ export function registerPasswordHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         await db.prepare(
           "UPDATE customers SET password_hash = ?, auth_version = COALESCE(auth_version, 1) + 1, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
         ).bind(passwordHash, now, targetUser.id, resetTenant).run().catch(async () => {
-          if (resetTenant === 'default') {
-            await db.prepare(
-              'UPDATE customers SET password_hash = ?, auth_version = COALESCE(auth_version, 1) + 1, updated_at = ? WHERE id = ?'
-            ).bind(passwordHash, now, targetUser.id).run().catch(async () => {
-              await db.prepare('UPDATE customers SET password_hash = ?, updated_at = ? WHERE id = ?').bind(passwordHash, now, targetUser.id).run().catch(() => {});
-            });
-          }
+          await db.prepare(
+            "UPDATE customers SET auth_version = COALESCE(auth_version, 1) + 1, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          ).bind(now, targetUser.id, resetTenant).run().catch((err: unknown) => {
+            if (!String((err as Error)?.message || '').includes('no such table')) {
+              throw err;
+            }
+          });
         });
         if (c.env?.AUTH_KV) {
           try {
@@ -522,7 +639,8 @@ export function registerPasswordHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       return c.json({ success: true, data: { success: true } });
     }
 
-    await invalidatePriorPasswordResetCodes(db, normalizedEmail, user.id);
+    const resetTenant = String((user as { tenant_id?: string | null }).tenant_id || requestedResetTenant || 'default').trim() || 'default';
+    await invalidatePriorPasswordResetCodes(db, normalizedEmail, user.id, resetTenant);
 
     const randomBuf = new Uint32Array(1);
     crypto.getRandomValues(randomBuf);
@@ -530,12 +648,17 @@ export function registerPasswordHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
     const resetId = crypto.randomUUID();
 
-    await storeEmailVerificationResetCode(db, resetId, normalizedEmail, code, expiresAt, now);
+    await storeEmailVerificationResetCode(db, resetId, normalizedEmail, code, expiresAt, now, resetTenant);
 
     await db.prepare(
-      `INSERT INTO otp_codes (id, email, code, purpose, expires_at, used, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    ).bind(crypto.randomUUID(), normalizedEmail, code, 'password_reset', expiresAt, 0, now).run().catch(() => {});
+      `INSERT INTO otp_codes (id, email, code, purpose, tenant_id, expires_at, used, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(crypto.randomUUID(), normalizedEmail, code, 'password_reset', resetTenant, expiresAt, 0, now).run().catch(async () => {
+      await db.prepare(
+        `INSERT INTO otp_codes (id, email, code, purpose, expires_at, used, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).bind(crypto.randomUUID(), normalizedEmail, code, 'password_reset', expiresAt, 0, now).run().catch(() => {});
+    });
 
     const log = createLogger({ route: 'auth.reset-password' });
     log.info('password_reset_code_generated', { email: normalizedEmail });
@@ -628,20 +751,16 @@ export function registerPasswordHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
           });
         }
       }
-      try {
-        await db.prepare(
-          "UPDATE customers SET password_hash = ?, auth_version = COALESCE(auth_version, 1) + 1, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-        ).bind(passwordHash, now, user.id, customerTenant).run();
-        const refreshedCust = await db.prepare('SELECT auth_version FROM customers WHERE id = ?').bind(user.id).first().catch(() => null);
-        if (refreshedCust && Number.isFinite(Number((refreshedCust as any).auth_version))) {
-          dbNextVersion = Math.max(dbNextVersion, Number((refreshedCust as any).auth_version));
+      await db.prepare(
+        "UPDATE customers SET auth_version = COALESCE(auth_version, 1) + 1, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+      ).bind(now, user.id, customerTenant).run().catch((err: unknown) => {
+        if (!String((err as Error)?.message || '').includes('no such table')) {
+          throw err;
         }
-      } catch {
-        if (customerTenant === 'default') {
-          await db.prepare('UPDATE customers SET password_hash = ?, auth_version = COALESCE(auth_version, 1) + 1, updated_at = ? WHERE id = ?').bind(passwordHash, now, user.id).run().catch(async () => {
-            await db.prepare('UPDATE customers SET password_hash = ?, updated_at = ? WHERE id = ?').bind(passwordHash, now, user.id).run().catch(() => {});
-          });
-        }
+      });
+      const refreshedCust = await db.prepare('SELECT auth_version FROM customers WHERE id = ?').bind(user.id).first().catch(() => null);
+      if (refreshedCust && Number.isFinite(Number((refreshedCust as Record<string, unknown>).auth_version))) {
+        dbNextVersion = Math.max(dbNextVersion, Number((refreshedCust as Record<string, unknown>).auth_version));
       }
     }
     await db.prepare('UPDATE sessions SET expires_at = ? WHERE user_id = ?').bind(now, user.id).run().catch(() => {});

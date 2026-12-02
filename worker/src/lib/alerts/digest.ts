@@ -57,7 +57,7 @@ async function fetchDigestStats(db: D1Database, tenantId?: string): Promise<Dige
       orderCount: orders?.c ?? 0,
       revenueTotal: revenue?.s ?? 0,
       errorCount: errors?.c ?? 0,
-      totalCount: totalReqs?.c ?? 1,
+      totalCount: totalReqs?.c ?? 0,
     };
   }
 
@@ -87,7 +87,7 @@ async function fetchDigestStats(db: D1Database, tenantId?: string): Promise<Dige
   const orderCount = orders?.c ?? 0;
   const revenueTotal = revenue?.s ?? 0;
   const errorCount = errors?.c ?? 0;
-  const totalCount = totalReqs?.c ?? 1;
+  const totalCount = totalReqs?.c ?? 0;
 
   return { orderCount, revenueTotal, errorCount, totalCount };
 }
@@ -139,7 +139,7 @@ export async function dispatchDigest(
 
   try {
     const stats = await fetchDigestStats(db, effectiveTenant ?? undefined);
-    const successRate = ((1 - stats.errorCount / stats.totalCount) * 100).toFixed(1);
+    const successRate = (stats.totalCount > 0 ? (1 - stats.errorCount / stats.totalCount) * 100 : 0).toFixed(1);
 
     const dateStr = new Date().toLocaleDateString('vi-VN', {
       timeZone: 'Asia/Ho_Chi_Minh',

@@ -111,7 +111,7 @@ ordersUnifiedRouter.post(
   },
   handleCancelOrder,
 );
-ordersUnifiedRouter.post('/:id/claim', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'admin', 'customer']), handleClaimOrder);
+ordersUnifiedRouter.post('/:id/claim', requireAuth(['customer']), handleClaimOrder);
 
 // ── 3. Parameterized Base Record Handlers (/:id) ──
 const ORDER_DETAIL_ROLES = ['owner', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'admin', 'kitchen', 'barista', 'chef', 'shipper', 'rider', 'customer'];

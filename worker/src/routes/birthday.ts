@@ -6,11 +6,13 @@
 import { Hono } from 'hono';
 import { redeemBirthdaySchema, zodErrorResponse } from '../lib/validators';
 import { optionalAuth, requireAuth } from '../middleware/auth';
+import { createLogger } from '../middleware/logger';
 import { getTenantId as getCanonicalTenantId, isHQSuperAdmin, matchesTenantRow, resolvePilotStore, resolvePublicTenantId } from '../middleware/tenant';
 import type { Env } from '../types/env';
 
 
 export const birthdayRouter = new Hono<{ Bindings: Env }>();
+const log = createLogger({ route: 'birthday' });
 birthdayRouter.use('*', optionalAuth());
 
 const inFlightBirthdayRedemptions = new Set<string>();
@@ -146,7 +148,7 @@ async function findBirthdayCustomer(
     if (tenantId !== '*') {
       try {
         row = await db
-          .prepare(`SELECT *, date_of_birth AS birthday FROM customers WHERE ${col} = ? ORDER BY CASE WHEN COALESCE(NULLIF(tenant_id, ''), 'default') = ? THEN 0 ELSE 1 END`)
+          .prepare(`SELECT *, COALESCE(NULLIF(TRIM(birthday), ''), date_of_birth) AS birthday FROM customers WHERE ${col} = ? ORDER BY CASE WHEN COALESCE(NULLIF(tenant_id, ''), 'default') = ? THEN 0 ELSE 1 END`)
           .bind(val, tenantId)
           .first<BirthdayCustomerRow>();
       } catch {
@@ -156,10 +158,17 @@ async function findBirthdayCustomer(
           .first<BirthdayCustomerRow>();
       }
     } else {
-      row = await db
-        .prepare(`SELECT *, date_of_birth AS birthday FROM customers WHERE ${col} = ?`)
-        .bind(val)
-        .first<BirthdayCustomerRow>();
+      try {
+        row = await db
+          .prepare(`SELECT *, COALESCE(NULLIF(TRIM(birthday), ''), date_of_birth) AS birthday FROM customers WHERE ${col} = ?`)
+          .bind(val)
+          .first<BirthdayCustomerRow>();
+      } catch {
+        row = await db
+          .prepare(`SELECT * FROM customers WHERE ${col} = ?`)
+          .bind(val)
+          .first<BirthdayCustomerRow>();
+      }
     }
   } catch {
     if (normalizedTenant !== 'default' && normalizedTenant !== '*') {
@@ -167,7 +176,7 @@ async function findBirthdayCustomer(
     }
     try {
       row = await db
-        .prepare(`SELECT *, date_of_birth AS birthday FROM customers WHERE ${col} = ?`)
+        .prepare(`SELECT *, COALESCE(NULLIF(TRIM(birthday), ''), date_of_birth) AS birthday FROM customers WHERE ${col} = ?`)
         .bind(val)
         .first<BirthdayCustomerRow>();
     } catch {
@@ -178,7 +187,7 @@ async function findBirthdayCustomer(
     }
   }
   if (!row || !matchesTenantRow(row as unknown as Record<string, unknown>, tenantId)) return null;
-  const resolvedBirthday = row.birthday ?? row.date_of_birth ?? '';
+  const resolvedBirthday = (row.birthday && String(row.birthday).trim()) || (row.date_of_birth && String(row.date_of_birth).trim()) || '';
   const resolvedTenantId =
     row.tenant_id && String(row.tenant_id).trim() !== '' && String(row.tenant_id).trim() !== '*'
       ? String(row.tenant_id).trim()
@@ -317,8 +326,9 @@ birthdayRouter.get(
       lateWindowDays: Number(parsed.lateWindowDays ?? DEFAULT_BIRTHDAY_CONFIG.lateWindowDays),
       autoSendEnabled: typeof parsed.autoSendEnabled === 'boolean' ? parsed.autoSendEnabled : DEFAULT_BIRTHDAY_CONFIG.autoSendEnabled,
     });
-  } catch {
-    return c.json(DEFAULT_BIRTHDAY_CONFIG);
+  } catch (err: unknown) {
+    log.error('birthday_config_load_failed', { error: err instanceof Error ? err.message : String(err) });
+    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
   }
 });
 

@@ -23,7 +23,7 @@ for arg in "$@"; do
   esac
 done
 
-WORKER_URL="${DEPLOY_WORKER_URL:-https://api.auraspace.cafe}"
+WORKER_URL="${DEPLOY_WORKER_URL:-https://aura-space-worker.sadec-marketing-hub.workers.dev}"
 PAGES_URL="${DEPLOY_PAGES_URL:-https://auraspace.cafe}"
 
 echo "========================================"

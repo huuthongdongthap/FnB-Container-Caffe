@@ -172,7 +172,8 @@ export function isCasConflictError(err: unknown): boolean {
   return (
     msg.includes('inv_stock_cas_conflict') ||
     msg.includes('inv_po_state_conflict') ||
-    msg.includes('check constraint failed')
+    msg.includes('check constraint failed') ||
+    msg.includes('integer overflow')
   );
 }
 
@@ -279,6 +280,12 @@ export async function executeAtomicStockMutation(
 
     if (opts.withGuard) {
       stmts.push(buildStockGuardStmt(db));
+    } else {
+      // Even without inventory_mutation_guards table, abort the batch immediately if
+      // the preceding UPDATE ingredients matched 0 rows so ledger/mirror writes never commit.
+      stmts.push(
+        db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END AS stock_cas_guard')
+      );
     }
 
     if (opts.withExtendedCols && opts.withTenantCol) {

@@ -67,7 +67,7 @@ describe('Customer / CRM Canonical Model Contract', () => {
               const c = customers.find(x => x.id === binds[3]);
               if (c) { c.loyalty_points += (binds[0] as number); c.lifetime_points += (binds[1] as number); }
             }
-            if (sql.includes("UPDATE customers SET loyalty_points = 0, name = COALESCE(name || ' [MERGED]', '[MERGED]')") || sql.includes("UPDATE customers SET loyalty_points = 0, name = name || ' [MERGED]'")) {
+            if (sql.includes('UPDATE customers SET loyalty_points = 0,') && sql.includes('[MERGED]')) {
               const c = customers.find(x => x.id === binds[1]);
               if (c) { c.loyalty_points = 0; c.name = c.name ? `${c.name} [MERGED]` : '[MERGED]'; }
             }

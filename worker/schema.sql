@@ -12,7 +12,7 @@ CREATE TABLE categories (
     tenant_id TEXT NOT NULL DEFAULT 'default',
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
-    slug TEXT UNIQUE NOT NULL,
+    slug TEXT NOT NULL,
     description TEXT,
     sort_order INTEGER DEFAULT 0,
     image_url TEXT,
@@ -21,7 +21,8 @@ CREATE TABLE categories (
     is_active INTEGER NOT NULL DEFAULT 1,
     location_id TEXT,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(tenant_id, slug)
 );
 
 CREATE INDEX idx_categories_slug ON categories(slug);
@@ -60,7 +61,7 @@ CREATE INDEX idx_products_sort_order ON products(sort_order);
 -- =====================================================
 CREATE TABLE cafe_tables (
     id                 TEXT PRIMARY KEY,
-    table_number       TEXT UNIQUE NOT NULL,
+    table_number       TEXT NOT NULL,
     code               TEXT,
     name               TEXT,
     capacity           INTEGER NOT NULL,
@@ -82,7 +83,8 @@ CREATE TABLE cafe_tables (
     status             TEXT DEFAULT 'Available',
     tenant_id          TEXT NOT NULL DEFAULT 'default',
     created_at         DATETIME DEFAULT CURRENT_TIMESTAMP,
-    updated_at         DATETIME DEFAULT CURRENT_TIMESTAMP
+    updated_at         DATETIME DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(tenant_id, table_number)
 );
 
 CREATE INDEX idx_tables_zone ON cafe_tables(zone);
@@ -255,7 +257,7 @@ CREATE INDEX idx_payments_tenant_order ON payments(tenant_id, order_id);
 CREATE INDEX idx_payments_status ON payments(status);
 CREATE INDEX idx_payments_created_at ON payments(created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_txn_unique
-ON payments(transaction_id) WHERE transaction_id != '';
+ON payments(tenant_id, transaction_id) WHERE transaction_id != '';
 
 -- =====================================================
 -- RESERVATIONS TABLE
@@ -459,7 +461,7 @@ CREATE TABLE IF NOT EXISTS cashback_transactions (
 -- Loyalty tier definitions
 CREATE TABLE IF NOT EXISTS loyalty_tiers (
     tenant_id TEXT NOT NULL DEFAULT 'default',
-    tier_name TEXT PRIMARY KEY,
+    tier_name TEXT NOT NULL,
     min_points INTEGER NOT NULL,
     cashback_rate REAL NOT NULL DEFAULT 0.02,
     point_multiplier REAL NOT NULL DEFAULT 1.0,
@@ -469,7 +471,8 @@ CREATE TABLE IF NOT EXISTS loyalty_tiers (
     max_spent_vnd INTEGER,
     expiry_days INTEGER,
     sort_order INTEGER DEFAULT 0,
-    created_at TEXT DEFAULT (datetime('now'))
+    created_at TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (tenant_id, tier_name)
 );
 
 -- Loyalty points transaction log
@@ -573,7 +576,7 @@ VALUES ('promo_welcome', 'WELCOME', 'Ưu đãi khách hàng mới (-10%, tối �
 
 CREATE TABLE IF NOT EXISTS bonus_campaigns (
   id TEXT PRIMARY KEY,
-  code TEXT UNIQUE,
+  code TEXT,
   name TEXT NOT NULL,
   description TEXT,
   type TEXT NOT NULL DEFAULT 'grand_opening',
@@ -591,7 +594,8 @@ CREATE TABLE IF NOT EXISTS bonus_campaigns (
   active INTEGER NOT NULL DEFAULT 1,
   is_active INTEGER NOT NULL DEFAULT 1,
   tenant_id TEXT NOT NULL DEFAULT 'default',
-  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(tenant_id, code)
 );
 
 CREATE TABLE IF NOT EXISTS signup_bonus_log (
@@ -637,8 +641,8 @@ CREATE TABLE IF NOT EXISTS loyalty_audit_log (
 -- Referral codes: one unique code per customer
 CREATE TABLE IF NOT EXISTS referral_codes (
     id TEXT PRIMARY KEY,
-    customer_id TEXT NOT NULL UNIQUE,
-    code TEXT NOT NULL UNIQUE,
+    customer_id TEXT NOT NULL,
+    code TEXT NOT NULL,
     times_used INTEGER DEFAULT 0,
     uses_count INTEGER DEFAULT 0,
     max_uses INTEGER DEFAULT 50,
@@ -646,7 +650,9 @@ CREATE TABLE IF NOT EXISTS referral_codes (
     total_cashback_earned_vnd INTEGER DEFAULT 0,
     tenant_id TEXT NOT NULL DEFAULT 'default',
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (customer_id) REFERENCES customers(id)
+    FOREIGN KEY (customer_id) REFERENCES customers(id),
+    UNIQUE(tenant_id, customer_id),
+    UNIQUE(tenant_id, code)
 );
 
 CREATE INDEX idx_referral_codes_customer ON referral_codes(customer_id);
@@ -977,7 +983,7 @@ CREATE TABLE IF NOT EXISTS erpnext_sync_logs (
 );
 CREATE TABLE IF NOT EXISTS erpnext_mappings (
     tenant_id TEXT NOT NULL DEFAULT 'default',
-  id TEXT PRIMARY KEY,
+  id TEXT NOT NULL,
   local_type TEXT NOT NULL,
   local_id TEXT NOT NULL,
   erpnext_id TEXT,
@@ -985,7 +991,12 @@ CREATE TABLE IF NOT EXISTS erpnext_mappings (
   sync_status TEXT DEFAULT 'pending',
   attempts INTEGER DEFAULT 0,
   last_synced_at TEXT,
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  error_message TEXT,
+  updated_at TEXT,
+  aura_order_id TEXT,
+  erpnext_invoice_id TEXT,
+  PRIMARY KEY (tenant_id, id)
 );
 CREATE TABLE IF NOT EXISTS notification_audit_log (
     tenant_id TEXT NOT NULL DEFAULT 'default',
@@ -1027,6 +1038,8 @@ CREATE INDEX IF NOT EXISTS idx_mrr_snapshots_date ON mrr_snapshots(snapshot_date
 CREATE INDEX IF NOT EXISTS idx_mrr_snapshots_tenant_date ON mrr_snapshots(tenant_id, snapshot_date);
 CREATE INDEX IF NOT EXISTS idx_erpnext_sync_logs_status ON erpnext_sync_logs(status, retry_count);
 CREATE INDEX IF NOT EXISTS idx_erpnext_mappings_local ON erpnext_mappings(local_type, local_id);
+CREATE INDEX IF NOT EXISTS idx_erpnext_mappings_tenant_local ON erpnext_mappings(tenant_id, local_type, local_id);
+CREATE INDEX IF NOT EXISTS idx_erpnext_mappings_tenant_erpnext ON erpnext_mappings(tenant_id, erpnext_id);
 CREATE INDEX IF NOT EXISTS idx_notification_audit_log_channel ON notification_audit_log(channel, created_at);
 
 -- =====================================================
@@ -1085,6 +1098,7 @@ CREATE INDEX IF NOT EXISTS idx_push_subscriptions_endpoint ON push_subscriptions
 -- =====================================================
 CREATE TABLE IF NOT EXISTS checkins (
   id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
   customer_id TEXT NOT NULL,
   customer_name TEXT,
   checkin_date TEXT NOT NULL,          -- YYYY-MM-DD
@@ -1096,7 +1110,7 @@ CREATE TABLE IF NOT EXISTS checkins (
   FOREIGN KEY (customer_id) REFERENCES customers(id)
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_checkins_customer_date ON checkins(customer_id, checkin_date);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_checkins_customer_date ON checkins(tenant_id, customer_id, checkin_date);
 CREATE INDEX IF NOT EXISTS idx_checkins_date ON checkins(checkin_date);
 
 -- =====================================================
@@ -1122,8 +1136,9 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE TABLE IF NOT EXISTS staff_login_identities (
     tenant_id TEXT NOT NULL DEFAULT 'default',
-  email TEXT PRIMARY KEY,
-  staff_id TEXT NOT NULL UNIQUE REFERENCES users(id)
+  email TEXT NOT NULL,
+  staff_id TEXT NOT NULL UNIQUE REFERENCES users(id),
+  PRIMARY KEY (tenant_id, email)
 );
 
 CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
@@ -1787,7 +1802,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 CREATE TABLE IF NOT EXISTS loyalty_accounts (
     tenant_id TEXT NOT NULL DEFAULT 'default',
   id TEXT PRIMARY KEY,
-  customer_id TEXT UNIQUE NOT NULL,
+  customer_id TEXT NOT NULL,
   current_points INTEGER NOT NULL DEFAULT 0,
   points_balance INTEGER DEFAULT 0,
   lifetime_points INTEGER DEFAULT 0,
@@ -1802,7 +1817,8 @@ CREATE TABLE IF NOT EXISTS loyalty_accounts (
   referred_by TEXT,
   last_activity_at TEXT,
   created_at TEXT DEFAULT (datetime('now')),
-  updated_at TEXT DEFAULT (datetime('now'))
+  updated_at TEXT DEFAULT (datetime('now')),
+  UNIQUE(tenant_id, customer_id)
 );
 CREATE INDEX IF NOT EXISTS idx_loyalty_accounts_customer
   ON loyalty_accounts(customer_id);
@@ -1904,17 +1920,19 @@ CREATE INDEX IF NOT EXISTS idx_payment_transactions_order_id
 
 CREATE TABLE IF NOT EXISTS email_verifications (
   id TEXT,
+  tenant_id TEXT NOT NULL DEFAULT 'default',
   user_id TEXT,
-  email TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
   code TEXT NOT NULL,
   token TEXT,
-  type TEXT DEFAULT 'verify',
+  type TEXT NOT NULL DEFAULT 'verify',
   expires_at TEXT NOT NULL,
   verified INTEGER DEFAULT 0,
   used INTEGER DEFAULT 0,
   verified_at TEXT,
   attempts INTEGER DEFAULT 0,
-  created_at TEXT DEFAULT (datetime('now'))
+  created_at TEXT DEFAULT (datetime('now')),
+  PRIMARY KEY (tenant_id, email, type)
 );
 CREATE INDEX IF NOT EXISTS idx_email_verifications_id
   ON email_verifications(id);
@@ -1951,7 +1969,7 @@ CREATE TABLE IF NOT EXISTS category_stations ( tenant_id TEXT NOT NULL DEFAULT '
 CREATE TABLE IF NOT EXISTS container_telemetry_logs ( id TEXT PRIMARY KEY, container_id TEXT NOT NULL, tenant_id TEXT NOT NULL DEFAULT 'default', power_source TEXT NOT NULL, battery_percentage REAL, ambient_temp_celsius REAL NOT NULL, kds_online INTEGER NOT NULL DEFAULT 1, network_ping_ms INTEGER DEFAULT 20, alert_status TEXT NOT NULL DEFAULT 'NORMAL', alert_message TEXT, created_at TEXT DEFAULT (datetime('now')) );
 CREATE TABLE IF NOT EXISTS customer_support_interactions ( id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL DEFAULT 'default', channel TEXT NOT NULL DEFAULT 'web', customer_phone TEXT, user_query TEXT NOT NULL, detected_intent TEXT NOT NULL, bot_response TEXT NOT NULL, engine_used TEXT NOT NULL DEFAULT 'deterministic', created_at TEXT DEFAULT (datetime('now')) );
 CREATE TABLE IF NOT EXISTS dynamic_pricing_rules ( id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL DEFAULT 'default', name TEXT NOT NULL, rule_type TEXT NOT NULL, discount_percent REAL NOT NULL, target_category TEXT, target_product_id TEXT, min_margin_percent REAL NOT NULL DEFAULT 30.0, days_of_week TEXT NOT NULL DEFAULT '1,2,3,4,5', start_time TEXT NOT NULL, end_time TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')) );
-CREATE TABLE IF NOT EXISTS erpnext_product_sync ( tenant_id TEXT NOT NULL DEFAULT 'default', product_id TEXT PRIMARY KEY, erpnext_product_id INTEGER NOT NULL, last_synced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, erpnext_write_date TEXT, cached_stock INTEGER, cached_price REAL, erpnext_item_code TEXT, erpnext_modified TEXT);
+CREATE TABLE IF NOT EXISTS erpnext_product_sync ( tenant_id TEXT NOT NULL DEFAULT 'default', product_id TEXT NOT NULL, erpnext_product_id INTEGER NOT NULL, last_synced_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP, erpnext_write_date TEXT, cached_stock INTEGER, cached_price REAL, erpnext_item_code TEXT, erpnext_modified TEXT, PRIMARY KEY (tenant_id, product_id));
 CREATE TABLE IF NOT EXISTS erpnext_sync_log ( tenant_id TEXT NOT NULL DEFAULT 'default',  id TEXT PRIMARY KEY, method TEXT NOT NULL DEFAULT 'POST', endpoint TEXT NOT NULL, request_body TEXT, response_body TEXT, error TEXT, status TEXT NOT NULL DEFAULT 'pending', retry_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL DEFAULT (datetime('now')) );
 CREATE TABLE IF NOT EXISTS erpnext_sync_queue ( tenant_id TEXT NOT NULL DEFAULT 'default',  id INTEGER PRIMARY KEY AUTOINCREMENT, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, erpnext_id TEXT, action TEXT NOT NULL, payload TEXT NOT NULL, status TEXT DEFAULT 'pending', error_message TEXT, attempts INTEGER DEFAULT 0, next_retry_at TEXT, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')) );
 CREATE TABLE IF NOT EXISTS erpnext_webhook_log ( tenant_id TEXT NOT NULL DEFAULT 'default',  id INTEGER PRIMARY KEY AUTOINCREMENT, doctype TEXT NOT NULL, docname TEXT NOT NULL, action TEXT NOT NULL, payload TEXT, created_at TEXT DEFAULT (datetime('now')) );
@@ -1959,7 +1977,7 @@ CREATE TABLE IF NOT EXISTS franchise_locations ( id TEXT PRIMARY KEY, tenant_id 
 CREATE INDEX IF NOT EXISTS idx_franchise_locations_tenant_id ON franchise_locations(tenant_id);
 CREATE TABLE IF NOT EXISTS frigate_events ( tenant_id TEXT NOT NULL DEFAULT 'default',  id TEXT PRIMARY KEY, camera TEXT NOT NULL, label TEXT NOT NULL, start_time REAL NOT NULL, end_time REAL, score REAL, payload TEXT, received_at TEXT DEFAULT (datetime('now')) );
 CREATE TABLE IF NOT EXISTS ha_automation_log ( tenant_id TEXT NOT NULL DEFAULT 'default',  id INTEGER PRIMARY KEY AUTOINCREMENT, automation_id TEXT NOT NULL, trigger_entity TEXT, payload TEXT, result TEXT, executed_at TEXT DEFAULT (datetime('now')) );
-CREATE TABLE IF NOT EXISTS ha_device_states ( id INTEGER PRIMARY KEY AUTOINCREMENT, entity_id TEXT NOT NULL UNIQUE, state TEXT NOT NULL, attributes TEXT, tenant_id TEXT NOT NULL DEFAULT 'default', last_changed TEXT DEFAULT (datetime('now')), last_updated TEXT DEFAULT (datetime('now')) );
+CREATE TABLE IF NOT EXISTS ha_device_states ( id INTEGER PRIMARY KEY AUTOINCREMENT, entity_id TEXT NOT NULL, state TEXT NOT NULL, attributes TEXT, tenant_id TEXT NOT NULL DEFAULT 'default', last_changed TEXT DEFAULT (datetime('now')), last_updated TEXT DEFAULT (datetime('now')), UNIQUE(tenant_id, entity_id) );
 CREATE TABLE IF NOT EXISTS happy_hour_windows (id TEXT PRIMARY KEY, name TEXT NOT NULL, day_of_week INTEGER NOT NULL, start_time TEXT NOT NULL, end_time TEXT NOT NULL, discount_rate REAL NOT NULL DEFAULT 0, apply_to TEXT NOT NULL DEFAULT 'all', apply_ids TEXT, priority INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, tenant_id TEXT NOT NULL DEFAULT 'default', created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS kds_stations (id TEXT PRIMARY KEY, name TEXT NOT NULL, categories TEXT NOT NULL DEFAULT '[]', is_active INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS kitchen_stations ( tenant_id TEXT NOT NULL DEFAULT 'default', id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')));
@@ -1973,9 +1991,9 @@ CREATE TABLE IF NOT EXISTS notifications ( tenant_id TEXT NOT NULL DEFAULT 'defa
 CREATE TABLE IF NOT EXISTS order_item_stations (order_item_id TEXT NOT NULL, station_id TEXT NOT NULL, started_at TEXT, ready_at TEXT, PRIMARY KEY (order_item_id, station_id));
 CREATE TABLE IF NOT EXISTS saas_pricing ( id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name_vi TEXT NOT NULL, name_en TEXT NOT NULL, description_vi TEXT, description_en TEXT, price_vnd INTEGER NOT NULL, price_usd REAL, currency TEXT NOT NULL DEFAULT 'VND', billing_period TEXT NOT NULL DEFAULT 'monthly', sort_order INTEGER NOT NULL DEFAULT 0, is_recommended INTEGER NOT NULL DEFAULT 0, features_vi TEXT NOT NULL DEFAULT '[]', features_en TEXT NOT NULL DEFAULT '[]', cta_text_vi TEXT NOT NULL DEFAULT 'Bắt đầu', cta_text_en TEXT NOT NULL DEFAULT 'Get Started', cta_link TEXT NOT NULL DEFAULT '/register', active INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')) );
 CREATE TABLE IF NOT EXISTS saas_tenants ( template_id TEXT, subdomain TEXT, owner_email TEXT, owner_name TEXT, owner_phone TEXT, config_json TEXT DEFAULT '{}',  id TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, name TEXT, tier TEXT NOT NULL DEFAULT 'BASIC', status TEXT NOT NULL DEFAULT 'trial', owner_user_id TEXT, trial_ends_at TEXT, current_period_end TEXT, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')) );
-CREATE TABLE IF NOT EXISTS table_qr_codes ( tenant_id TEXT NOT NULL DEFAULT 'default',  id INTEGER PRIMARY KEY AUTOINCREMENT, table_id INTEGER NOT NULL UNIQUE, slug TEXT NOT NULL UNIQUE, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')) );
+CREATE TABLE IF NOT EXISTS table_qr_codes ( tenant_id TEXT NOT NULL DEFAULT 'default',  id INTEGER PRIMARY KEY AUTOINCREMENT, table_id INTEGER NOT NULL, slug TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')), UNIQUE(tenant_id, table_id), UNIQUE(tenant_id, slug) );
 CREATE TABLE IF NOT EXISTS table_sessions ( tenant_id TEXT NOT NULL DEFAULT 'default', id TEXT PRIMARY KEY, table_id TEXT NOT NULL, customer_id TEXT, customer_name TEXT, customer_phone TEXT, status TEXT NOT NULL DEFAULT 'active', opened_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, closed_at DATETIME, order_count INTEGER NOT NULL DEFAULT 0, total_amount INTEGER NOT NULL DEFAULT 0, notes TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, order_id TEXT, current_order_id TEXT, started_at TEXT, ended_at TEXT);
-CREATE TABLE IF NOT EXISTS ti_menu_cache ( tenant_id TEXT NOT NULL DEFAULT 'default',  id TEXT PRIMARY KEY, name TEXT NOT NULL, sku TEXT, price REAL DEFAULT 0, active INTEGER DEFAULT 1, cached_at TEXT DEFAULT (datetime('now')) );
+CREATE TABLE IF NOT EXISTS ti_menu_cache ( tenant_id TEXT NOT NULL DEFAULT 'default',  id TEXT NOT NULL, name TEXT NOT NULL, sku TEXT, price REAL DEFAULT 0, active INTEGER DEFAULT 1, cached_at TEXT DEFAULT (datetime('now')), PRIMARY KEY (tenant_id, id) );
 CREATE TABLE IF NOT EXISTS ti_order_bridge ( id TEXT PRIMARY KEY, local_order_id TEXT NOT NULL, ti_order_id TEXT, status TEXT NOT NULL, error TEXT, synced_at TEXT, tenant_id TEXT NOT NULL DEFAULT 'default', created_at TEXT DEFAULT (datetime('now')) );
 CREATE TABLE IF NOT EXISTS wifi_sessions ( tenant_id TEXT NOT NULL DEFAULT 'default',  id TEXT PRIMARY KEY, client_mac TEXT NOT NULL, ip_address TEXT, phone TEXT, customer_id TEXT, status TEXT NOT NULL, session_timeout INTEGER DEFAULT 3600, authorized_at TEXT DEFAULT (datetime('now')), expires_at TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now')) );
 ALTER TABLE _alerts ADD COLUMN value REAL;
@@ -1988,7 +2006,6 @@ ALTER TABLE cafe_tables ADD COLUMN notes TEXT;
 ALTER TABLE cafe_tables ADD COLUMN current_order_id TEXT;
 ALTER TABLE checkins ADD COLUMN streak INTEGER DEFAULT 1;
 ALTER TABLE checkins ADD COLUMN points_earned INTEGER DEFAULT 10;
-ALTER TABLE checkins ADD COLUMN tenant_id TEXT DEFAULT 'default';
 ALTER TABLE customers ADD COLUMN signup_bonus_claimed INTEGER DEFAULT 0;
 ALTER TABLE customers ADD COLUMN last_expiry_warning_at TEXT;
 ALTER TABLE customers ADD COLUMN cashback_balance REAL DEFAULT 0;
@@ -1998,10 +2015,6 @@ ALTER TABLE customers ADD COLUMN tax_id TEXT;
 ALTER TABLE customers ADD COLUMN erpnext_id TEXT;
 ALTER TABLE customers ADD COLUMN sync_status TEXT DEFAULT 'pending';
 ALTER TABLE customers ADD COLUMN erpnext_last_synced TEXT;
-ALTER TABLE erpnext_mappings ADD COLUMN error_message TEXT;
-ALTER TABLE erpnext_mappings ADD COLUMN updated_at TEXT;
-ALTER TABLE erpnext_mappings ADD COLUMN aura_order_id TEXT;
-ALTER TABLE erpnext_mappings ADD COLUMN erpnext_invoice_id TEXT;
 ALTER TABLE erpnext_sync_logs ADD COLUMN mapping_id INTEGER;
 ALTER TABLE erpnext_sync_logs ADD COLUMN attempt INTEGER;
 ALTER TABLE erpnext_sync_logs ADD COLUMN error_message TEXT;
@@ -2335,6 +2348,7 @@ CREATE INDEX IF NOT EXISTS idx_dindin_cart_tenant_id ON dindin_cart(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_dindin_config_tenant_id ON dindin_config(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_erpnext_mappings_tenant_id ON erpnext_mappings(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_erpnext_product_sync_tenant_id ON erpnext_product_sync(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_erpnext_product_sync_tenant_item ON erpnext_product_sync(tenant_id, erpnext_item_code);
 CREATE INDEX IF NOT EXISTS idx_erpnext_sync_log_tenant_id ON erpnext_sync_log(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_erpnext_sync_logs_tenant_id ON erpnext_sync_logs(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_erpnext_sync_queue_tenant_id ON erpnext_sync_queue(tenant_id);
@@ -2386,6 +2400,7 @@ CREATE INDEX IF NOT EXISTS idx_suppliers_tenant_id ON suppliers(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_table_qr_codes_tenant_id ON table_qr_codes(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_table_sessions_tenant_id ON table_sessions(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_ti_menu_cache_tenant_id ON ti_menu_cache(tenant_id);
+CREATE INDEX IF NOT EXISTS idx_ti_menu_cache_tenant_cached_at ON ti_menu_cache(tenant_id, cached_at);
 CREATE INDEX IF NOT EXISTS idx_tier_configs_tenant_id ON tier_configs(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_trusted_devices_tenant_id ON trusted_devices(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_user_rewards_tenant_id ON user_rewards(tenant_id);
@@ -2503,7 +2518,7 @@ CREATE TABLE IF NOT EXISTS inventory_mutation_guards (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_order_dedup
   ON stock_movements(COALESCE(NULLIF(TRIM(tenant_id), ''), 'default'), reference_type, reference_id, ingredient_id, type)
-  WHERE reference_type = 'order' AND reference_id IS NOT NULL;
+  WHERE reference_type = 'order' AND reference_id IS NOT NULL AND type = 'consumption';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_receipt_key_uniq
   ON stock_movements(COALESCE(NULLIF(TRIM(tenant_id), ''), 'default'), receipt_key)
   WHERE receipt_key IS NOT NULL AND receipt_key != '';

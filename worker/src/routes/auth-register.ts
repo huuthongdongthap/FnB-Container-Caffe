@@ -19,6 +19,15 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
+function buildVerifyUrl(env: Record<string, unknown>, email: string, code: string): string {
+  const feBaseUrl = String(env.FE_BASE_URL || env.APP_URL || '').trim().replace(/\/+$/, '');
+  const isProd = env.ENVIRONMENT === 'production' || env.NODE_ENV === 'production';
+  const resolvedBaseUrl = feBaseUrl || (isProd ? '' : 'http://localhost:3000');
+  return resolvedBaseUrl
+    ? `${resolvedBaseUrl}/verify-email?email=${encodeURIComponent(email)}&code=${code}`
+    : `/verify-email?email=${encodeURIComponent(email)}&code=${code}`;
+}
+
 export async function registerWithVerification(
   request: Request,
   env: Record<string, unknown>,
@@ -170,7 +179,7 @@ export async function registerWithVerification(
     await storeVerifyCode(db as unknown as Parameters<typeof storeVerifyCode>[0], verifyId, email, code, expiresAt);
 
     const { sendEmail } = await import('../lib/email');
-    const verifyUrl = `${env.APP_URL || 'http://localhost:3000'}/verify-email?email=${encodeURIComponent(email)}&code=${code}`;
+    const verifyUrl = buildVerifyUrl(env, email, code);
 
     const safeName = escapeHtml(name || 'bạn');
     const html = `<div style="font-family:system-ui,sans-serif;max-width:480px;margin:auto;padding:24px">
@@ -266,7 +275,7 @@ export async function resendVerificationEmail(
     await storeVerifyCode(db as unknown as Parameters<typeof storeVerifyCode>[0], verifyId, email, code, expiresAt);
 
     const { sendEmail } = await import('../lib/email');
-    const verifyUrl = `${env.APP_URL || 'http://localhost:3000'}/verify-email?email=${encodeURIComponent(email)}&code=${code}`;
+    const verifyUrl = buildVerifyUrl(env, email, code);
     const safeName = escapeHtml(user.name || 'bạn');
     const html = `<div style="font-family:system-ui,sans-serif;max-width:480px;margin:auto;padding:24px">
       <h2>Xác thực email — AURA CAFE</h2>

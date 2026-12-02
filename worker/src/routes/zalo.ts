@@ -88,7 +88,22 @@ export async function handleZaloRequest(request: Request, env: ZaloEnv, resolved
     }
 
     if (phone) {
+      if (/^erased_/i.test(phone.trim())) {
+        return json({ success: false, error: 'Cannot send ZNS to erased customer' }, 400);
+      }
       let targetTenant = effectiveTenantId === '*' ? 'default' : effectiveTenantId;
+      if (env.AURA_DB) {
+        const erasedCheck = await env.AURA_DB
+          .prepare(
+            "SELECT id, anonymized_at FROM customers WHERE (phone = ? OR zalo = ?) AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) LIMIT 1"
+          )
+          .bind(phone, phone, effectiveTenantId, effectiveTenantId)
+          .first<{ id?: string; anonymized_at?: string | null }>()
+          .catch(() => null);
+        if (erasedCheck?.anonymized_at) {
+          return json({ success: false, error: 'Cannot send ZNS to erased customer' }, 403);
+        }
+      }
       if (effectiveTenantId === '*' && env.AURA_DB) {
         try {
           const matched = await env.AURA_DB

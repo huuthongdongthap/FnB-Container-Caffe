@@ -90,7 +90,6 @@ export async function processReferralCashbackOnFirstOrder(db: D1Database, custom
   }
   const batch: ReturnType<typeof db.prepare>[] = [];
 
-  const hadExistingWallet = Boolean(wallet);
   if (!wallet) {
     const walletId = genId('cbw_');
     batch.push(
@@ -105,55 +104,42 @@ export async function processReferralCashbackOnFirstOrder(db: D1Database, custom
   // Deterministic transaction ID keyed by referral ID prevents duplicate payouts on retry.
   const txId = `cbt_ref_${pending.id}_referrer`;
   const stampTenant = effectiveTenant || 'default';
+  const pendingReferralExists = `EXISTS (
+    SELECT 1 FROM referrals
+    WHERE id = ? AND status = 'pending'
+      AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+  )`;
 
   batch.push(
-    effectiveTenant
-      ? db.prepare(
-          "UPDATE cashback_wallets SET balance = balance + ?, total_earned = total_earned + ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-        ).bind(REFERRER_CASHBACK_VND, REFERRER_CASHBACK_VND, now, wallet.id, effectiveTenant)
-      : db.prepare('UPDATE cashback_wallets SET balance = balance + ?, total_earned = total_earned + ?, updated_at = ? WHERE id = ?').bind(REFERRER_CASHBACK_VND, REFERRER_CASHBACK_VND, now, wallet.id)
+    db.prepare(
+      `UPDATE cashback_wallets
+       SET balance = balance + ?, total_earned = total_earned + ?, updated_at = ?
+       WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+         AND ${pendingReferralExists}`
+    ).bind(REFERRER_CASHBACK_VND, REFERRER_CASHBACK_VND, now, wallet.id, stampTenant, pending.id, stampTenant)
   );
   batch.push(db.prepare(
     `INSERT INTO cashback_transactions (id, wallet_id, customer_id, type, amount, balance_after, description, expires_at, tenant_id, created_at)
-     VALUES (?, ?, ?, 'bonus', ?, ?, ?, datetime('now', '+90 days'), ?, ?)`
-  ).bind(txId, wallet.id, referrer.id, REFERRER_CASHBACK_VND, newBalance, `Gi?i thi?u b?n (referral_id=${pending.id}): +${REFERRER_CASHBACK_VND}d cashback`, stampTenant, now));
-  const referralClaimBatchIndex = batch.length;
-  batch.push(
-    effectiveTenant
-      ? db.prepare(
-          "UPDATE referrals SET status = 'completed', cashback_awarded_vnd = ?, first_order_id = ?, first_order_amount = ?, reward_paid_at = ? WHERE id = ? AND status = 'pending' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-        ).bind(REFERRER_CASHBACK_VND, orderId, orderAmount, now, pending.id, effectiveTenant)
-      : db.prepare(
-          "UPDATE referrals SET status = 'completed', cashback_awarded_vnd = ?, first_order_id = ?, first_order_amount = ?, reward_paid_at = ? WHERE id = ? AND status = 'pending'"
-        ).bind(REFERRER_CASHBACK_VND, orderId, orderAmount, now, pending.id)
-  );
+     SELECT ?, ?, ?, 'bonus', ?, ?, ?, datetime('now', '+90 days'), ?, ?
+     WHERE ${pendingReferralExists}`
+  ).bind(txId, wallet.id, referrer.id, REFERRER_CASHBACK_VND, newBalance, `Giới thiệu bạn (referral_id=${pending.id}): +${REFERRER_CASHBACK_VND}đ cashback`, stampTenant, now, pending.id, stampTenant));
   batch.push(db.prepare(
     `INSERT INTO loyalty_audit_log (customer_id, action, amount_vnd, order_id, metadata, tenant_id, created_at)
-     VALUES (?, 'referral_cashback', ?, ?, ?, ?, ?)`
-  ).bind(referrer.id, REFERRER_CASHBACK_VND, orderId, JSON.stringify({ referral_id: pending.id, referred_customer_id: customerId, order_amount: orderAmount }), stampTenant, now));
+     SELECT ?, 'referral_cashback', ?, ?, ?, ?, ?
+     WHERE ${pendingReferralExists}`
+  ).bind(referrer.id, REFERRER_CASHBACK_VND, orderId, JSON.stringify({ referral_id: pending.id, referred_customer_id: customerId, order_amount: orderAmount }), stampTenant, now, pending.id, stampTenant));
+  const referralClaimBatchIndex = batch.length;
+  batch.push(db.prepare(
+    "UPDATE referrals SET status = 'completed', cashback_awarded_vnd = ?, first_order_id = ?, first_order_amount = ?, reward_paid_at = ? WHERE id = ? AND status = 'pending' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+  ).bind(REFERRER_CASHBACK_VND, orderId, orderAmount, now, pending.id, stampTenant));
 
-  try {
-    const batchRes = await db.batch(batch);
-    const claimStmtRes = Array.isArray(batchRes) ? (batchRes[referralClaimBatchIndex] as { meta?: { changes?: number } } | undefined) : undefined;
-    if (claimStmtRes?.meta?.changes === 0) {
-      return { success: false, reason: 'no_pending_referral' };
-    }
-  } catch {
-    const fallbackBatch: ReturnType<typeof db.prepare>[] = [];
-    if (!hadExistingWallet) {
-      fallbackBatch.push(
-        db.prepare('INSERT OR IGNORE INTO cashback_wallets (id, customer_id, balance, total_earned, total_spent, created_at) VALUES (?, ?, 0, 0, 0, ?)').bind(wallet.id, referrer.id, now)
-      );
-    }
-    fallbackBatch.push(
-      db.prepare('UPDATE cashback_wallets SET balance = balance + ?, total_earned = total_earned + ?, updated_at = ? WHERE id = ?').bind(REFERRER_CASHBACK_VND, REFERRER_CASHBACK_VND, now, wallet.id),
-      db.prepare(
-        `INSERT INTO cashback_transactions (id, wallet_id, customer_id, type, amount, balance_after, description, expires_at, created_at)
-         VALUES (?, ?, ?, 'bonus', ?, ?, ?, datetime('now', '+90 days'), ?)`
-      ).bind(txId, wallet.id, referrer.id, REFERRER_CASHBACK_VND, newBalance, `Gi?i thi?u b?n (referral_id=${pending.id}): +${REFERRER_CASHBACK_VND}d cashback`, now),
-      db.prepare("UPDATE referrals SET status = 'completed' WHERE id = ? AND status = 'pending'").bind(pending.id)
-    );
-    await db.batch(fallbackBatch);
+  const batchResults = await db.batch(batch);
+  const claimResult = Array.isArray(batchResults)
+    ? batchResults[referralClaimBatchIndex] as { meta?: { changes?: number }; changes?: number } | undefined
+    : undefined;
+  const claimChanges = claimResult?.meta?.changes ?? claimResult?.changes;
+  if (claimChanges === 0) {
+    return { success: false, reason: 'no_pending_referral' };
   }
 
   return { success: true, referrer_id: referrer.id, cashback_awarded_vnd: REFERRER_CASHBACK_VND, new_balance: newBalance };

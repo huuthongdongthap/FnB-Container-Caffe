@@ -434,6 +434,10 @@ export async function receivePurchaseOrder(
       }
       if (opts.withGuard) {
         stmts.push(buildPoStateGuardStmt(db as unknown as CanonicalD1Database));
+      } else if (hasRealBatch) {
+        stmts.push(
+          db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END AS po_state_guard') as unknown as CanonicalD1Statement
+        );
       }
 
       if (opts.withSqlAtomic) {
@@ -592,6 +596,10 @@ export async function receivePurchaseOrder(
       }
       if (opts.withGuard) {
         stmts.push(buildPoStateGuardStmt(db as unknown as CanonicalD1Database));
+      } else if (hasRealBatch) {
+        stmts.push(
+          db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END AS po_state_guard') as unknown as CanonicalD1Statement
+        );
       }
     } else if (opts.withTenantCol) {
       stmts.push(
@@ -601,6 +609,10 @@ export async function receivePurchaseOrder(
       );
       if (opts.withGuard) {
         stmts.push(buildPoStateGuardStmt(db as unknown as CanonicalD1Database));
+      } else if (hasRealBatch) {
+        stmts.push(
+          db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END AS po_state_guard') as unknown as CanonicalD1Statement
+        );
       }
     } else {
       stmts.push(
@@ -610,6 +622,10 @@ export async function receivePurchaseOrder(
       );
       if (opts.withGuard) {
         stmts.push(buildPoStateGuardStmt(db as unknown as CanonicalD1Database));
+      } else if (hasRealBatch) {
+        stmts.push(
+          db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END AS po_state_guard') as unknown as CanonicalD1Statement
+        );
       }
     }
 

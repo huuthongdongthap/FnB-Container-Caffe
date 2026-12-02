@@ -69,8 +69,9 @@ export interface Env {
   ERPNEXT_API_SECRET?: string;
   ERPNEXT_SYNC_ENABLED?: string;
 
-  // Resend (email)
+  // Email (Resend primary, SendGrid fallback)
   RESEND_API_KEY?: string;
+  SENDGRID_API_KEY?: string;
 
   // SpeedSMS / SMS Webhook
   SPEEDSMS_API_KEY?: string;

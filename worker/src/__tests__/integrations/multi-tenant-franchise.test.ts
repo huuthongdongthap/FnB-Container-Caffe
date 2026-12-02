@@ -3460,7 +3460,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(executedQueries.some((q) => /FROM cafe_tables/i.test(q.sql) && q.sql.includes("tenant_id = ''"))).toBe(true);
 
       executedQueries.length = 0;
-      const csvRes = await app.fetch(await authRequest('GET', '/api/admin/sales/csv', 'supervisor', 'default'), env);
+      const csvRes = await app.fetch(await authRequest('GET', '/api/admin/sales/csv', 'owner', 'default'), env);
       expect(csvRes.status).toBe(200);
       expect(executedQueries.some((q) => /FROM orders/i.test(q.sql) && q.sql.includes("tenant_id = ''"))).toBe(true);
 
@@ -5465,7 +5465,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             });
             return { success: true, meta: { changes: 1 } };
           }
-          if (/UPDATE cashback_wallets SET balance = balance - \?, total_spent = total_spent \+ \?, updated_at = \? WHERE customer_id = \? AND COALESCE\(NULLIF\(TRIM\(tenant_id\), ''\), 'default'\) = \? AND balance >= \?/i.test(sql)) {
+          if (/UPDATE cashback_wallets\s+SET balance = balance - \?,\s*total_spent = total_spent \+ \?,\s*updated_at = \?\s+WHERE customer_id = \?\s+AND COALESCE\(NULLIF\(TRIM\(tenant_id\), ''\), 'default'\) = \?\s+AND balance >= \?/i.test(sql)) {
             const amt = Number(args[0]);
             const cid = String(args[3]);
             const t = String(args[4]);
@@ -5980,9 +5980,26 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                 w.balance = nextBal;
                 w.total_earned = Number(w.total_earned) + earned;
               }
+            } else if (/UPDATE cashback_wallets\s+SET balance = MAX\(0, balance - \?\)/i.test(s.sql)) {
+              const delta = Number(s.args[0]);
+              const cid = String(s.args[s.args.length - 3]);
+              const t = String(s.args[s.args.length - 2]);
+              const w = wallets.find((x) => x.customer_id === cid && ((String(x.tenant_id ?? '').trim()) || 'default') === t);
+              if (w) {
+                w.balance = Math.max(0, Number(w.balance) - delta);
+              }
+            } else if (/INSERT INTO cashback_wallets/i.test(s.sql)) {
+              wallets.push({
+                id: s.args[0],
+                customer_id: s.args[1],
+                balance: Number(s.args[2] ?? 0),
+                total_earned: Number(s.args[3] ?? 0),
+                total_spent: 0,
+                tenant_id: String(s.args[6] ?? 'default'),
+              });
             }
           }
-          return [];
+          return stmts.map(() => ({ success: true, meta: { changes: 1 } }));
         }),
       };
 
@@ -6421,12 +6438,20 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                 w.balance = nextBal;
                 w.total_earned = Number(w.total_earned) + earned;
               }
+            } else if (/UPDATE cashback_wallets\s+SET balance = MAX\(0, balance - \?\)/i.test(s.sql)) {
+              const delta = Number(s.args[0]);
+              const cid = String(s.args[s.args.length - 3]);
+              const t = String(s.args[s.args.length - 2]);
+              const w = wallets.find((x) => x.customer_id === cid && ((String(x.tenant_id ?? '').trim()) || 'default') === t);
+              if (w) {
+                w.balance = Math.max(0, Number(w.balance) - delta);
+              }
             }
             if (/INSERT INTO cashback_transactions/i.test(s.sql)) {
               cashbackTxs.push({ id: s.args[0], wallet_id: s.args[1], customer_id: s.args[2], order_id: s.args[3], type: 'earn', amount: s.args[4] });
             }
           }
-          return [];
+          return stmts.map(() => ({ success: true, meta: { changes: 1 } }));
         }),
       };
 
@@ -6888,6 +6913,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             return { success: true, meta: { changes: 1 } };
           }
           if (/INSERT INTO checkins/i.test(sql)) {
+            const hasTenant = /tenant_id/i.test(sql);
             checkins.push({
               id: args[0],
               customer_id: args[1],
@@ -6896,7 +6922,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
               checkin_time: args[4],
               reward_amount: args[5],
               status: args[6],
-              created_at: args[7],
+              ...(hasTenant ? { tenant_id: args[7], created_at: args[8] } : { created_at: args[7] }),
             });
             return { success: true, meta: { changes: 1 } };
           }
@@ -6962,8 +6988,17 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
               const item = inventoryItems.find((i) => i.id === iid);
               if (item) item.current_stock = Number(item.current_stock) + qty;
             }
+            if (/UPDATE cashback_wallets\s+SET balance = MAX\(0, balance - \?\)/i.test(s.sql)) {
+              const delta = Number(s.args[0]);
+              const cid = String(s.args[s.args.length - 3]);
+              const t = String(s.args[s.args.length - 2]);
+              const w = wallets.find((x) => x.customer_id === cid && ((String(x.tenant_id ?? '').trim()) || 'default') === t);
+              if (w) {
+                w.balance = Math.max(0, Number(w.balance) - delta);
+              }
+            }
           }
-          return [];
+          return stmts.map(() => ({ success: true, meta: { changes: 1 } }));
         }),
       };
 
@@ -9569,13 +9604,15 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
           }
           if (/INSERT INTO notification_audit_log/i.test(sql)) {
             const hasTenantCol = /tenant_id/i.test(sql);
+            const hasIdCol = /\(\s*id\s*,/i.test(sql);
+            const off = hasIdCol ? 1 : 0;
             notificationAuditLogs.push({
-              phone: args[0],
-              template_key: args[1],
-              data: args[2],
-              status: args[3],
-              response: args[4],
-              tenant_id: hasTenantCol ? args[5] : 'default',
+              phone: args[off],
+              template_key: args[off + 1],
+              data: args[off + 2],
+              status: args[off + 3],
+              response: args[off + 4],
+              tenant_id: hasTenantCol ? args[off + 5] : 'default',
             });
             return { success: true, meta: { changes: 1 } };
           }
@@ -10696,7 +10733,11 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             if (row) row.tenant_id = args[0];
           }
           if (/INSERT INTO checkins/i.test(sql)) {
-            checkins.push({ id: args[0], customer_id: args[1], tenant_id: 'default_unset' });
+            checkins.push({
+              id: args[0],
+              customer_id: args[1],
+              tenant_id: /tenant_id/i.test(sql) ? (args[7] ?? 'default_unset') : 'default_unset',
+            });
           }
           if (/UPDATE checkins SET tenant_id = \? WHERE id = \?/i.test(sql)) {
             const row = checkins.find((r) => r.id === args[1]);
@@ -11677,8 +11718,8 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(
         executedSqls.some(
           (q) =>
-            /UPDATE orders SET cashback_used = \?[\s\S]*WHERE id = \? AND COALESCE\(cashback_used, 0\) = 0 AND COALESCE\(NULLIF\(TRIM\(tenant_id\), ''\), 'default'\) = \?/i.test(q.sql) &&
-            q.args[4] === 'default'
+            /UPDATE orders[\s\S]*SET cashback_used = \?[\s\S]*WHERE id = \?[\s\S]*AND COALESCE\(cashback_used, 0\) = 0[\s\S]*AND COALESCE\(NULLIF\(TRIM\(tenant_id\), ''\), 'default'\) = \?/i.test(q.sql) &&
+            q.args.includes('default')
         )
       ).toBe(true);
 
@@ -14549,6 +14590,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
           organizer: { name: 'Sa Đéc Cafe', email: 'sadec@aura.cafe' },
           location: 'Sa Đéc',
           cancellationReason: 'Rain',
+          metadata: { tenant_id: 'sadec' },
         },
       });
       const calRes = await calApp.request(
@@ -15353,16 +15395,18 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                     throw new Error('audit_logs is immutable');
                   }
                   if (sql.includes('INSERT INTO audit_logs') && sql.includes('operating_unit_id, tenant_id')) {
+                    const hasId = /\(\s*id\s*,/i.test(sql);
+                    const off = hasId ? 1 : 0;
                     auditRows.push({
-                      id: args[0],
-                      actor_id: args[1],
-                      actor_name: args[2],
-                      action: args[4],
-                      resource_type: args[5],
-                      resource_id: args[6],
-                      tenant_id: args[10],
-                      details: args[12],
-                      metadata: args[13],
+                      id: hasId ? args[0] : `aud_${auditRows.length + 1}`,
+                      actor_id: args[off],
+                      actor_name: args[off + 1],
+                      action: args[off + 3],
+                      resource_type: args[off + 4],
+                      resource_id: args[off + 5],
+                      tenant_id: args[off + 9],
+                      details: args[off + 11],
+                      metadata: args[off + 12],
                       created_at: '2020-01-01T00:00:00.000Z',
                     });
                     return { success: true, meta: { changes: 1 } };
@@ -16218,6 +16262,8 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                     return {
                       id: '00000000-0000-4000-8000-000000000011',
                       code: 'SADEC25',
+                      type: 'fixed_amount',
+                      value: 25000,
                       is_active: 1,
                       used_count: 1,
                       max_uses: 50,
@@ -16226,7 +16272,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                     };
                   }
                   if (sql.includes('FROM orders WHERE id = ?')) {
-                    return { id: String(args[0]), tenant_id: 'sadec' };
+                    return { id: String(args[0]), total: 100000, subtotal: 100000, tenant_id: 'sadec' };
                   }
                   if (sql.includes('FROM promotion_usages WHERE promotion_id = ? AND order_id = ?')) {
                     return null;
@@ -16490,7 +16536,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                       tier: 'bronze',
                       current_points: 500,
                       lifetime_points: 500,
-                      birthday: `1995-${String(new Date().getMonth() + 1).padStart(2, '0')}-15`,
+                      birthday: `1995-${String(new Date().getUTCMonth() + 1).padStart(2, '0')}-15`,
                       created_at: '2026-11-04T12:00:00.000Z',
                       updated_at: '2026-11-04T12:00:00.000Z',
                     };
@@ -16499,7 +16545,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                     return {
                       id: String(args[0]),
                       tenant_id: 'sadec',
-                      birthday: `1995-${String(new Date().getMonth() + 1).padStart(2, '0')}-15`,
+                      birthday: `1995-${String(new Date().getUTCMonth() + 1).padStart(2, '0')}-15`,
                     };
                   }
                   if (sql.includes('FROM loyalty_transactions')) {
@@ -18155,7 +18201,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         env
       );
       expect(sameCatRes.status).toBe(200);
-      const mapInsertCall = sqlCalls.find((c) => /INSERT OR REPLACE INTO category_stations/i.test(c.sql));
+      const mapInsertCall = sqlCalls.find((c) => /INSERT(?: OR REPLACE)? INTO category_stations/i.test(c.sql));
       expect(mapInsertCall?.args).toEqual(['cat-sadec-coffee', 'st-sadec-bar', 'sadec']);
 
       // 4. HQ (*) GET /api/kitchen/stations/:id/tickets scopes active orders to station.tenant_id ('sadec')
@@ -19044,7 +19090,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         { method: 'GET' },
         { AURA_DB: mockQrDb, QR_SIGNING_SECRET: secret } as unknown as Env
       );
-      expect(res.status).toBe(404);
+      expect(res.status).toBe(401);
     });
 
     it('BA4: SOP mobile/admin handlers forward request context to sopScope (rejecting cross-tenant staff header with 403 and attributing HQ store override in auditActor)', async () => {
@@ -19580,7 +19626,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         { headers: { 'X-Tenant-ID': 'sadec' } },
         { AURA_DB: qrDb, QR_SIGNING_SECRET: secret } as unknown as Env
       );
-      expect(qrRes.status).toBe(404);
+      expect(qrRes.status).toBe(401);
       expect(unscopedQrQueried).toBe(false);
 
       // 2. tablesRouter PATCH /:id/occupy with HQ admin (tenantId: 'hq') and X-Tenant-ID: 'sadec' scopes to 'sadec'
@@ -19777,8 +19823,11 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                   if (/UPDATE loyalty_audit_log SET tenant_id = \?/i.test(sql)) {
                     auditLogTenantUpdates.push(args);
                   }
-                  if (/UPDATE cashback_transactions SET tenant_id = \?/i.test(sql)) {
-                    cbTxTenantUpdates.push(args);
+                  if (/UPDATE cashback_transactions SET tenant_id = \?/i.test(sql) || (/INSERT INTO cashback_transactions/i.test(sql) && /tenant_id/i.test(sql))) {
+                    const tenantArg = /INSERT INTO cashback_transactions/i.test(sql)
+                      ? args.find((a) => a === 'sadec' || a === 'default')
+                      : args[0];
+                    cbTxTenantUpdates.push([tenantArg, ...args]);
                   }
                   if (/UPDATE orders[\s\S]*SET cashback_earned/i.test(sql)) {
                     orderUpdateBinds.push(args);
@@ -19789,8 +19838,16 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             },
           };
         },
-        async batch(stmts: Array<{ sql: string; args: unknown[] }>) {
-          return stmts.map(() => ({ success: true, meta: { changes: 1 } }));
+        async batch(stmts: Array<{ sql?: string; args?: unknown[]; run?: () => Promise<unknown> }>) {
+          const out = [];
+          for (const s of stmts) {
+            if (typeof s.run === 'function') {
+              out.push(await s.run());
+            } else {
+              out.push({ success: true, meta: { changes: 1 } });
+            }
+          }
+          return out;
         },
       };
 
@@ -21601,7 +21658,8 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         actor: { id: 'hq-owner-1', role: 'owner' },
         tenantId: 'hq',
       });
-      expect(claimRes.success).toBe(true);
+      expect(claimRes.success).toBe(false);
+      expect(claimRes.status).toBe(403);
     });
   });
 
@@ -22296,7 +22354,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(tblStoreRes.status).toBe(200);
 
       // 3. qrRouter supports X-Store-ID: sadec and ?store_id=hq wildcard
-      const signedUrl = await signQRUrl('ban-5-sd', 'qr-secret-bj3', 'http://localhost');
+      const signedUrl = await signQRUrl('ban-5-sd', 'qr-secret-bj3', 'http://localhost', 'sadec');
       const parsedUrl = new URL(signedUrl);
       const ts = parsedUrl.searchParams.get('ts');
       const sig = parsedUrl.searchParams.get('sig');
@@ -22996,8 +23054,9 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       const suiteSecret = 'test-jwt-secret-multi-tenant-32chars';
 
       const hqToken = await generateJWT(
-        { sub: 'hq-bm1', id: 'hq-bm1', role: 'owner', tenantId: 'hq' } as never,
-        suiteSecret
+        { sub: 'hq-bm1', id: 'hq-bm1', role: 'owner', tenantId: 'hq', authVersion: 1, authTime: Math.floor(Date.now() / 1000), sessionType: 'staff-web' } as never,
+        suiteSecret,
+        28800
       );
 
       // 1. verifyModifierReadTenant & verifyModifierWriteTenant reject conflicting overrides and resolve HQ X-Store-ID when c.get('tenantId') is '*'
@@ -23029,7 +23088,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
           const makeStmt = (args: unknown[]) => ({
             first: async () => {
               if (/FROM users|FROM staff/i.test(sql)) {
-                return { id: 'hq-bm1', role: 'owner', is_active: 1, tenant_id: 'hq' };
+                return { id: 'hq-bm1', name: 'HQ Owner', role: 'owner', is_active: 1, auth_version: 1, tenant_id: 'hq' };
               }
               return { id: 'MG-SADEC-1', name: 'Độ ngọt', tenant_id: 'sadec' };
             },

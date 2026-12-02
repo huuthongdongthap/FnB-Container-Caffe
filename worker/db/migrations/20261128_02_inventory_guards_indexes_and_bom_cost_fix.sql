@@ -23,19 +23,56 @@ CREATE TABLE IF NOT EXISTS inventory_mutation_guards (
 );
 
 -- 3. Tenant-scoped idempotency & lookup indexes
+-- Restrict order stock movement dedup to consumption rows only so returns/adjustments
+-- and legacy consumption_duplicate rows do not collide.
+DROP INDEX IF EXISTS idx_stock_movements_order_dedup;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_order_dedup
   ON stock_movements(COALESCE(NULLIF(TRIM(tenant_id), ''), 'default'), reference_type, reference_id, ingredient_id, type)
-  WHERE reference_type = 'order' AND reference_id IS NOT NULL;
+  WHERE reference_type = 'order' AND reference_id IS NOT NULL AND type = 'consumption';
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_receipt_key_uniq
   ON stock_movements(COALESCE(NULLIF(TRIM(tenant_id), ''), 'default'), receipt_key)
   WHERE receipt_key IS NOT NULL AND receipt_key != '';
 
+-- Deduplicate pre-existing SKU/PO collisions within the same tenant before creating unique indexes
+UPDATE ingredients
+SET sku = sku || '-dup-' || rowid
+WHERE rowid IN (
+  SELECT rowid FROM (
+    SELECT rowid,
+           ROW_NUMBER() OVER (PARTITION BY tenant_id, sku ORDER BY COALESCE(updated_at, created_at, '') DESC, id ASC) AS rn
+    FROM ingredients
+    WHERE sku IS NOT NULL AND TRIM(sku) != ''
+  ) WHERE rn > 1
+);
+
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ingredients_tenant_sku
   ON ingredients(tenant_id, sku);
 
+UPDATE inventory_items
+SET sku = sku || '-dup-' || rowid
+WHERE rowid IN (
+  SELECT rowid FROM (
+    SELECT rowid,
+           ROW_NUMBER() OVER (PARTITION BY tenant_id, sku ORDER BY COALESCE(updated_at, created_at, '') DESC, id ASC) AS rn
+    FROM inventory_items
+    WHERE sku IS NOT NULL AND TRIM(sku) != ''
+  ) WHERE rn > 1
+);
+
 CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_items_tenant_sku
   ON inventory_items(tenant_id, sku);
+
+UPDATE purchase_orders
+SET po_number = po_number || '-dup-' || rowid
+WHERE rowid IN (
+  SELECT rowid FROM (
+    SELECT rowid,
+           ROW_NUMBER() OVER (PARTITION BY tenant_id, po_number ORDER BY COALESCE(updated_at, created_at, '') DESC, id ASC) AS rn
+    FROM purchase_orders
+    WHERE po_number IS NOT NULL AND TRIM(po_number) != ''
+  ) WHERE rn > 1
+);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_po_tenant_number
   ON purchase_orders(tenant_id, po_number);

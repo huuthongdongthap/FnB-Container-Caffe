@@ -253,8 +253,30 @@ export function registerJobCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     const effectiveTenant = tenantId === '*' ? 'default' : tenantId;
     const now = new Date().toISOString();
 
+    const ALLOWED_CRON_HANDLERS = new Set([
+      'sync_inventory',
+      'inventory.check',
+      'process_orders',
+      'send_notifications',
+      'generate_reports',
+      'daily_report',
+      'cleanup_sessions',
+      'expire_promotions',
+      'process_loyalty',
+      'sync_payments',
+      'payment-reconcile',
+      'backup_database',
+      'custom',
+    ]);
     const cronExpression = body.cronExpression || body.schedule?.cronExpression || '';
-    const handler = body.handler || (body.payload as any)?.taskType || 'custom';
+    const payloadRec =
+      body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
+        ? (body.payload as Record<string, unknown>)
+        : undefined;
+    const handler = String(body.handler ?? payloadRec?.taskType ?? 'custom').trim();
+    if (!ALLOWED_CRON_HANDLERS.has(handler)) {
+      return c.json({ success: false, error: 'Unsupported cron handler' }, 400);
+    }
 
     // Validate cron expression format (basic check)
     const cronParts = cronExpression.trim().split(/\s+/);
@@ -268,16 +290,16 @@ export function registerJobCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     }
 
     const id = crypto.randomUUID();
-    const rawPayloadObj =
-      body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
-        ? { ...(body.payload as Record<string, unknown>) }
-        : {};
+    const rawPayloadObj = payloadRec ? { ...payloadRec } : {};
     if (tenantId !== '*') {
       delete rawPayloadObj.tenantId;
       rawPayloadObj.tenant_id = tenantId;
     }
     const serializedPayload =
       body.payload !== undefined || tenantId !== '*' ? JSON.stringify(rawPayloadObj) : null;
+    const timeoutSeconds = body.timeoutSeconds ?? (typeof payloadRec?.timeoutSeconds === 'number' ? payloadRec.timeoutSeconds : 300);
+    const maxRetries = body.maxRetries ?? (typeof payloadRec?.retries === 'number' ? payloadRec.retries : 3);
+    const retryDelaySeconds = body.retryDelaySeconds ?? 60;
 
     try {
       await db.prepare(
@@ -293,9 +315,9 @@ export function registerJobCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         cronExpression,
         handler,
         serializedPayload,
-        body.timeoutSeconds || (body.payload as any)?.timeoutSeconds || 300,
-        body.maxRetries || (body.payload as any)?.retries || 3,
-        body.retryDelaySeconds || 60,
+        timeoutSeconds,
+        maxRetries,
+        retryDelaySeconds,
         body.isActive !== false ? 1 : 0,
         'pending',
         body.locationId || body.locationIds?.[0] || null,
@@ -304,7 +326,7 @@ export function registerJobCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         now,
         now
       ).run();
-    } catch {
+    } catch (insertErr) {
       if (tenantId === 'default') {
         await db.prepare(
           `INSERT INTO cron_jobs (
@@ -319,9 +341,9 @@ export function registerJobCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
           cronExpression,
           handler,
           serializedPayload,
-          body.timeoutSeconds || (body.payload as any)?.timeoutSeconds || 300,
-          body.maxRetries || (body.payload as any)?.retries || 3,
-          body.retryDelaySeconds || 60,
+          timeoutSeconds,
+          maxRetries,
+          retryDelaySeconds,
           body.isActive !== false ? 1 : 0,
           'pending',
           body.locationId || body.locationIds?.[0] || null,
@@ -330,31 +352,7 @@ export function registerJobCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
           now
         ).run();
       } else {
-        await db.prepare("ALTER TABLE cron_jobs ADD COLUMN tenant_id TEXT DEFAULT 'default'").run().catch(() => {});
-        await db.prepare(
-          `INSERT INTO cron_jobs (
-            id, name, description, cron_expression, handler, payload,
-            timeout_seconds, max_retries, retry_delay_seconds,
-            is_active, status, location_id, created_by, tenant_id, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        ).bind(
-          id,
-          body.name,
-          body.description || null,
-          cronExpression,
-          handler,
-          serializedPayload,
-          body.timeoutSeconds || (body.payload as any)?.timeoutSeconds || 300,
-          body.maxRetries || (body.payload as any)?.retries || 3,
-          body.retryDelaySeconds || 60,
-          body.isActive !== false ? 1 : 0,
-          'pending',
-          body.locationId || body.locationIds?.[0] || null,
-          user.id,
-          effectiveTenant,
-          now,
-          now
-        ).run();
+        throw insertErr;
       }
     }
 

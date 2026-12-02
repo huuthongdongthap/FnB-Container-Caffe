@@ -31,7 +31,10 @@ export async function getAdminCustomers(request: Request, env: Record<string, un
   const tier = url.searchParams.get('tier') || '';
   const offset = (page - 1) * limit;
 
-  const clauses: string[] = ["(? = '*' OR COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default') = ?)"];
+  const clauses: string[] = [
+    "(? = '*' OR COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default') = ?)",
+    'c.anonymized_at IS NULL',
+  ];
   const params: unknown[] = [tenantId, tenantId];
 
   if (search) {
@@ -45,18 +48,36 @@ export async function getAdminCustomers(request: Request, env: Record<string, un
     params.push(tier);
   }
 
-  const where = clauses.length > 0 ? ` WHERE ${clauses.join(' AND ')}` : '';
-  const canonicalQuery = `SELECT c.id, c.name, c.phone, c.email, c.loyalty_tier, c.loyalty_tier AS tier, COALESCE(cw.balance, 0) AS cashback_balance, (SELECT COALESCE(SUM(o.total), 0) FROM orders o WHERE (o.customer_id = c.id OR (c.phone IS NOT NULL AND TRIM(c.phone) != '' AND o.customer_phone = c.phone)) AND LOWER(TRIM(COALESCE(o.status, ''))) NOT IN ('cancelled', 'canceled', 'failed', 'rejected', 'expired', 'refunded') AND LOWER(TRIM(COALESCE(o.payment_status, ''))) NOT IN ('refunded', 'failed', 'cancelled', 'canceled') AND COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default')) AS total_spent, (SELECT COUNT(*) FROM orders o WHERE (o.customer_id = c.id OR (c.phone IS NOT NULL AND TRIM(c.phone) != '' AND o.customer_phone = c.phone)) AND LOWER(TRIM(COALESCE(o.status, ''))) NOT IN ('cancelled', 'canceled', 'failed', 'rejected', 'expired', 'refunded') AND LOWER(TRIM(COALESCE(o.payment_status, ''))) NOT IN ('refunded', 'failed', 'cancelled', 'canceled') AND COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default')) AS visit_count, c.tenant_id, c.created_at, c.updated_at FROM customers c LEFT JOIN cashback_wallets cw ON cw.customer_id = c.id AND COALESCE(NULLIF(TRIM(cw.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default')${where} ORDER BY c.created_at DESC LIMIT ? OFFSET ?`;
-  const canonicalCountQuery = `SELECT COUNT(*) as total FROM customers c${where}`;
+  const buildCanonical = (includeAnonymizedFilter: boolean) => {
+    const activeClauses = includeAnonymizedFilter ? clauses : clauses.filter((cl) => cl !== 'c.anonymized_at IS NULL');
+    const activeWhere = activeClauses.length > 0 ? ` WHERE ${activeClauses.join(' AND ')}` : '';
+    return {
+      query: `SELECT c.id, c.name, c.phone, c.email, c.loyalty_tier, c.loyalty_tier AS tier, COALESCE(cw.balance, 0) AS cashback_balance, (SELECT COALESCE(SUM(o.total), 0) FROM orders o WHERE (o.customer_id = c.id OR (c.phone IS NOT NULL AND TRIM(c.phone) != '' AND o.customer_phone = c.phone)) AND LOWER(TRIM(COALESCE(o.status, ''))) NOT IN ('cancelled', 'canceled', 'failed', 'rejected', 'expired', 'refunded') AND LOWER(TRIM(COALESCE(o.payment_status, ''))) NOT IN ('refunded', 'failed', 'cancelled', 'canceled') AND COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default')) AS total_spent, (SELECT COUNT(*) FROM orders o WHERE (o.customer_id = c.id OR (c.phone IS NOT NULL AND TRIM(c.phone) != '' AND o.customer_phone = c.phone)) AND LOWER(TRIM(COALESCE(o.status, ''))) NOT IN ('cancelled', 'canceled', 'failed', 'rejected', 'expired', 'refunded') AND LOWER(TRIM(COALESCE(o.payment_status, ''))) NOT IN ('refunded', 'failed', 'cancelled', 'canceled') AND COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default')) AS visit_count, c.tenant_id, c.created_at, c.updated_at FROM customers c LEFT JOIN cashback_wallets cw ON cw.customer_id = c.id AND COALESCE(NULLIF(TRIM(cw.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default')${activeWhere} ORDER BY c.created_at DESC LIMIT ? OFFSET ?`,
+      countQuery: `SELECT COUNT(*) as total FROM customers c${activeWhere}`,
+    };
+  };
 
   let results: unknown[] = [];
   let total = 0;
 
   try {
-    const queryRes = await db.prepare(canonicalQuery).bind(...params, limit, offset).all();
-    results = queryRes.results || [];
-    const totalRow = await db.prepare(canonicalCountQuery).bind(...params).first<{ total: number }>();
-    total = totalRow?.total ?? 0;
+    const canonical = buildCanonical(true);
+    try {
+      const queryRes = await db.prepare(canonical.query).bind(...params, limit, offset).all();
+      results = queryRes.results || [];
+      const totalRow = await db.prepare(canonical.countQuery).bind(...params).first<{ total: number }>();
+      total = totalRow?.total ?? 0;
+    } catch (innerErr) {
+      if (/no such column:\s*(?:c\.)?anonymized_at/i.test(innerErr instanceof Error ? innerErr.message : String(innerErr))) {
+        const canonicalNoAnon = buildCanonical(false);
+        const queryRes = await db.prepare(canonicalNoAnon.query).bind(...params, limit, offset).all();
+        results = queryRes.results || [];
+        const totalRow = await db.prepare(canonicalNoAnon.countQuery).bind(...params).first<{ total: number }>();
+        total = totalRow?.total ?? 0;
+      } else {
+        throw innerErr;
+      }
+    }
   } catch (err) {
     const missingTenantCol = /no such column:\s*(?:c\.|o\.|cw\.)?tenant_id/i.test(err instanceof Error ? err.message : String(err));
     const legacyClauses: string[] = missingTenantCol ? [] : ["(? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)"];
@@ -325,11 +346,17 @@ export async function updateAdminCustomer(request: Request, env: Record<string, 
   return Response.json({ success: true, id });
 }
 
-export async function deleteAdminCustomer(env: Record<string, unknown>, id: string, effectiveTenantId?: string) {
+export async function deleteAdminCustomer(
+  env: Record<string, unknown>,
+  id: string,
+  effectiveTenantId?: string,
+  actorUser?: { id?: string; sub?: string; role?: string } | null
+) {
   const db = (env.AURA_DB ?? env.DB) as import('@cloudflare/workers-types').D1Database;
   const tenantId = resolveEnvTenant(env, effectiveTenantId);
-  const actorId = String((env as { user?: { id?: string } })?.user?.id || 'admin');
-  const actorRole = String((env as { user?: { role?: string } })?.user?.role || 'admin');
+  const resolvedUser = actorUser ?? (env as { user?: { id?: string; sub?: string; role?: string } })?.user;
+  const actorId = String(resolvedUser?.id || resolvedUser?.sub || 'admin');
+  const actorRole = String(resolvedUser?.role || 'admin');
   const kv = env.AUTH_KV as import('@cloudflare/workers-types').KVNamespace | undefined;
   const res = await eraseCustomerPii(db, {
     customerId: id,

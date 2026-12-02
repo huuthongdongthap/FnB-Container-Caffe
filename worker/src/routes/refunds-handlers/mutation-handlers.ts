@@ -332,9 +332,9 @@ export async function handleRefund(c: Context<{ Bindings: Env }>, openApi = fals
                 JSON.stringify({ manual_transfer_ref: lookupTransferRef, amount: existingTransfer.amount }), effectivePaymentTenant, replayNow).run();
           } catch { /* Audit detail is supplemental */ }
         }
-        if (replayFullRefund && ['cancelled', 'failed', 'expired', 'completed', 'delivered'].includes(replayOrderLower)) {
-          const isCompletedOrDelivered = replayOrderLower === 'completed' || replayOrderLower === 'delivered';
-          if (!isCompletedOrDelivered) {
+        if (replayFullRefund && ['cancelled', 'failed', 'expired', 'completed', 'delivered', 'served'].includes(replayOrderLower)) {
+          const isFulfilled = replayOrderLower === 'completed' || replayOrderLower === 'delivered' || replayOrderLower === 'served';
+          if (!isFulfilled) {
             try {
               const { restoreInventoryForOrder } = await import('@aura/domain-inventory');
               const restoreEnv = { ...(c.env || {}), AURA_DB: db } as unknown as Parameters<typeof restoreInventoryForOrder>[0];
@@ -356,9 +356,9 @@ export async function handleRefund(c: Context<{ Bindings: Env }>, openApi = fals
             skipInventoryRestore: true,
             skipTableRelease: true,
             skipAccrualReversal: true,
-            skipIncentiveRestore: isCompletedOrDelivered,
+            skipIncentiveRestore: isFulfilled,
           }).catch(() => {});
-          if (!isCompletedOrDelivered && replayOrderRow?.table_id) {
+          if (!isFulfilled && replayOrderRow?.table_id) {
             const { releaseTableIfNoActiveOrders } = await import('../../../../packages/domain/order/policies/table-occupancy-release');
             await releaseTableIfNoActiveOrders(db, String(replayOrderRow.table_id), effectivePaymentTenant).catch(() => {});
           }
@@ -456,7 +456,7 @@ export async function handleRefund(c: Context<{ Bindings: Env }>, openApi = fals
           VALUES (CASE WHEN changes() = 1 THEN 1 ELSE 0 END)`),
         db.prepare(`UPDATE orders
           SET payment_status = ?,
-              status = CASE WHEN ? = 1 AND LOWER(COALESCE(status, '')) NOT IN ('completed', 'delivered', 'cancelled', 'failed', 'expired') THEN 'cancelled' ELSE status END,
+              status = CASE WHEN ? = 1 AND LOWER(COALESCE(status, '')) NOT IN ('completed', 'delivered', 'served', 'cancelled', 'failed', 'expired') THEN 'cancelled' ELSE status END,
               updated_at = ?
           WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
             AND LOWER(COALESCE(payment_status, '')) IN ('paid', 'completed', 'partially_refunded')`)

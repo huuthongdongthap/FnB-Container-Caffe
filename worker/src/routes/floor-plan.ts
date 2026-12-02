@@ -328,7 +328,7 @@ floorPlanRouter.post('/:id/no-show', async (c) => {
   }
   const db = c.env.AURA_DB;
   const tenantId = resolveFloorPlanTenantId(c);
-  const canRunUnscopedFallback = !tenantId || tenantId === 'default' || tenantId === '*';
+  const canRunUnscopedFallback = false;
   const id = c.req.param('id');
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   if (body.timeout_minutes !== undefined && body.timeout_minutes !== null) {
@@ -544,7 +544,7 @@ floorPlanRouter.post('/:id/release', async (c) => {
   }
   const db = c.env.AURA_DB;
   const tenantId = resolveFloorPlanTenantId(c);
-  const canRunUnscopedFallback = !tenantId || tenantId === 'default' || tenantId === '*';
+  const canRunUnscopedFallback = false;
   const id = c.req.param('id');
   const table = await db.prepare('SELECT * FROM cafe_tables WHERE id = ?').bind(id).first<Record<string, unknown>>();
   if (!matchesTenantRow(table, tenantId)) return c.json({ success: false, error: 'Table not found' }, 404);

@@ -223,9 +223,15 @@ export async function sendCashbackExpiryWarnings(env: Record<string, unknown>, t
       const { notifyMember } = await import('../zalo.js');
       await notifyMember(env, {
         customer_id: row.customer_id as string,
-        template_key: 'cashback_expiring',
-        data: { amount, days_left: 7, name: row.name as string } as Record<string, unknown>
-      }, rowTenant).catch(() => {});
+        template_key: 'cashback_expiry_warning',
+        data: { amount, days: 7, days_left: 7, name: row.name as string } as Record<string, unknown>
+      }, rowTenant).catch((notifyErr: unknown) => {
+        log.warn('cashback_expiry_warning_notify_failed', {
+          customerId: row.customer_id,
+          tenantId: rowTenant,
+          error: notifyErr instanceof Error ? notifyErr.message : String(notifyErr),
+        });
+      });
 
       try {
         await db.prepare("UPDATE customers SET last_expiry_warning_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")

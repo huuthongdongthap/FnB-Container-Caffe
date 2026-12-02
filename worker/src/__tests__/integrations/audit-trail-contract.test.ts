@@ -23,11 +23,11 @@ function createMockDb() {
           if (shouldFail) throw new Error('D1 storage failure');
           if (sql.includes('INSERT INTO audit_logs')) {
             rows.push({
-              id: binds[0], actor_id: binds[1], actor_name: binds[2], user_id: binds[3],
-              action: binds[4], resource_type: binds[5], resource_id: binds[6],
-              entity_type: binds[7], entity_id: binds[8], operating_unit_id: binds[9],
-              tenant_id: binds[10], status: binds[11], details: binds[12], metadata: binds[13],
-              correlation_id: binds[14], ip_address: binds[15], created_at: binds[16],
+              id: rows.length + 1, actor_id: binds[0], actor_name: binds[1], user_id: binds[2],
+              action: binds[3], resource_type: binds[4], resource_id: binds[5],
+              entity_type: binds[6], entity_id: binds[7], operating_unit_id: binds[8],
+              tenant_id: binds[9], status: binds[10], details: binds[11], metadata: binds[12],
+              correlation_id: binds[13], ip_address: binds[14], created_at: binds[15],
             });
           }
           return { success: true };

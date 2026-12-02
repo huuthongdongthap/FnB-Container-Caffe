@@ -279,7 +279,7 @@ export function registerAccountHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
                idempotency_key = ?
                OR (
                  (type = 'birthday' OR (type = 'bonus' AND description LIKE '%Birthday%') OR reason = 'Birthday bonus')
-                 AND strftime('%Y', created_at) = ?
+                 AND strftime('%Y', datetime(created_at, '+7 hours')) = ?
                )
              )`
         ).bind(account.id, accountCustomerId, effectiveTenant, effectiveTenant, idempotencyKey, currentYear).first();
@@ -293,14 +293,14 @@ export function registerAccountHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
                    idempotency_key = ?
                    OR (
                      (type = 'birthday' OR (type = 'bonus' AND description LIKE '%Birthday%') OR reason = 'Birthday bonus')
-                     AND strftime('%Y', created_at) = ?
+                     AND strftime('%Y', datetime(created_at, '+7 hours')) = ?
                    )
                  )`
             ).bind(account.id, accountCustomerId, idempotencyKey, currentYear).first();
           } catch {
             existingClaim = await db.prepare(
               `SELECT * FROM loyalty_transactions
-               WHERE customer_id = ? AND (type = 'birthday' OR reason = 'Birthday bonus' OR description LIKE '%Birthday%') AND strftime('%Y', created_at) = ?`
+               WHERE customer_id = ? AND (type = 'birthday' OR reason = 'Birthday bonus' OR description LIKE '%Birthday%') AND strftime('%Y', datetime(created_at, '+7 hours')) = ?`
             ).bind(accountCustomerId, currentYear).first().catch(() => null);
           }
         }

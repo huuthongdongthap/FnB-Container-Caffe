@@ -73,14 +73,21 @@ export async function syncTIToLocalMenu(
         const name = anyItem.name as string | undefined;
         const active = anyItem.is_active !== false ? 1 : 0;
 
+        const cachedAt = new Date().toISOString();
         try {
           await db
             .prepare(
-              `INSERT OR REPLACE INTO ti_menu_cache
-               (id, name, sku, price, active, cached_at, tenant_id)
-               VALUES (?, ?, ?, ?, ?, datetime('now'), ?)`
+              `INSERT INTO ti_menu_cache
+               (tenant_id, id, name, sku, price, active, cached_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(tenant_id, id) DO UPDATE SET
+                 name = excluded.name,
+                 sku = excluded.sku,
+                 price = excluded.price,
+                 active = excluded.active,
+                 cached_at = excluded.cached_at`
             )
-            .bind(id, name ?? '', sku ?? null, price, active, effectiveTenant)
+            .bind(effectiveTenant, id, name ?? '', sku ?? null, price, active, cachedAt)
             .run();
         } catch (insertErr) {
           if (effectiveTenant !== 'default') {
@@ -88,11 +95,17 @@ export async function syncTIToLocalMenu(
           }
           await db
             .prepare(
-              `INSERT OR REPLACE INTO ti_menu_cache
+              `INSERT INTO ti_menu_cache
                (id, name, sku, price, active, cached_at)
-               VALUES (?, ?, ?, ?, ?, datetime('now'))`
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET
+                 name = excluded.name,
+                 sku = excluded.sku,
+                 price = excluded.price,
+                 active = excluded.active,
+                 cached_at = excluded.cached_at`
             )
-            .bind(id, name ?? '', sku ?? null, price, active)
+            .bind(id, name ?? '', sku ?? null, price, active, cachedAt)
             .run();
         }
 
@@ -359,7 +372,7 @@ export async function getTiMenuCache(env: TISyncEnv, tenantId?: string): Promise
     if (isWildcard) {
       try {
         row = await db
-          .prepare('SELECT COUNT(*) as cnt FROM ti_menu_cache WHERE cached_at > ?')
+          .prepare("SELECT COUNT(*) as cnt FROM ti_menu_cache WHERE replace(cached_at, ' ', 'T') > ?")
           .bind(sixHoursAgo)
           .first<{ cnt: number }>();
       } catch {
@@ -368,13 +381,13 @@ export async function getTiMenuCache(env: TISyncEnv, tenantId?: string): Promise
     } else {
       try {
         row = await db
-          .prepare("SELECT COUNT(*) as cnt FROM ti_menu_cache WHERE cached_at > ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
+          .prepare("SELECT COUNT(*) as cnt FROM ti_menu_cache WHERE replace(cached_at, ' ', 'T') > ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
           .bind(sixHoursAgo, effectiveTenant)
           .first<{ cnt: number }>();
       } catch {
         if (effectiveTenant === 'default') {
           row = await db
-            .prepare('SELECT COUNT(*) as cnt FROM ti_menu_cache WHERE cached_at > ?')
+            .prepare("SELECT COUNT(*) as cnt FROM ti_menu_cache WHERE replace(cached_at, ' ', 'T') > ?")
             .bind(sixHoursAgo)
             .first<{ cnt: number }>();
         }

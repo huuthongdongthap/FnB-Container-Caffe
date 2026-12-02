@@ -12,6 +12,9 @@ mixpostRouter.use('/*', async (c, next) => {
     await optionalAuth()(c as never, async () => {});
   }
   const user = c.get('user' as never) as { role?: string; tenantId?: string; tenant_id?: string } | undefined;
+  if (user && !['owner', 'admin', 'manager'].includes(String(user.role || '').toLowerCase())) {
+    return c.json({ success: false, error: 'Forbidden: manager role or higher required' }, 403);
+  }
   if (user && !isHQSuperAdmin(user)) {
     const boundTenant = (user.tenantId || user.tenant_id || '').trim() || 'default';
     const headerTenant = (

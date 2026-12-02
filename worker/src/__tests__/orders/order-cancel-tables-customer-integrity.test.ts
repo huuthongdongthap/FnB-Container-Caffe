@@ -505,11 +505,11 @@ describe('Order cancel financial integrity, live tables router, and customer/ord
     const env = { AURA_DB: db, DB: db, JWT_SECRET: TEST_JWT_SECRET } as unknown as Env;
     const headers = { Authorization: `Bearer ${mgrSession.token}`, 'Content-Type': 'application/json' };
 
-    // 1. GET /api/tables auto-releases stale reserved table T01
+    // 1. GET /api/tables is read-only and leaves stale reservation cleanup to cron/mutations.
     const listRes = await app.request('/api/tables', { method: 'GET', headers }, env);
     expect(listRes.status).toBe(200);
     const listBody = (await listRes.json()) as { data: Array<{ id: string; status: string }> };
-    expect(listBody.data.find((t) => t.id === 'tbl-stale')?.status).toBe('Available');
+    expect(listBody.data.find((t) => t.id === 'tbl-stale')?.status).toBe('Reserved');
 
     // 2. PATCH /api/tables/tbl-unpaid -> available is blocked (409)
     const blockPatch = await app.request(

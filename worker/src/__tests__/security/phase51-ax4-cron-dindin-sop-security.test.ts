@@ -648,10 +648,10 @@ describe('Phase 51 Slice AX4 — Cron Jobs/Runs, Cashback/Inventory Background W
         )
       ).toThrowError(new SopAccessError('Cross-tenant access denied', 403));
 
-      // HQ owner bound to default can target concrete store-b
+      // HQ owner bound to hq can target concrete store-b
       const hqScope = sopScope(
         env,
-        { id: 'hq-owner', role: 'owner', tenantId: 'default' } as never,
+        { id: 'hq-owner', role: 'owner', tenantId: 'hq' } as never,
         'store-b'
       );
       expect(hqScope.tenantId).toBe('store-b');
@@ -660,7 +660,7 @@ describe('Phase 51 Slice AX4 — Cron Jobs/Runs, Cashback/Inventory Background W
       expect(() =>
         sopScope(
           env,
-          { id: 'hq-owner', role: 'owner', tenantId: 'default' } as never,
+          { id: 'hq-owner', role: 'owner', tenantId: 'hq' } as never,
           '*'
         )
       ).toThrow(SopAccessError);

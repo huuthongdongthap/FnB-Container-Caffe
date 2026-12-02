@@ -677,7 +677,7 @@ describe('Wave 6 Regressions — #227, #232, #236, #239, #240', () => {
     } as unknown as Env;
 
     sqlite
-      .prepare("INSERT INTO saas_tenants (id, slug, name, tier, status) VALUES ('tenant_lotus', 'lotus-roastery', 'Lotus Roastery', 'PRO', 'active')")
+      .prepare("INSERT INTO saas_tenants (id, slug, name, tier, status, current_period_end) VALUES ('tenant_lotus', 'lotus-roastery', 'Lotus Roastery', 'PRO', 'active', '2099-12-31T00:00:00.000Z')")
       .run();
     sqlite
       .prepare("INSERT INTO tenant_branding (tenant_id, display_name, address, phone) VALUES ('tenant_lotus', 'Lotus Roastery Cần Thơ', '88 Ninh Kiều, Cần Thơ', '0292 3888 777')")

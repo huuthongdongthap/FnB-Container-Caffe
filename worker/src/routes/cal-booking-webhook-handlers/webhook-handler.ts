@@ -13,6 +13,14 @@ const log = createLogger({ route: 'cal-booking-webhook' });
 const WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS = 300;
 const WEBHOOK_REPLAY_TTL_SECONDS = 600;
 
+function isMissingTable(error: unknown, table: 'reservations' | 'bookings'): boolean {
+  return new RegExp(`no such table:\\s*${table}`, 'i').test(String(error));
+}
+
+function isMissingColumn(error: unknown, column: string): boolean {
+  return new RegExp(`no such column:\\s*${column}`, 'i').test(String(error));
+}
+
 function isFreshCalWebhookTimestamp(
   rawTs: string | undefined | null,
   requireTimestamp = false,
@@ -45,7 +53,7 @@ async function computeCalReplayKey(rawBody: string): Promise<string> {
   return `webhook:replay:cal:${hex}`;
 }
 
-async function isDuplicateCalWebhookReplay(
+async function hasCalWebhookReplay(
   env: Env | undefined,
   rawBody: string,
 ): Promise<boolean> {
@@ -53,11 +61,17 @@ async function isDuplicateCalWebhookReplay(
   if (!kv || typeof kv.get !== 'function') return false;
   const replayKey = await computeCalReplayKey(rawBody);
   const existing = await kv.get(replayKey).catch(() => null);
-  if (existing) return true;
-  if (typeof kv.put === 'function') {
-    await kv.put(replayKey, '1', { expirationTtl: WEBHOOK_REPLAY_TTL_SECONDS }).catch(() => {});
-  }
-  return false;
+  return Boolean(existing);
+}
+
+async function markCalWebhookReplay(
+  env: Env | undefined,
+  rawBody: string,
+): Promise<void> {
+  const kv = env?.AUTH_KV;
+  if (!kv || typeof kv.put !== 'function') return;
+  const replayKey = await computeCalReplayKey(rawBody);
+  await kv.put(replayKey, '1', { expirationTtl: WEBHOOK_REPLAY_TTL_SECONDS }).catch(() => {});
 }
 
 async function verifyCalWebhookSignature(
@@ -148,13 +162,24 @@ function resolveWebhookTenant(
       return pilotStore;
     }
   } catch {
-    // fall through to header or default
+    // ignore pilot store resolution error
   }
-  const trimmedHeader = (headerTenant || '').trim();
-  if (trimmedHeader && trimmedHeader !== '*' && trimmedHeader.toLowerCase() !== 'hq' && SAFE_WEBHOOK_TENANT_RE.test(trimmedHeader)) {
-    return trimmedHeader;
-  }
+  // Ignore unsigned X-Tenant-ID header; tenant must come from config or signed payload metadata
+  void headerTenant;
   return 'default';
+}
+
+function parseTimeToMinutes(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const tIdx = trimmed.indexOf('T');
+  const timePart = tIdx >= 0 ? trimmed.slice(tIdx + 1) : trimmed;
+  const m = /^(\d{1,2}):(\d{2})/.exec(timePart);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (Number.isNaN(h) || Number.isNaN(min) || h < 0 || h > 23 || min < 0 || min > 59) return null;
+  return h * 60 + min;
 }
 
 async function validateRescheduleEligibility(
@@ -198,25 +223,38 @@ async function validateRescheduleEligibility(
     try {
       const res = await db
         .prepare(
-          "SELECT id, table_id, date, time, status, tenant_id, cal_booking_uid FROM reservations WHERE table_id = ? AND date = ? AND time = ? AND status IN ('confirmed', 'pending', 'approved', 'seated')"
+          "SELECT id, table_id, date, time, reservation_date, reservation_time, status, tenant_id, cal_booking_uid FROM reservations WHERE table_id = ? AND (date = ? OR reservation_date = ?) AND LOWER(COALESCE(status, 'confirmed')) IN ('confirmed', 'pending', 'approved', 'seated') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
         )
-        .bind(tableId, newDate, newTime)
+        .bind(tableId, newDate, newDate, effectiveTenant)
         .all<Record<string, unknown>>();
       conflictRows = res?.results || [];
     } catch {
-      conflictRows = [];
+      const res = await db
+        .prepare(
+          "SELECT id, table_id, date, time, reservation_time, status, tenant_id, cal_booking_uid FROM reservations WHERE table_id = ? AND date = ? AND LOWER(COALESCE(status, 'confirmed')) IN ('confirmed', 'pending', 'approved', 'seated') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+        )
+        .bind(tableId, newDate, effectiveTenant)
+        .all<Record<string, unknown>>();
+      conflictRows = res?.results || [];
     }
+    const newMins = parseTimeToMinutes(newTime);
     for (const row of conflictRows) {
       if (!row) continue;
       if (row.cal_booking_uid && String(row.cal_booking_uid) === targetUid) continue;
       if (targetRow.id && row.id && String(row.id) === String(targetRow.id)) continue;
       if (String(row.table_id ?? '').trim() !== tableId) continue;
       const rDate = String(row.date ?? row.reservation_date ?? '').trim();
-      const rTime = String(row.time ?? row.reservation_time ?? '').trim();
-      if (rDate !== newDate || rTime !== newTime) continue;
+      if (rDate !== newDate) continue;
       const rStatus = String(row.status ?? '').trim().toLowerCase();
       if (!ACTIVE_STATUSES.has(rStatus)) continue;
-      if (matchesTenantRow(row, effectiveTenant)) {
+      if (!matchesTenantRow(row, effectiveTenant)) continue;
+      const rTimeRaw = String(row.time ?? row.reservation_time ?? '').trim();
+      const existingMins = parseTimeToMinutes(rTimeRaw);
+      if (newMins !== null && existingMins !== null) {
+        if (Math.abs(newMins - existingMins) < 90) {
+          return { ok: false, error: 'Table already reserved within 90-minute window' };
+        }
+      } else if (rTimeRaw === newTime) {
         return { ok: false, error: 'Table already reserved for this time slot' };
       }
     }
@@ -369,7 +407,7 @@ export function registerWebhookHandler(router: Hono<{ Bindings: Env }>): void {
     if (hasConfiguredCalTenantMismatch(payload, rawHeaderTenant, c.env)) {
       return c.json({ success: false, error: 'Cross-tenant webhook target denied' }, 403);
     }
-    if (await isDuplicateCalWebhookReplay(c.env, rawBody)) {
+    if (await hasCalWebhookReplay(c.env, rawBody)) {
       return c.json({ success: false, error: 'Duplicate webhook replay detected' }, 409);
     }
     const activeTenant = resolveWebhookTenant(
@@ -389,31 +427,41 @@ export function registerWebhookHandler(router: Hono<{ Bindings: Env }>): void {
         };
         const insertLegacyBooking = async (): Promise<boolean> => {
           const allowBooking = await canMutateBookingByUid(db, payload.uid, effectiveTenant);
-          if (!allowBooking) {
-            return false;
-          }
-          try {
+          if (!allowBooking) return false;
+          const insertTenantIdBooking = async (): Promise<void> => {
             await db.prepare(
               `INSERT INTO bookings (cal_uid, title, start_time, end_time, attendee_name, attendee_email, status, metadata, tenant_id, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?)`
+               VALUES (?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?)`
             ).bind(
               payload.uid, payload.title, payload.startTime, payload.endTime,
               attendee.name, attendee.email,
               JSON.stringify(metaWithTenant), effectiveTenant, now, now
             ).run();
+          };
+          try {
+            await insertTenantIdBooking();
             return true;
-          } catch {
-            // fallback to legacy schema without tenant_id column
+          } catch (error) {
+            if (!isMissingColumn(error, 'tenant_id')) throw error;
           }
-          await db.prepare(
-            `INSERT INTO bookings (cal_uid, title, start_time, end_time, attendee_name, attendee_email, status, metadata, created_at, updated_at)
+          // Legacy bookings table without a tenant_id column: write without tenant_id
+          // only for the default tenant, to avoid cross-tenant attribution. Canonical
+          // schema owns reservations otherwise; missing table is tolerated below.
+          if (effectiveTenant !== 'default') return false;
+          try {
+            await db.prepare(
+              `INSERT INTO bookings (cal_uid, title, start_time, end_time, attendee_name, attendee_email, status, metadata, created_at, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?)`
-          ).bind(
-            payload.uid, payload.title, payload.startTime, payload.endTime,
-            attendee.name, attendee.email,
-            JSON.stringify(metaWithTenant), now, now
-          ).run();
-          return true;
+            ).bind(
+              payload.uid, payload.title, payload.startTime, payload.endTime,
+              attendee.name, attendee.email,
+              JSON.stringify(metaWithTenant), now, now
+            ).run();
+            return true;
+          } catch (error) {
+            if (!isMissingTable(error, 'bookings')) throw error;
+          }
+          return false;
         };
         try {
           const result = await createReservationFromBooking(db, payload, activeTenant);
@@ -454,37 +502,21 @@ export function registerWebhookHandler(router: Hono<{ Bindings: Env }>): void {
         if (!allowRes || !allowBooking) {
           return c.json({ success: false, error: 'Booking not found for this store' }, 404);
         }
-        const cancelLegacyBooking = async () => {
-          try {
-            await db.prepare(
-              'UPDATE bookings SET status = \'cancelled\', cancellation_reason = ?, updated_at = ? WHERE (? = \'*\' OR COALESCE(NULLIF(TRIM(tenant_id), \'\'), \'default\') = ?) AND cal_uid = ?'
-            ).bind(payload.cancellationReason || '', now, activeTenant, activeTenant, payload.uid).run();
-          } catch {
-            if (activeTenant === 'default' || activeTenant === '*') {
-              await db.prepare(
-                'UPDATE bookings SET status = \'cancelled\', cancellation_reason = ?, updated_at = ? WHERE cal_uid = ?'
-              ).bind(payload.cancellationReason || '', now, payload.uid).run();
-            }
-          }
-        };
         try {
-          let res: unknown = { meta: { changes: 0 } };
-          try {
-            res = await db.prepare(
-              'UPDATE reservations SET status = \'cancelled\', updated_at = ? WHERE (? = \'*\' OR COALESCE(NULLIF(TRIM(tenant_id), \'\'), \'default\') = ?) AND cal_booking_uid = ?'
-            ).bind(now, activeTenant, activeTenant, payload.uid).run();
-          } catch {
-            if (activeTenant === 'default' || activeTenant === '*') {
-              res = await db.prepare(
-                'UPDATE reservations SET status = \'cancelled\', updated_at = ? WHERE cal_booking_uid = ?'
-              ).bind(now, payload.uid).run();
-            }
-          }
-          if ((res as { meta?: { changes?: number } })?.meta?.changes === 0) {
-            await cancelLegacyBooking().catch(() => {});
+          const res = await db.prepare(
+            "UPDATE reservations SET status = 'cancelled', updated_at = ? WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND cal_booking_uid = ?"
+          ).bind(now, activeTenant, activeTenant, payload.uid).run();
+          if (((res as { meta?: { changes?: number }; changes?: number })?.meta?.changes
+            ?? (res as { changes?: number })?.changes
+            ?? 0) === 0) {
+            await db.prepare(
+              "UPDATE bookings SET status = 'cancelled', cancellation_reason = ?, updated_at = ? WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND cal_uid = ?"
+            ).bind(payload.cancellationReason || '', now, activeTenant, activeTenant, payload.uid).run().catch(() => {});
           }
         } catch {
-          await cancelLegacyBooking();
+          await db.prepare(
+            "UPDATE bookings SET status = 'cancelled', cancellation_reason = ?, updated_at = ? WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND cal_uid = ?"
+          ).bind(payload.cancellationReason || '', now, activeTenant, activeTenant, payload.uid).run();
         }
         break;
       }
@@ -501,44 +533,33 @@ export function registerWebhookHandler(router: Hono<{ Bindings: Env }>): void {
         if (!eligibility.ok) {
           return c.json({ success: false, error: eligibility.error }, 409);
         }
+        let hasReservationDateCol = false;
         try {
-          let res: unknown = { meta: { changes: 0 } };
-          try {
-            res = await db.prepare(
-              "UPDATE reservations SET date = ?, time = ?, reservation_time = ?, cal_booking_uid = ?, status = 'confirmed', updated_at = ? WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND cal_booking_uid = ? AND LOWER(COALESCE(status, 'confirmed')) NOT IN ('completed', 'no_show', 'rejected', 'cancelled')"
-            ).bind(date, time, payload.startTime || `${date}T${time}`, payload.uid, now, activeTenant, activeTenant, targetUid).run();
-          } catch {
-            if (activeTenant === 'default' || activeTenant === '*') {
-              res = await db.prepare(
-                "UPDATE reservations SET date = ?, time = ?, reservation_time = ?, cal_booking_uid = ?, status = 'confirmed', updated_at = ? WHERE cal_booking_uid = ? AND LOWER(COALESCE(status, 'confirmed')) NOT IN ('completed', 'no_show', 'rejected', 'cancelled')"
-              ).bind(date, time, payload.startTime || `${date}T${time}`, payload.uid, now, targetUid).run();
-            }
-          }
-          if ((res as { meta?: { changes?: number } })?.meta?.changes === 0) {
-            try {
-              await db.prepare(
-                'UPDATE bookings SET cal_uid = ?, start_time = ?, end_time = ?, status = \'rescheduled\', updated_at = ? WHERE (? = \'*\' OR COALESCE(NULLIF(TRIM(tenant_id), \'\'), \'default\') = ?) AND cal_uid = ?'
-              ).bind(payload.uid, payload.startTime, payload.endTime, now, activeTenant, activeTenant, targetUid).run();
-            } catch {
-              if (activeTenant === 'default' || activeTenant === '*') {
-                await db.prepare(
-                  'UPDATE bookings SET cal_uid = ?, start_time = ?, end_time = ?, status = \'rescheduled\', updated_at = ? WHERE cal_uid = ?'
-                ).bind(payload.uid, payload.startTime, payload.endTime, now, targetUid).run().catch(() => {});
-              }
-            }
+          const pragmaStmt = db.prepare('PRAGMA table_info(reservations)');
+          if (typeof pragmaStmt.all === 'function') {
+            const colsRes = await pragmaStmt.all<{ name: string }>();
+            hasReservationDateCol = (colsRes.results ?? []).some((col) => col.name === 'reservation_date');
           }
         } catch {
-          try {
+          hasReservationDateCol = false;
+        }
+        try {
+          const res = hasReservationDateCol
+            ? await db.prepare(
+                "UPDATE reservations SET date = ?, time = ?, reservation_date = ?, reservation_time = ?, cal_booking_uid = ?, status = 'confirmed', updated_at = ? WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND cal_booking_uid = ? AND LOWER(COALESCE(status, 'confirmed')) NOT IN ('completed', 'no_show', 'rejected', 'cancelled')"
+              ).bind(date, time, date, time, payload.uid, now, activeTenant, activeTenant, targetUid).run()
+            : await db.prepare(
+                "UPDATE reservations SET date = ?, time = ?, reservation_time = ?, cal_booking_uid = ?, status = 'confirmed', updated_at = ? WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND cal_booking_uid = ? AND LOWER(COALESCE(status, 'confirmed')) NOT IN ('completed', 'no_show', 'rejected', 'cancelled')"
+              ).bind(date, time, time, payload.uid, now, activeTenant, activeTenant, targetUid).run();
+          if ((res as { meta?: { changes?: number } })?.meta?.changes === 0) {
             await db.prepare(
-              'UPDATE bookings SET start_time = ?, end_time = ?, status = \'rescheduled\', updated_at = ? WHERE (? = \'*\' OR COALESCE(NULLIF(TRIM(tenant_id), \'\'), \'default\') = ?) AND cal_uid = ?'
-            ).bind(payload.startTime, payload.endTime, now, activeTenant, activeTenant, targetUid).run();
-          } catch {
-            if (activeTenant === 'default' || activeTenant === '*') {
-              await db.prepare(
-                'UPDATE bookings SET start_time = ?, end_time = ?, status = \'rescheduled\', updated_at = ? WHERE cal_uid = ?'
-              ).bind(payload.startTime, payload.endTime, now, targetUid).run();
-            }
+              "UPDATE bookings SET cal_uid = ?, start_time = ?, end_time = ?, status = 'rescheduled', updated_at = ? WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND cal_uid = ?"
+            ).bind(payload.uid, payload.startTime, payload.endTime, now, activeTenant, activeTenant, targetUid).run().catch(() => {});
           }
+        } catch {
+          await db.prepare(
+            "UPDATE bookings SET cal_uid = ?, start_time = ?, end_time = ?, status = 'rescheduled', updated_at = ? WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND cal_uid = ?"
+          ).bind(payload.uid, payload.startTime, payload.endTime, now, activeTenant, activeTenant, targetUid).run();
         }
         break;
       }
@@ -547,6 +568,7 @@ export function registerWebhookHandler(router: Hono<{ Bindings: Env }>): void {
         return c.json({ success: false, error: `Unknown event: ${triggerEvent}` }, 400);
       }
 
+      await markCalWebhookReplay(c.env, rawBody);
       return c.json({ success: true, message: `${triggerEvent} processed` });
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -626,7 +648,7 @@ export async function handleCalBookingWebhook(request: Request, env: Env): Promi
   if (hasConfiguredCalTenantMismatch(payload, rawHeaderTenant, env)) {
     return json({ success: false, error: 'Cross-tenant webhook target denied' }, 403);
   }
-  if (await isDuplicateCalWebhookReplay(env, rawBodyForReplay)) {
+  if (await hasCalWebhookReplay(env, rawBodyForReplay)) {
     return json({ success: false, error: 'Duplicate webhook replay detected' }, 409);
   }
   const activeTenant = resolveWebhookTenant(
@@ -643,25 +665,19 @@ export async function handleCalBookingWebhook(request: Request, env: Env): Promi
       )
       .bind(payload.uid, activeTenant, activeTenant)
       .first<{ id: string; tenant_id?: string | null }>()
-      .catch(() =>
-        activeTenant === 'default' || activeTenant === '*'
-          ? db
-            .prepare('SELECT id, tenant_id FROM reservations WHERE cal_booking_uid = ? LIMIT 1')
-            .bind(payload.uid)
-            .first<{ id: string; tenant_id?: string | null }>()
-            .catch(() => null)
-          : null
-      );
+      .catch(() => null);
     if (existingRow) {
       if (!matchesTenantRow(existingRow as unknown as Record<string, unknown>, activeTenant)) {
         return json({ success: false, error: 'Booking UID already belongs to another store' }, 409);
       }
+      await markCalWebhookReplay(env, rawBodyForReplay);
       return json({ success: true, idempotent: true });
     }
     const result = await createReservationFromBooking(db, payload, activeTenant);
     if ('error' in result) {
       return json({ success: false, error: result.error }, 409);
     }
+    await markCalWebhookReplay(env, rawBodyForReplay);
     if (result.status === 'idempotent') {
       return json({ success: true, idempotent: true });
     }
@@ -670,30 +686,21 @@ export async function handleCalBookingWebhook(request: Request, env: Env): Promi
 
   case 'BOOKING_CANCELLED': {
     const allowRes = await canMutateReservationByUid(db, payload.uid, activeTenant);
-    const allowBooking = await canMutateBookingByUid(db, payload.uid, activeTenant);
-    if (!allowRes || !allowBooking) {
+    if (!allowRes) {
       return json({ success: false, error: 'Booking not found for this store' }, 404);
     }
-    try {
-      await db.prepare(
-        'UPDATE reservations SET status = \'cancelled\' WHERE (? = \'*\' OR COALESCE(NULLIF(TRIM(tenant_id), \'\'), \'default\') = ?) AND cal_booking_uid = ?'
-      ).bind(activeTenant, activeTenant, payload.uid).run();
-    } catch {
-      if (activeTenant === 'default' || activeTenant === '*') {
-        await db.prepare(
-          'UPDATE reservations SET status = \'cancelled\' WHERE cal_booking_uid = ?'
-        ).bind(payload.uid).run();
-      }
-    }
+    await db.prepare(
+      "UPDATE reservations SET status = 'cancelled' WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND cal_booking_uid = ?"
+    ).bind(activeTenant, activeTenant, payload.uid).run();
 
+    await markCalWebhookReplay(env, rawBodyForReplay);
     return json({ success: true, cancelled: true });
   }
 
   case 'BOOKING_RESCHEDULED': {
     const targetUid = payload.rescheduleUid || payload.uid;
     const allowRes = await canMutateReservationByUid(db, targetUid, activeTenant);
-    const allowBooking = await canMutateBookingByUid(db, targetUid, activeTenant);
-    if (!allowRes || !allowBooking) {
+    if (!allowRes) {
       return json({ success: false, error: 'Booking not found for this store' }, 404);
     }
     const now = new Date().toISOString();
@@ -702,46 +709,27 @@ export async function handleCalBookingWebhook(request: Request, env: Env): Promi
     if (!eligibility.ok) {
       return json({ success: false, error: eligibility.error }, 409);
     }
+    let hasReservationDateCol = false;
     try {
-      let res: unknown = { meta: { changes: 0 } };
-      try {
-        res = await db.prepare(
-          "UPDATE reservations SET date = ?, time = ?, reservation_time = ?, cal_booking_uid = ?, status = 'confirmed', updated_at = ? WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND cal_booking_uid = ? AND LOWER(COALESCE(status, 'confirmed')) NOT IN ('completed', 'no_show', 'rejected', 'cancelled')"
-        ).bind(date, time, payload.startTime || `${date}T${time}`, payload.uid, now, activeTenant, activeTenant, targetUid).run();
-      } catch {
-        if (activeTenant === 'default' || activeTenant === '*') {
-          res = await db.prepare(
-            "UPDATE reservations SET date = ?, time = ?, reservation_time = ?, cal_booking_uid = ?, status = 'confirmed', updated_at = ? WHERE cal_booking_uid = ? AND LOWER(COALESCE(status, 'confirmed')) NOT IN ('completed', 'no_show', 'rejected', 'cancelled')"
-          ).bind(date, time, payload.startTime || `${date}T${time}`, payload.uid, now, targetUid).run();
-        }
-      }
-      if ((res as { meta?: { changes?: number } })?.meta?.changes === 0) {
-        try {
-          await db.prepare(
-            'UPDATE bookings SET cal_uid = ?, start_time = ?, end_time = ?, status = \'rescheduled\', updated_at = ? WHERE (? = \'*\' OR COALESCE(NULLIF(TRIM(tenant_id), \'\'), \'default\') = ?) AND cal_uid = ?'
-          ).bind(payload.uid, payload.startTime, payload.endTime, now, activeTenant, activeTenant, targetUid).run();
-        } catch {
-          if (activeTenant === 'default' || activeTenant === '*') {
-            await db.prepare(
-              'UPDATE bookings SET cal_uid = ?, start_time = ?, end_time = ?, status = \'rescheduled\', updated_at = ? WHERE cal_uid = ?'
-            ).bind(payload.uid, payload.startTime, payload.endTime, now, targetUid).run().catch(() => {});
-          }
-        }
+      const pragmaStmt = db.prepare('PRAGMA table_info(reservations)');
+      if (typeof pragmaStmt.all === 'function') {
+        const colsRes = await pragmaStmt.all<{ name: string }>();
+        hasReservationDateCol = (colsRes.results ?? []).some((col) => col.name === 'reservation_date');
       }
     } catch {
-      try {
-        await db.prepare(
-          'UPDATE bookings SET start_time = ?, end_time = ?, status = \'rescheduled\', updated_at = ? WHERE (? = \'*\' OR COALESCE(NULLIF(TRIM(tenant_id), \'\'), \'default\') = ?) AND cal_uid = ?'
-        ).bind(payload.startTime, payload.endTime, now, activeTenant, activeTenant, targetUid).run();
-      } catch {
-        if (activeTenant === 'default' || activeTenant === '*') {
-          await db.prepare(
-            'UPDATE bookings SET start_time = ?, end_time = ?, status = \'rescheduled\', updated_at = ? WHERE cal_uid = ?'
-          ).bind(payload.startTime, payload.endTime, now, targetUid).run();
-        }
-      }
+      hasReservationDateCol = false;
+    }
+    if (hasReservationDateCol) {
+      await db.prepare(
+        "UPDATE reservations SET date = ?, time = ?, reservation_date = ?, reservation_time = ?, cal_booking_uid = ?, status = 'confirmed', updated_at = ? WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND cal_booking_uid = ? AND LOWER(COALESCE(status, 'confirmed')) NOT IN ('completed', 'no_show', 'rejected', 'cancelled')"
+      ).bind(date, time, date, time, payload.uid, now, activeTenant, activeTenant, targetUid).run();
+    } else {
+      await db.prepare(
+        "UPDATE reservations SET date = ?, time = ?, reservation_time = ?, cal_booking_uid = ?, status = 'confirmed', updated_at = ? WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND cal_booking_uid = ? AND LOWER(COALESCE(status, 'confirmed')) NOT IN ('completed', 'no_show', 'rejected', 'cancelled')"
+      ).bind(date, time, time, payload.uid, now, activeTenant, activeTenant, targetUid).run();
     }
 
+    await markCalWebhookReplay(env, rawBodyForReplay);
     return json({ success: true, rescheduled: true });
   }
 

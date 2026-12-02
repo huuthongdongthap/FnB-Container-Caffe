@@ -564,7 +564,7 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
       tenantId?: string;
     } | undefined;
     const isStaffRole = Boolean(
-      user?.role && ['owner', 'manager', 'supervisor', 'staff', 'admin', 'super_admin', 'cashier', 'waiter', 'phuc_vu'].includes(String(user.role).toLowerCase())
+      user?.role && ['owner', 'manager', 'supervisor', 'staff', 'admin', 'super_admin', 'superadmin', 'cashier', 'waiter', 'phuc_vu'].includes(String(user.role).toLowerCase())
     );
     const staffTenant = user?.tenantId ? String(user.tenantId).trim() : '';
     const isPrivilegedStaff = isStaffRole && (

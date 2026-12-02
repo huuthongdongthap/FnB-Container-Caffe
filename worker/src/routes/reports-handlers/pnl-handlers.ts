@@ -221,14 +221,14 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
     const smTf = buildTenantClause(tenantId, 'sm');
     const bomQueries = [
       `SELECT DATE(datetime(sm.created_at, '+7 hours')) as date,
-              MAX(0, COALESCE(SUM(CASE
+              COALESCE(SUM(CASE
                 WHEN sm.type IN ('consumption', 'order_consumption', 'order_deduction', 'deduction', 'usage', 'sale', 'out')
                   THEN ABS(sm.quantity) * COALESCE(NULLIF(sm.unit_cost, 0), ing.cost_per_unit, 0)
                 WHEN sm.type IN ('release', 'reversal', 'in_reversal')
                   OR (sm.type = 'adjustment' AND sm.reference_type = 'order' AND sm.quantity > 0)
                   OR (sm.type = 'waste' AND sm.reference_type = 'order')
                   THEN -ABS(sm.quantity) * COALESCE(NULLIF(sm.unit_cost, 0), ing.cost_per_unit, 0)
-                ELSE 0 END), 0)) as cogs,
+                ELSE 0 END), 0) as cogs,
               COALESCE(SUM(CASE
                 WHEN sm.type IN ('waste', 'spoilage', 'damage', 'expired')
                   THEN ABS(sm.quantity) * COALESCE(NULLIF(sm.unit_cost, 0), ing.cost_per_unit, 0)
@@ -242,14 +242,14 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
          )${smTf.and}
        GROUP BY DATE(datetime(sm.created_at, '+7 hours')) ORDER BY date`,
       `SELECT DATE(datetime(sm.created_at, '+7 hours')) as date,
-              MAX(0, COALESCE(SUM(CASE
+              COALESCE(SUM(CASE
                 WHEN sm.type IN ('consumption', 'order_consumption', 'order_deduction', 'deduction', 'usage', 'sale', 'out')
                   THEN ABS(sm.quantity) * COALESCE(ing.cost_per_unit, 0)
                 WHEN sm.type IN ('release', 'reversal', 'in_reversal')
                   OR (sm.type = 'adjustment' AND sm.reference_type = 'order' AND sm.quantity > 0)
                   OR (sm.type = 'waste' AND sm.reference_type = 'order')
                   THEN -ABS(sm.quantity) * COALESCE(ing.cost_per_unit, 0)
-                ELSE 0 END), 0)) as cogs,
+                ELSE 0 END), 0) as cogs,
               COALESCE(SUM(CASE
                 WHEN sm.type IN ('waste', 'spoilage', 'damage', 'expired')
                   THEN ABS(sm.quantity) * COALESCE(ing.cost_per_unit, 0)

@@ -129,7 +129,7 @@ interface ReviewRecord {
 
 export const reviewsRouter = new Hono<{ Bindings: Env }>();
 reviewsRouter.use('*', async (c, next) => {
-  if (!c.get('user' as never) && c.req.header('Authorization')) {
+  if (!c.get('user' as never) && (c.req.header('Authorization') || c.req.header('Cookie'))) {
     return optionalAuth()(c, next);
   }
   await next();

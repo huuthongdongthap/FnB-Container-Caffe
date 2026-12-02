@@ -565,7 +565,10 @@ describe('Wave 4 Regressions (#228, #229, #230, #231)', () => {
       );
       expect(qcBefore.status).toBe(409);
 
-      // Confirm payment -> QC succeeds with 200
+      // Simulate PayOS webhook marking payment completed before confirming order -> QC succeeds with 200
+      sqlite
+        .prepare("UPDATE payments SET status = 'completed' WHERE order_id = ?")
+        .run(checkoutBody.orderId);
       const confirmRes = await app.request(
         `http://localhost/checkout/${checkoutBody.orderId}/confirm-payment`,
         { method: 'POST', headers: { 'X-Tenant-ID': 'store-a' } },

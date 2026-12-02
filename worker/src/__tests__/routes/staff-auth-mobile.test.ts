@@ -212,15 +212,15 @@ describe('staffMobileLogin', () => {
     expect(body.success).toBe(false);
   });
 
-  it('returns 404 when device not registered', async () => {
+  it('returns uniform 401 when device not registered (prevents device enumeration)', async () => {
     const ctx: any = mockContext({
       body: { device_token: 'tok_unknown', pin: '1234' },
       deviceByToken: null,
     });
     const res = await staffMobileLogin(ctx);
-    expect(res.status).toBe(404);
+    expect(res.status).toBe(401);
     const body = await res.json();
-    expect(body.error).toContain('chưa đăng ký');
+    expect(body.error).toContain('Thiết bị hoặc PIN không đúng');
   });
 
   it('returns 401 for wrong PIN', async () => {

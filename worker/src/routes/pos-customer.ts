@@ -146,6 +146,7 @@ posCustomerRouter.get('/', requireStaff(['owner', 'manager', 'supervisor', 'staf
             FROM customers c
             LEFT JOIN cashback_wallets cw ON cw.customer_id = c.id AND (? = '*' OR COALESCE(NULLIF(TRIM(cw.tenant_id), ''), 'default') = ?)
             WHERE (LOWER(COALESCE(c.name, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(c.phone, '')) LIKE ? ESCAPE '\\')
+              AND c.anonymized_at IS NULL
               AND (? = '*' OR CASE WHEN c.tenant_id = '' THEN 'default' ELSE COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default') END = ?)
             ORDER BY c.name ASC
             LIMIT 10
@@ -156,6 +157,33 @@ posCustomerRouter.get('/', requireStaff(['owner', 'manager', 'supervisor', 'staf
       searchRows = res?.results ?? [];
     } catch (primaryErr) {
       const primaryMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+      if (primaryMsg.toLowerCase().includes('anonymized_at')) {
+        try {
+          const res = await db
+            .prepare(
+              `
+                SELECT c.id, c.name, c.phone, c.email,
+                       c.loyalty_tier, c.loyalty_points, c.lifetime_points,
+                       c.created_at, c.tenant_id,
+                       COALESCE(cw.balance, 0) AS cashback_balance,
+                       COALESCE(cw.total_earned, 0) AS total_earned,
+                       (SELECT COALESCE(SUM(o.total), 0) FROM orders o WHERE (o.customer_id = c.id OR (c.phone IS NOT NULL AND TRIM(c.phone) != '' AND o.customer_phone = c.phone)) AND LOWER(TRIM(COALESCE(o.status, ''))) NOT IN ('cancelled', 'canceled', 'failed', 'rejected', 'expired', 'refunded') AND LOWER(TRIM(COALESCE(o.payment_status, ''))) NOT IN ('refunded', 'failed', 'cancelled', 'canceled') AND (? = '*' OR CASE WHEN o.tenant_id = '' THEN 'default' ELSE COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') END = ?)) AS total_spent,
+                       (SELECT COUNT(*) FROM orders o WHERE (o.customer_id = c.id OR (c.phone IS NOT NULL AND TRIM(c.phone) != '' AND o.customer_phone = c.phone)) AND LOWER(TRIM(COALESCE(o.status, ''))) NOT IN ('cancelled', 'canceled', 'failed', 'rejected', 'expired', 'refunded') AND LOWER(TRIM(COALESCE(o.payment_status, ''))) NOT IN ('refunded', 'failed', 'cancelled', 'canceled') AND (? = '*' OR CASE WHEN o.tenant_id = '' THEN 'default' ELSE COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') END = ?)) AS visit_count
+                FROM customers c
+                LEFT JOIN cashback_wallets cw ON cw.customer_id = c.id AND (? = '*' OR COALESCE(NULLIF(TRIM(cw.tenant_id), ''), 'default') = ?)
+                WHERE (LOWER(COALESCE(c.name, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(c.phone, '')) LIKE ? ESCAPE '\\')
+                  AND (? = '*' OR CASE WHEN c.tenant_id = '' THEN 'default' ELSE COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default') END = ?)
+                ORDER BY c.name ASC
+                LIMIT 10
+              `,
+            )
+            .bind(tenantId, tenantId, tenantId, tenantId, tenantId, tenantId, likePattern, phoneLike, tenantId, tenantId)
+            .all<PosCustomerRow>();
+          searchRows = res?.results ?? [];
+        } catch {
+          searchRows = [];
+        }
+      } else {
       if (!/no such (?:column|table)/i.test(primaryMsg)) {
         return errorResponse('Lỗi truy vấn khách hàng', 500);
       }
@@ -202,9 +230,14 @@ posCustomerRouter.get('/', requireStaff(['owner', 'manager', 'supervisor', 'staf
           searchRows = res?.results ?? [];
         }
       }
+      }
     }
 
     const filteredRows = searchRows.filter((r) => {
+      const rec = r as PosCustomerRow & { anonymized_at?: string | null };
+      if (rec.anonymized_at) return false;
+      if (typeof r.phone === 'string' && /^erased_/i.test(r.phone.trim())) return false;
+      if (typeof r.name === 'string' && r.name.trim() === '[ERASED]') return false;
       if (tenantId === '*') return true;
       const rowTenant =
         'tenant_id' in r && r.tenant_id !== undefined

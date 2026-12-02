@@ -301,62 +301,83 @@ export async function getCanonicalRecipe(
     : scopedRecipesRaw;
 
   const recipeIds = scopedRecipes.map((r) => r.id).filter(Boolean);
-  const placeholders = recipeIds.map(() => '?').join(', ');
+  const chunkArray = <T,>(items: readonly T[], size = 80): T[][] => {
+    const chunks: T[][] = [];
+    for (let i = 0; i < items.length; i += size) {
+      chunks.push(items.slice(i, i + size));
+    }
+    return chunks;
+  };
   let itemRows: RawRecipeItemRow[] = [];
   if (recipeIds.length > 0) {
     try {
-      const res = await db.prepare(
-        `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
-         FROM recipe_items ri
-         LEFT JOIN ingredients i ON ri.ingredient_id = i.id AND COALESCE(NULLIF(TRIM(i.tenant_id), ''), 'default') = ?
-         WHERE ri.recipe_id IN (${placeholders})`
-      ).bind(effectiveTenant, ...recipeIds).all<RawRecipeItemRow>();
-      itemRows = res.results || [];
-      if (itemRows.length === 0 && effectiveTenant === 'default') {
-        const fallbackRes = await db.prepare(
+      for (const idChunk of chunkArray(recipeIds, 80)) {
+        const chunkPlaceholders = idChunk.map(() => '?').join(',');
+        const res = await db.prepare(
           `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
            FROM recipe_items ri
-           LEFT JOIN ingredients i ON ri.ingredient_id = i.id
-           WHERE ri.recipe_id IN (${placeholders})`
-        ).bind(...recipeIds).all<RawRecipeItemRow>();
-        itemRows = fallbackRes.results || [];
+           LEFT JOIN ingredients i ON ri.ingredient_id = i.id AND COALESCE(NULLIF(TRIM(i.tenant_id), ''), 'default') = ?
+           WHERE ri.recipe_id IN (${chunkPlaceholders})`
+        ).bind(effectiveTenant, ...idChunk).all<RawRecipeItemRow>();
+        itemRows.push(...(res.results || []));
+      }
+      if (itemRows.length === 0 && effectiveTenant === 'default') {
+        for (const idChunk of chunkArray(recipeIds, 80)) {
+          const chunkPlaceholders = idChunk.map(() => '?').join(',');
+          const fallbackRes = await db.prepare(
+            `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
+             FROM recipe_items ri
+             LEFT JOIN ingredients i ON ri.ingredient_id = i.id
+             WHERE ri.recipe_id IN (${chunkPlaceholders})`
+          ).bind(...idChunk).all<RawRecipeItemRow>();
+          itemRows.push(...(fallbackRes.results || []));
+        }
       }
     } catch {
+      itemRows = [];
       if (effectiveTenant === 'default') {
-        const fallbackRes = await db.prepare(
-          `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
-           FROM recipe_items ri
-           LEFT JOIN ingredients i ON ri.ingredient_id = i.id
-           WHERE ri.recipe_id IN (${placeholders})`
-        ).bind(...recipeIds).all<RawRecipeItemRow>();
-        itemRows = fallbackRes.results || [];
-      } else {
-        itemRows = [];
+        for (const idChunk of chunkArray(recipeIds, 80)) {
+          const chunkPlaceholders = idChunk.map(() => '?').join(',');
+          const fallbackRes = await db.prepare(
+            `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
+             FROM recipe_items ri
+             LEFT JOIN ingredients i ON ri.ingredient_id = i.id
+             WHERE ri.recipe_id IN (${chunkPlaceholders})`
+          ).bind(...idChunk).all<RawRecipeItemRow>();
+          itemRows.push(...(fallbackRes.results || []));
+        }
       }
     }
   }
 
   if (itemRows.length === 0 && recipeIds.length > 0) {
-    const fallbackQuery = `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
-         FROM recipe_ingredients ri
-         LEFT JOIN ingredients i ON ri.ingredient_id = i.id AND COALESCE(NULLIF(TRIM(i.tenant_id), ''), 'default') = ?
-         WHERE (ri.recipe_id IN (${placeholders}) OR ri.product_id = ?)
-           AND COALESCE(NULLIF(TRIM(ri.tenant_id), ''), 'default') = ?`;
     try {
-      const riRows = await db.prepare(fallbackQuery)
-        .bind(effectiveTenant, ...recipeIds, productId, effectiveTenant)
-        .all<RawRecipeItemRow>();
-      itemRows = riRows.results || [];
+      for (const idChunk of chunkArray(recipeIds, 80)) {
+        const chunkPlaceholders = idChunk.map(() => '?').join(',');
+        const fallbackQuery = `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
+             FROM recipe_ingredients ri
+             LEFT JOIN ingredients i ON ri.ingredient_id = i.id AND COALESCE(NULLIF(TRIM(i.tenant_id), ''), 'default') = ?
+             WHERE (ri.recipe_id IN (${chunkPlaceholders}) OR ri.product_id = ?)
+               AND COALESCE(NULLIF(TRIM(ri.tenant_id), ''), 'default') = ?`;
+        const riRows = await db.prepare(fallbackQuery)
+          .bind(effectiveTenant, ...idChunk, productId, effectiveTenant)
+          .all<RawRecipeItemRow>();
+        itemRows.push(...(riRows.results || []));
+      }
     } catch {
+      itemRows = [];
       if (effectiveTenant === 'default' || isWildcard) {
         try {
-          const riRows = await db.prepare(
-            `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
-             FROM recipe_ingredients ri
-             LEFT JOIN ingredients i ON ri.ingredient_id = i.id
-             WHERE ri.recipe_id IN (${placeholders}) OR ri.product_id = ?`
-          ).bind(...recipeIds, productId).all<RawRecipeItemRow>();
-          itemRows = riRows.results || [];
+          for (const idChunk of chunkArray(recipeIds, 80)) {
+            const chunkPlaceholders = idChunk.map(() => '?').join(',');
+            const riRows = await db.prepare(
+              `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
+               FROM recipe_ingredients ri
+               LEFT JOIN ingredients i ON ri.ingredient_id = i.id
+               WHERE ri.recipe_id IN (${chunkPlaceholders}) OR ri.product_id = ?`
+            ).bind(...idChunk, productId).all<RawRecipeItemRow>();
+            itemRows.push(...(riRows.results || []));
+          }
         } catch {
           itemRows = [];
         }

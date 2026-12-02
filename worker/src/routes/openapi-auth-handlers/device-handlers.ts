@@ -270,6 +270,13 @@ export function registerDeviceHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     } catch {
       // Sessions table may be absent when using KV-backed tokens
     }
+    if (user.role !== 'customer') {
+      await db
+        .prepare('UPDATE users SET auth_version = COALESCE(auth_version, 1) + 1, updated_at = ? WHERE id = ?')
+        .bind(now, user.id)
+        .run()
+        .catch(() => {});
+    }
     if (user.role === 'customer') {
       let dbNextVer = Number(user.authVersion ?? user.authVersion ?? 1) + 1;
       try {
@@ -378,7 +385,7 @@ export function registerDeviceHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       }
     } else {
       await db
-        .prepare("DELETE FROM staff_devices WHERE user_id = ? AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)")
+        .prepare("DELETE FROM staff_devices WHERE staff_id = ? AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)")
         .bind(user.id, tenantId, tenantId)
         .run()
         .catch(() => {});

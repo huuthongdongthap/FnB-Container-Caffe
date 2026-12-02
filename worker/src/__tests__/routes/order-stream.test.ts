@@ -7,9 +7,13 @@
 
 import { describe, it, expect } from 'vitest';
 import { Hono } from 'hono';
+import { hashOrderToken } from '@aura/domain-order';
 import { orderStreamRouter } from '../../routes/order-stream';
 import { optionalAuth } from '../../middleware/auth';
 import type { Env } from '../../types/env';
+
+const TEST_GUEST_TOKEN = 'test-guest-order-token-123';
+const TEST_GUEST_TOKEN_HASH_PROMISE = hashOrderToken(TEST_GUEST_TOKEN);
 
 function createMockEnv(overrides: Partial<Env> = {}): Env {
   const store = new Map<string, string>();
@@ -25,25 +29,27 @@ function createMockEnv(overrides: Partial<Env> = {}): Env {
         bind: (...params: unknown[]) => ({
           first: async() => {
             if (/FROM users WHERE id/i.test(sql)) return { id: 'staff_1', name: 'Kitchen', role: 'kitchen', tenant_id: 'default', is_active: 1, auth_version: 1 };
-            if (sql.includes('SELECT id, customer_id, status FROM orders WHERE id = ?')) {
+            if (sql.includes('FROM orders WHERE id = ?')) {
               const id = params[0];
               if (id === 'non-existent-order') return null;
               if (id === 'owned-order') {
                 return { id, customer_id: 'cust_other', status: 'pending' };
               }
-              return { id };
-            }
-            if (sql.includes('SELECT * FROM orders WHERE id = ?')) {
-              return {
-                id: params[0] || 'ord_123',
-                customer_name: 'Test Customer',
-                customer_phone: '0901234567',
-                status: 'pending',
-                payment_method: 'payos',
-                total: 45000,
-                items: '[]',
-                created_at: new Date().toISOString()
-              };
+              const guestTokenHash = await TEST_GUEST_TOKEN_HASH_PROMISE;
+              if (sql.includes('SELECT * FROM orders WHERE id = ?')) {
+                return {
+                  id: params[0] || 'ord_123',
+                  customer_name: 'Test Customer',
+                  customer_phone: '0901234567',
+                  status: 'pending',
+                  payment_method: 'payos',
+                  total: 45000,
+                  items: '[]',
+                  guest_token_hash: guestTokenHash,
+                  created_at: new Date().toISOString()
+                };
+              }
+              return { id, status: 'pending', guest_token_hash: guestTokenHash };
             }
             return null;
           },
@@ -119,7 +125,7 @@ describe('Order Stream SSE Endpoint (/api/orders/:id/events)', () => {
     const controller = new AbortController();
 
     const res = await app.fetch(
-      new Request('https://auracafe.vn/api/orders/ord_123/events', {
+      new Request(`https://auracafe.vn/api/orders/ord_123/events?order_token=${TEST_GUEST_TOKEN}`, {
         signal: controller.signal
       }),
       env
@@ -149,7 +155,7 @@ describe('Order Stream SSE Endpoint (/api/orders/:id/events)', () => {
 
     const controller = new AbortController();
     const res = await app.fetch(
-      new Request('https://auracafe.vn/api/orders/ord_123/events', {
+      new Request(`https://auracafe.vn/api/orders/ord_123/events?order_token=${TEST_GUEST_TOKEN}`, {
         headers: { 'Last-Event-ID': '1000' },
         signal: controller.signal
       }),

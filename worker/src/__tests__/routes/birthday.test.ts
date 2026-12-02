@@ -116,7 +116,7 @@ describe('birthday smoke', () => {
           if (/FROM users WHERE id = \?/i.test(sql)) {
             return { id: 'staff-1', name: 'Staff', role: 'staff', tenant_id: 'default', is_active: 1, auth_version: 1 };
           }
-          if (sql.includes('date_of_birth AS birthday')) {
+          if (sql.includes("COALESCE(NULLIF(TRIM(birthday), ''), date_of_birth) AS birthday")) {
             return { id: 'cust_bday', name: 'Lan', phone: '0909111222', birthday: dob };
           }
           if (sql.includes('birthday_redemptions')) {

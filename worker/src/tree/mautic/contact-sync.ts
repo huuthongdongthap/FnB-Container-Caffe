@@ -56,7 +56,7 @@ export async function syncContacts(
           (SELECT MAX(created_at) FROM orders WHERE (orders.customer_id = c.id OR (c.phone IS NOT NULL AND TRIM(c.phone) != '' AND orders.customer_phone = c.phone)) ${excludedOrderStatusClause} AND COALESCE(NULLIF(TRIM(orders.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default')) as last_visit
          FROM customers c
          LEFT JOIN cashback_wallets cw ON cw.customer_id = c.id AND COALESCE(NULLIF(TRIM(cw.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default')
-         WHERE c.updated_at >= ?${cTenantSql} ORDER BY c.updated_at ASC LIMIT 200`
+         WHERE c.updated_at >= ? AND c.anonymized_at IS NULL AND COALESCE(c.marketing_consent, 1) = 1${cTenantSql} ORDER BY c.updated_at ASC LIMIT 200`
       ).bind(since, ...tenantParams).all<ContactRow>();
       results = (res.results || []).filter((r) =>
         matchesMauticTenant(r as unknown as Record<string, unknown>, tenantId)
@@ -150,6 +150,10 @@ export async function syncContacts(
     }
 
     state.contacts_synced += synced;
+    if (errors.length > 0) {
+      state.status = 'failed';
+      return { success: false, synced, errors };
+    }
     state.status = 'completed';
     state.last_sync = new Date().toISOString();
 

@@ -277,11 +277,10 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
         ],
       });
       const app = createReservationApp();
-      const futureDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
       const env = { AURA_DB: state.db, JWT_SECRET } as unknown as Env;
 
       const availRes = await app.request(
-        `/api/reservations/availability?date=${futureDate}&time=19:00`,
+        '/api/reservations/availability?date=2027-12-01&time=19:00',
         { headers: { 'X-Tenant-ID': 'tenant_a' } },
         env
       );
@@ -299,7 +298,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             customer_name: 'Alice',
             customer_phone: '0901234567',
             guest_count: 2,
-            date: futureDate,
+            date: '2027-12-01',
             time: '19:00',
           }),
         },
@@ -328,7 +327,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
         customerName: 'Bob',
         customerPhone: '0909998887',
         guestCount: 2,
-        date: '2026-12-01',
+        date: '2027-12-01',
         time: '18:00',
         operatingUnitId: 'tenant_a',
       });
@@ -344,7 +343,6 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
 
   describe('2. Reservation Cancellation & Approval Lifecycle Guards', () => {
     it('does not reset cafe_tables.status to Available when another active reservation exists on the same date or when table is Occupied', async () => {
-      const futureDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
       const state = createStatefulMockDb({
         tables: [
           { id: 't01', table_number: 1, zone: 'Indoor', capacity: 4, status: 'Reserved', tenant_id: 'tenant_a' },
@@ -355,7 +353,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             table_id: 't01',
             customer_name: 'Guest 1',
             customer_phone: '0901111111',
-            date: futureDate,
+            date: '2027-12-01',
             time: '18:00',
             status: 'confirmed',
             tenant_id: 'tenant_a',
@@ -365,7 +363,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             table_id: 't01',
             customer_name: 'Guest 2',
             customer_phone: '0902222222',
-            date: futureDate,
+            date: '2027-12-01',
             time: '20:00',
             status: 'confirmed',
             tenant_id: 'tenant_a',
@@ -424,7 +422,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             table_id: 't01',
             customer_name: 'Cancelled Guest',
             customer_phone: '0903333333',
-            date: '2026-12-01',
+            date: '2027-12-01',
             time: '18:00',
             status: 'cancelled',
             tenant_id: 'tenant_a',
@@ -478,7 +476,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             customer_name: 'Rate Limit Check',
             customer_phone: '0904444444',
             guest_count: 2,
-            date: '2026-12-02',
+            date: '2027-12-02',
             time: '19:00',
           }),
         },
@@ -499,7 +497,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             table_id: 't01',
             customer_name: 'Tenant B Guest',
             customer_phone: '0905555555',
-            date: '2026-12-02',
+            date: '2027-12-02',
             time: '19:00',
             status: 'confirmed',
             tenant_id: 'tenant_b',
@@ -552,14 +550,14 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
       const inactiveBody = (await inactiveRes.json()) as { error: string };
       expect(inactiveBody.error).toContain('inactive');
 
-      const activeUrl = new URL(await signQRUrl('table-5-active', QR_SECRET, 'https://auraspace.vn'));
-      // Cross-tenant header must be rejected with 404
+      const activeUrl = new URL(await signQRUrl('table-5-active', QR_SECRET, 'https://auraspace.vn', 'tenant_b'));
+      // Cross-tenant header must be rejected (401 on tenant-bound HMAC mismatch)
       const crossTenantRes = await app.request(
         `${activeUrl.pathname}${activeUrl.search}`,
         { headers: { 'X-Tenant-ID': 'tenant_a' } },
         env
       );
-      expect(crossTenantRes.status).toBe(404);
+      expect(crossTenantRes.status).toBe(401);
 
       // Matching tenant succeeds and scopes UPDATE table_qr_codes by tenant_id
       const okRes = await app.request(

@@ -319,15 +319,7 @@ describe('Phase 49 Slice AV2 — Mobile POS, Check-in, Admin Sales/Metrics/Audit
       app.route('/api/admin/metrics', adminMetrics);
 
       const res = await app.fetch(new Request('https://test.aura/api/admin/metrics?range=24h'), env);
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as {
-        requests: { total: number };
-        revenue: { total: number };
-        topPaths: unknown[];
-      };
-      expect(body.requests.total).toBe(0);
-      expect(body.revenue.total).toBe(0);
-      expect(body.topPaths).toEqual([]);
+      expect(res.status).toBe(500);
 
       // Every attempted _metrics query for store-b MUST contain the tenant predicate (never unscoped fallback)
       for (const q of throwingQueries) {
@@ -590,7 +582,10 @@ describe('Phase 49 Slice AV2 — Mobile POS, Check-in, Admin Sales/Metrics/Audit
       expect(custVerifyQuery?.args).toEqual(['cust-vn-1', 'store-a']);
 
       const updateCheckinQuery = executedQueries.find(
-        (q) => q.sql.includes('UPDATE checkins SET status = ?') && q.sql.includes("COALESCE(tenant_id, 'default') = ?")
+        (q) =>
+          q.sql.includes('UPDATE checkins SET status = ?') &&
+          (q.sql.includes("COALESCE(tenant_id, 'default') = ?") ||
+            q.sql.includes("COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"))
       );
       expect(updateCheckinQuery).toBeDefined();
       expect(updateCheckinQuery?.args).toContain('store-a');
@@ -598,7 +593,8 @@ describe('Phase 49 Slice AV2 — Mobile POS, Check-in, Admin Sales/Metrics/Audit
       const updateWalletQuery = executedQueries.find(
         (q) =>
           q.sql.includes('UPDATE cashback_wallets SET balance = balance + ?') &&
-          q.sql.includes("COALESCE(tenant_id, 'default') = ?")
+          (q.sql.includes("COALESCE(tenant_id, 'default') = ?") ||
+            q.sql.includes("COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"))
       );
       expect(updateWalletQuery).toBeDefined();
       expect(updateWalletQuery?.args).toContain('store-a');

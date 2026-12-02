@@ -112,10 +112,7 @@ export class FrigateClient {
       return { event: data };
     } catch (err) {
       log.warn('frigate_getEvent_failed', { eventId, error: (err as Error).message });
-      if (isFrigateTimeoutError(err)) {
-        throw err;
-      }
-      return { event: { id: eventId, camera: '', label: '', start_time: 0 } };
+      throw err;
     }
   }
 
@@ -138,10 +135,7 @@ export class FrigateClient {
       return { snapshotUrl };
     } catch (err) {
       log.warn('frigate_getCameraSnap_failed', { camera, error: (err as Error).message });
-      if (isFrigateTimeoutError(err)) {
-        throw err;
-      }
-      return { snapshotUrl: '' };
+      throw err;
     }
   }
 

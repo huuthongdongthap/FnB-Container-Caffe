@@ -218,20 +218,37 @@ export class ErpnextAccountingClient {
     }
     const now = new Date().toISOString();
     const effectiveTenant = tenantId && tenantId.trim() && tenantId.trim() !== '*' ? tenantId.trim() : 'default';
+    const mappingId = `map_order_${effectiveTenant}_${orderId}_${crypto.randomUUID().slice(0, 8)}`;
 
     try {
       await db.prepare(`
-        INSERT INTO erpnext_mappings (local_type, local_id, erpnext_id, erpnext_model, sync_status, attempts, last_synced_at, created_at, tenant_id)
-        VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
-      `).bind('order', orderId, erpnextId, 'Sales Invoice', status, now, now, effectiveTenant).run();
+        INSERT INTO erpnext_mappings (id, local_type, local_id, erpnext_id, erpnext_model, sync_status, attempts, last_synced_at, created_at, tenant_id)
+        VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+      `).bind(mappingId, 'order', orderId, erpnextId, 'Sales Invoice', status, now, now, effectiveTenant).run();
     } catch (err) {
-      if (effectiveTenant !== 'default') {
-        throw err;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/datatype mismatch/i.test(msg)) {
+        try {
+          await db.prepare(`
+            INSERT INTO erpnext_mappings (local_type, local_id, erpnext_id, erpnext_model, sync_status, attempts, last_synced_at, created_at, tenant_id)
+            VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)
+          `).bind('order', orderId, erpnextId, 'Sales Invoice', status, now, now, effectiveTenant).run();
+        } catch (legacyErr) {
+          if (effectiveTenant !== 'default') throw legacyErr;
+          await db.prepare(`
+            INSERT INTO erpnext_mappings (local_type, local_id, erpnext_id, erpnext_model, sync_status, attempts, last_synced_at, created_at)
+            VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+          `).bind('order', orderId, erpnextId, 'Sales Invoice', status, now, now).run();
+        }
+      } else {
+        if (effectiveTenant !== 'default') {
+          throw err;
+        }
+        await db.prepare(`
+          INSERT INTO erpnext_mappings (id, local_type, local_id, erpnext_id, erpnext_model, sync_status, attempts, last_synced_at, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)
+        `).bind(mappingId, 'order', orderId, erpnextId, 'Sales Invoice', status, now, now).run();
       }
-      await db.prepare(`
-        INSERT INTO erpnext_mappings (local_type, local_id, erpnext_id, erpnext_model, sync_status, attempts, last_synced_at, created_at)
-        VALUES (?, ?, ?, ?, ?, 1, ?, ?)
-      `).bind('order', orderId, erpnextId, 'Sales Invoice', status, now, now).run();
     }
 
     try {

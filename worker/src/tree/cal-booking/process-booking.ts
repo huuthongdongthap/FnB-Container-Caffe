@@ -207,8 +207,9 @@ export async function createReservationFromBooking(
             hasConflict = true;
           }
         }
-      } catch {
-        hasConflict = false;
+      } catch (err) {
+        // Fail-closed on conflict lookup DB errors so Cal.com retries safely instead of double-booking
+        throw err;
       }
       if (!hasConflict) {
         unbooked.push(candidate);
@@ -271,24 +272,35 @@ export async function createReservationFromBooking(
 
   const reservationId = `rsv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const tenantToStamp = !effectiveTenant || effectiveTenant === '*' ? 'default' : effectiveTenant;
+  let hasReservationDateCol = false;
   try {
+    const pragmaStmt = db.prepare('PRAGMA table_info(reservations)');
+    if (typeof pragmaStmt.all === 'function') {
+      const colsRes = await pragmaStmt.all<{ name: string }>();
+      hasReservationDateCol = (colsRes.results ?? []).some((col) => col.name === 'reservation_date');
+    }
+  } catch {
+    hasReservationDateCol = false;
+  }
+  if (hasReservationDateCol) {
+    await db.prepare(
+      `INSERT INTO reservations (id, table_id, customer_name, customer_phone, guest_count, date, time, reservation_date, zone, notes, cal_booking_uid, customer_email, reservation_time, special_requests, status, tenant_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?)`
+    ).bind(
+      reservationId, table.id, attendee.name || '', attendee.phone || '', guestCount,
+      date, time, date, table.zone || '', JSON.stringify(metadata), payload.uid,
+      attendee.email || null, time, JSON.stringify(metadata),
+      tenantToStamp
+    ).run();
+  } else {
     await db.prepare(
       `INSERT INTO reservations (id, table_id, customer_name, customer_phone, guest_count, date, time, zone, notes, cal_booking_uid, customer_email, reservation_time, special_requests, status, tenant_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?)`
     ).bind(
       reservationId, table.id, attendee.name || '', attendee.phone || '', guestCount,
       date, time, table.zone || '', JSON.stringify(metadata), payload.uid,
-      attendee.email || null, payload.startTime || `${date}T${time}`, JSON.stringify(metadata),
+      attendee.email || null, time, JSON.stringify(metadata),
       tenantToStamp
-    ).run();
-  } catch {
-    await db.prepare(
-      `INSERT INTO reservations (id, table_id, customer_name, customer_phone, guest_count, date, time, zone, notes, cal_booking_uid, customer_email, reservation_time, special_requests, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'confirmed')`
-    ).bind(
-      reservationId, table.id, attendee.name || '', attendee.phone || '', guestCount,
-      date, time, table.zone || '', JSON.stringify(metadata), payload.uid,
-      attendee.email || null, payload.startTime || `${date}T${time}`, JSON.stringify(metadata)
     ).run();
   }
 

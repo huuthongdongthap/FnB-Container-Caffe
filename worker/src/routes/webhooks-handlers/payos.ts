@@ -108,16 +108,33 @@ export async function handlePayosWebhook(
     const orderCode = String(data.orderCode);
     type WebhookPayment = SettlementPayment & { tenant_id?: string | null; payment_url?: string | null };
     let payment: WebhookPayment | null = null;
-    try {
-      payment = await db.prepare('SELECT id, order_id, status, amount, method, tenant_id, payment_url FROM payments WHERE transaction_id = ?')
-        .bind(orderCode).first<WebhookPayment>();
-    } catch {
+    if (explicitTenantSlugOrId) {
       try {
-        payment = await db.prepare('SELECT id, order_id, status, amount, method, tenant_id FROM payments WHERE transaction_id = ?')
+        payment = await db.prepare(
+          "SELECT id, order_id, status, amount, method, tenant_id, payment_url FROM payments WHERE transaction_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
+        ).bind(orderCode, targetTenantId).first<WebhookPayment>();
+      } catch {
+        try {
+          payment = await db.prepare(
+            "SELECT id, order_id, status, amount, method, tenant_id FROM payments WHERE transaction_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
+          ).bind(orderCode, targetTenantId).first<WebhookPayment>();
+        } catch {
+          payment = await db.prepare('SELECT id, order_id, status, amount, method FROM payments WHERE transaction_id = ? LIMIT 1')
+            .bind(orderCode).first<WebhookPayment>();
+        }
+      }
+    } else {
+      try {
+        payment = await db.prepare('SELECT id, order_id, status, amount, method, tenant_id, payment_url FROM payments WHERE transaction_id = ?')
           .bind(orderCode).first<WebhookPayment>();
       } catch {
-        payment = await db.prepare('SELECT id, order_id, status, amount, method FROM payments WHERE transaction_id = ?')
-          .bind(orderCode).first<WebhookPayment>();
+        try {
+          payment = await db.prepare('SELECT id, order_id, status, amount, method, tenant_id FROM payments WHERE transaction_id = ?')
+            .bind(orderCode).first<WebhookPayment>();
+        } catch {
+          payment = await db.prepare('SELECT id, order_id, status, amount, method FROM payments WHERE transaction_id = ?')
+            .bind(orderCode).first<WebhookPayment>();
+        }
       }
     }
     if (!payment) {

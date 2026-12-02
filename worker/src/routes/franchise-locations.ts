@@ -262,20 +262,48 @@ franchiseRouter.get('/locations/:id/metrics', requireAuth(['owner', 'admin', 'ma
   const isStartDateOnly = Boolean(startDate && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(startDate));
   const isEndDateOnly = Boolean(endDate && /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(endDate));
 
-  let dateClause = '';
   let dateClauseAlias = '';
   const dateParams: unknown[] = [];
   if (startDate) {
-    dateClause += isStartDateOnly ? " AND DATE(datetime(created_at, '+7 hours')) >= ?" : ' AND datetime(created_at) >= datetime(?)';
     dateClauseAlias += isStartDateOnly ? " AND DATE(datetime(o.created_at, '+7 hours')) >= ?" : ' AND datetime(o.created_at) >= datetime(?)';
     dateParams.push(startDate);
   }
   if (endDate) {
-    dateClause += isEndDateOnly ? " AND DATE(datetime(created_at, '+7 hours')) <= ?" : ' AND datetime(created_at) <= datetime(?)';
     dateClauseAlias += isEndDateOnly ? " AND DATE(datetime(o.created_at, '+7 hours')) <= ?" : ' AND datetime(o.created_at) <= datetime(?)';
     dateParams.push(endDate);
   }
 
+  let hasOrderLocationId = false;
+  try {
+    const pragmaStmt = db.prepare('PRAGMA table_info(orders)');
+    if (typeof pragmaStmt.all === 'function') {
+      const colsRes = await pragmaStmt.all<{ name: string }>();
+      hasOrderLocationId = (colsRes.results ?? []).some((col) => col.name === 'location_id');
+    }
+  } catch {
+    hasOrderLocationId = false;
+  }
+
+  const locationCode = typeof location.code === 'string' ? location.code.trim() : '';
+  let locationCount = 1;
+  if (hasOrderLocationId) {
+    try {
+      const count = await db
+        .prepare("SELECT COUNT(*) AS count FROM franchise_locations WHERE COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
+        .bind(locTenant)
+        .first<{ count: number }>();
+      locationCount = Number(count?.count ?? 1);
+    } catch {
+      // If the legacy schema lacks franchise_locations tenancy, do not attribute unassigned orders.
+      locationCount = 2;
+    }
+  }
+  const includeUnassignedOrders = locationCount <= 1;
+  const locationClause = hasOrderLocationId
+    ? includeUnassignedOrders
+      ? "\n      AND (o.location_id IS NULL OR o.location_id = '' OR o.location_id = ?2 OR (?3 != '' AND o.location_id = ?3))"
+      : "\n      AND (o.location_id = ?2 OR (?3 != '' AND o.location_id = ?3))"
+    : '';
   const primaryQuery = `
     SELECT COUNT(*) as order_count,
            COALESCE(SUM(MAX(0, COALESCE(o.total, 0) - COALESCE(o.shipping_fee, 0) - COALESCE(o.service_fee, 0) - COALESCE(o.tip_amount, 0) - COALESCE(p.refund_amount, 0))), 0) as gross_sales
@@ -286,37 +314,50 @@ franchiseRouter.get('/locations/:id/metrics', requireAuth(['owner', 'admin', 'ma
       WHERE (COALESCE(NULLIF(tenant_id, ''), 'default') = ?1 OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?1)
       GROUP BY order_id
     ) p ON p.order_id = o.id
-    WHERE (COALESCE(NULLIF(o.tenant_id, ''), 'default') = ?1 OR COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = ?1)
+    WHERE (COALESCE(NULLIF(o.tenant_id, ''), 'default') = ?1 OR COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = ?1)${locationClause}
       AND LOWER(TRIM(COALESCE(o.status, ''))) NOT IN ('cancelled', 'canceled', 'refunded', 'failed', 'rejected', 'expired')
       AND LOWER(TRIM(COALESCE(o.payment_status, ''))) IN ('paid', 'partially_refunded')
       AND NOT (COALESCE(o.total, 0) = 0 AND (COALESCE(o.customer_name, '') = 'Khách QR - cho don mon' OR COALESCE(o.items, '') IN ('', '[]')))${dateClauseAlias}
   `;
-  const paidFallbackQuery = `
-    SELECT COUNT(*) as order_count, COALESCE(SUM(total), 0) as gross_sales
-    FROM orders
-    WHERE (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?1)
-      AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled', 'refunded', 'failed', 'rejected', 'expired')
-      AND LOWER(TRIM(COALESCE(payment_status, ''))) IN ('paid', 'partially_refunded')${dateClause}
-  `;
-  const statusOnlyScopedQuery = `
-    SELECT COUNT(*) as order_count, COALESCE(SUM(total), 0) as gross_sales
-    FROM orders
-    WHERE (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?1)
-      AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled', 'refunded', 'failed', 'rejected', 'expired')${dateClause}
-  `;
+
+  const queryParams = hasOrderLocationId
+    ? [locTenant, location.id, locationCode, ...dateParams]
+    : [locTenant, ...dateParams];
 
   let stats: { order_count: number; gross_sales: number } | null = null;
   try {
-    stats = await db.prepare(primaryQuery).bind(locTenant, ...dateParams).first<{ order_count: number; gross_sales: number }>();
-  } catch {
+    stats = await db
+      .prepare(primaryQuery)
+      .bind(...queryParams)
+      .first<{ order_count: number; gross_sales: number }>();
+  } catch (err) {
+    if (!/no such (column|table):/i.test(String(err))) {
+      log.error('metrics query failed', { message: err instanceof Error ? err.message : String(err) });
+      return c.json({ success: false, error: 'Failed to load location metrics' }, 500);
+    }
     try {
-      stats = await db.prepare(paidFallbackQuery).bind(locTenant, ...dateParams).first<{ order_count: number; gross_sales: number }>();
+      const dateClause = dateClauseAlias.replaceAll('o.created_at', 'created_at');
+      stats = await db
+        .prepare(
+          `SELECT COUNT(*) as order_count, COALESCE(SUM(total), 0) as gross_sales
+           FROM orders
+           WHERE (COALESCE(NULLIF(tenant_id, ''), 'default') = ?1 OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?1)
+             AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled', 'refunded', 'failed', 'rejected', 'expired')
+             AND LOWER(TRIM(COALESCE(payment_status, ''))) IN ('paid', 'partially_refunded')${dateClause}`
+        )
+        .bind(locTenant, ...dateParams)
+        .first<{ order_count: number; gross_sales: number }>();
     } catch {
-      try {
-        stats = await db.prepare(statusOnlyScopedQuery).bind(locTenant, ...dateParams).first<{ order_count: number; gross_sales: number }>();
-      } catch {
-        stats = { order_count: 0, gross_sales: 0 };
-      }
+      const dateClause = dateClauseAlias.replaceAll('o.created_at', 'created_at');
+      stats = await db
+        .prepare(
+          `SELECT COUNT(*) as order_count, COALESCE(SUM(total), 0) as gross_sales
+           FROM orders
+           WHERE (COALESCE(NULLIF(tenant_id, ''), 'default') = ?1 OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?1)
+             AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled', 'refunded', 'failed', 'rejected', 'expired')${dateClause}`
+        )
+        .bind(locTenant, ...dateParams)
+        .first<{ order_count: number; gross_sales: number }>();
     }
   }
   const grossSales = Number(stats?.gross_sales || 0);
@@ -406,17 +447,18 @@ franchiseRouter.patch('/locations/:id', requireAuth(['owner', 'admin']), async (
 
   // Add tenant predicate to UPDATE for defense-in-depth
   const tenantPredicate = targetTenant !== '*' ? ` AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?` : '';
+  const updateBindings = targetTenant !== '*' ? [...params, id, targetTenant] : [...params, id];
 
   try {
     try {
       await db
         .prepare(`UPDATE franchise_locations SET ${updates.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = ?${tenantPredicate}`)
-        .bind(...params, id, targetTenant)
+        .bind(...updateBindings)
         .run();
     } catch {
       await db
         .prepare(`UPDATE franchise_locations SET ${updates.join(', ')} WHERE id = ?${tenantPredicate}`)
-        .bind(...params, id, targetTenant)
+        .bind(...updateBindings)
         .run();
     }
     const updated = await db
@@ -449,16 +491,19 @@ franchiseRouter.delete('/locations/:id', requireAuth(['owner', 'admin']), async 
     return c.json({ success: false, error: 'Location not found' }, 404);
   }
 
+  const tenantPredicate = targetTenant !== '*' ? " AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?" : '';
+  const deleteBindings = targetTenant !== '*' ? [id, targetTenant] : [id];
+
   try {
     try {
       await db
-        .prepare("UPDATE franchise_locations SET status = 'closed', updated_at = CURRENT_TIMESTAMP WHERE id = ?" + (targetTenant !== '*' ? " AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?" : ""))
-        .bind(id, targetTenant)
+        .prepare(`UPDATE franchise_locations SET status = 'closed', updated_at = CURRENT_TIMESTAMP WHERE id = ?${tenantPredicate}`)
+        .bind(...deleteBindings)
         .run();
     } catch {
       await db
-        .prepare("UPDATE franchise_locations SET status = 'closed', updated_at = CURRENT_TIMESTAMP WHERE id = ?" + (targetTenant !== '*' ? " AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?" : ""))
-        .bind(id, targetTenant)
+        .prepare(`UPDATE franchise_locations SET status = 'closed' WHERE id = ?${tenantPredicate}`)
+        .bind(...deleteBindings)
         .run();
     }
     return c.json({ success: true, data: { id, status: 'closed' } });
@@ -561,12 +606,12 @@ franchiseRouter.get('/metrics', requireAuth(['owner', 'admin', 'manager', 'super
 
   const fallbackAggQuery = `
     SELECT COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') as tenant_key,
-           NULLIF(TRIM(location_id), '') as location_key,
+           NULL as location_key,
            COUNT(*) as order_count,
            COALESCE(SUM(total), 0) as gross_sales
     FROM orders
     WHERE LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled', 'refunded', 'failed', 'rejected', 'expired')${tenantFilterPlain}${dateClause}
-    GROUP BY tenant_key, location_key
+    GROUP BY tenant_key
   `;
 
   let aggRows: AggRow[] = [];
@@ -592,9 +637,17 @@ franchiseRouter.get('/metrics', requireAuth(['owner', 'admin', 'manager', 'super
       gross_sales: Number(row.gross_sales || 0),
     };
     if (locationKey) {
-      statsByLocation.set(`${tenantKey}:${locationKey}`, stats);
+      const prev = statsByLocation.get(`${tenantKey}:${locationKey}`);
+      statsByLocation.set(`${tenantKey}:${locationKey}`, {
+        order_count: (prev?.order_count || 0) + stats.order_count,
+        gross_sales: (prev?.gross_sales || 0) + stats.gross_sales,
+      });
     } else {
-      unassignedStatsByTenant.set(tenantKey, stats);
+      const prev = unassignedStatsByTenant.get(tenantKey);
+      unassignedStatsByTenant.set(tenantKey, {
+        order_count: (prev?.order_count || 0) + stats.order_count,
+        gross_sales: (prev?.gross_sales || 0) + stats.gross_sales,
+      });
     }
   }
 
@@ -606,18 +659,25 @@ franchiseRouter.get('/metrics', requireAuth(['owner', 'admin', 'manager', 'super
   const data = locations.map((location) => {
     const rawLocTenant = (typeof location.tenant_id === 'string' && location.tenant_id.trim()) || 'default';
     const locTenant = rawLocTenant === '*' || rawLocTenant.toLowerCase() === 'hq' ? 'default' : rawLocTenant;
-    const locationStats =
-      statsByLocation.get(`${locTenant}:${location.id}`) ??
-      statsByLocation.get(`${locTenant}:${location.code}`);
+    const byIdStats = statsByLocation.get(`${locTenant}:${location.id}`);
+    const byCodeStats =
+      location.code && location.code !== location.id
+        ? statsByLocation.get(`${locTenant}:${location.code}`)
+        : undefined;
     const tenantLocationCount = locations.filter((candidate) => {
-      const candidateTenant = (typeof candidate.tenant_id === 'string' && candidate.tenant_id.trim()) || 'default';
+      const candidateRaw = (typeof candidate.tenant_id === 'string' && candidate.tenant_id.trim()) || 'default';
+      const candidateTenant = candidateRaw === '*' || candidateRaw.toLowerCase() === 'hq' ? 'default' : candidateRaw;
       return candidateTenant === locTenant;
     }).length;
-    const rowStats = locationStats ??
-      (tenantLocationCount === 1 ? unassignedStatsByTenant.get(locTenant) : undefined) ??
-      { order_count: 0, gross_sales: 0 };
-    const grossSales = rowStats.gross_sales;
-    const orderCount = rowStats.order_count;
+    const unassignedStats = tenantLocationCount === 1 ? unassignedStatsByTenant.get(locTenant) : undefined;
+    const grossSales =
+      (byIdStats?.gross_sales || 0) +
+      (byCodeStats?.gross_sales || 0) +
+      (unassignedStats?.gross_sales || 0);
+    const orderCount =
+      (byIdStats?.order_count || 0) +
+      (byCodeStats?.order_count || 0) +
+      (unassignedStats?.order_count || 0);
     const rawRoyalty = location.royalty_percentage;
     const royaltyPercentage =
       rawRoyalty !== null && rawRoyalty !== undefined && Number.isFinite(Number(rawRoyalty))

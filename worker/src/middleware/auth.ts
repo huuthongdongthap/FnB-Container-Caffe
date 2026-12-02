@@ -61,14 +61,16 @@ const DEFAULT_AUTHENTICATED_ROLES = [
   'customer', 'user', 'staff', 'waiter', 'phuc_vu', 'manager', 'supervisor', 'owner', 'admin', 'cashier', 'kitchen', 'barista', 'chef', 'bep', 'shipper', 'rider',
 ];
 export function requireAuth(allowedRoles: string[] = DEFAULT_AUTHENTICATED_ROLES): import('hono').MiddlewareHandler<{ Bindings: Env }> {
+  const normalizedAllowed = allowedRoles.map((r) => r.trim().toLowerCase());
   return async (c, next) => {
     const env = c.env as Env;
-    const isProd = env?.ENVIRONMENT === 'production' || (env as Record<string, unknown>)?.NODE_ENV === 'production';
-    const allowTestHarness = !isProd &&
+    const envName = String(env?.ENVIRONMENT || (env as Record<string, unknown>)?.NODE_ENV || '').trim().toLowerCase();
+    const isLocalTestEnv = envName === 'test' || envName === 'development';
+    const allowTestHarness = isLocalTestEnv &&
       (env as Record<string, unknown>)?.ALLOW_PLAYWRIGHT_TEST_HEADER === 'true';
     const testHeader = (typeof c?.req?.header === 'function' ? c.req.header('x-playwright-test') : null)
       ?? (c?.req?.raw?.headers?.get?.('x-playwright-test') ?? null);
-    const isPlaywright = allowTestHarness && testHeader === 'true' && allowedRoles.includes('staff');
+    const isPlaywright = allowTestHarness && testHeader === 'true' && normalizedAllowed.includes('staff');
 
     if (isPlaywright) {
       c.set('user', {
@@ -89,7 +91,7 @@ export function requireAuth(allowedRoles: string[] = DEFAULT_AUTHENTICATED_ROLES
       if (!session) return c.json({ success: false, error: 'Unauthorized — vui lòng đăng nhập' }, 401);
       if ('blocked' in session) return c.json({ success: false, error: session.blocked }, 403);
       const user = toUser(session.payload);
-      if (!hasAllowedRole(user.role, allowedRoles)) return c.json({ success: false, error: 'Không đủ quyền truy cập' }, 403);
+      if (!hasAllowedRole(user.role, normalizedAllowed)) return c.json({ success: false, error: 'Không đủ quyền truy cập' }, 403);
       c.set('user', user);
       if (user.tier) c.set('userTier', user.tier);
       authenticatedUser = user;

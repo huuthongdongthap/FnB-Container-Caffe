@@ -44,7 +44,7 @@ describe('getHealth', () => {
     expect(result.error).toBeUndefined();
   });
 
-  it('returns d1: error and status degraded when D1 throws', async() => {
+  it('returns d1: error and status unhealthy when D1 throws', async() => {
     const mockDb = {
       prepare: vi.fn().mockReturnValue({
         first: vi.fn().mockRejectedValue(new Error('DB connection failed'))
@@ -57,7 +57,7 @@ describe('getHealth', () => {
 
     const result = await getHealth(env, true);
 
-    expect(result.status).toBe('degraded');
+    expect(result.status).toBe('unhealthy');
     expect(result.d1).toBe('error');
     expect(result.error).toBe('DB connection failed');
   });
@@ -99,7 +99,7 @@ describe('getHealth', () => {
 
     const result = await getHealth(env, true);
     expect(result.readiness).toBe(false);
-    expect(result.status).toBe('degraded');
+    expect(result.status).toBe('unhealthy');
   });
 
   it('sanitizes error message in production environment to prevent internal leakage', async () => {
@@ -114,7 +114,7 @@ describe('getHealth', () => {
     const env = { ...createMockEnv(), AURA_DB: mockDb, ENVIRONMENT: 'production' } as unknown as Parameters<typeof getHealth>[0];
 
     const result = await getHealth(env, true);
-    expect(result.status).toBe('degraded');
+    expect(result.status).toBe('unhealthy');
     expect(result.d1).toBe('error');
     expect(result.error).toBe('Database connectivity probe failed');
     expect(result.dependencies?.d1_database.error).toBe('d1_database connectivity probe failed');
