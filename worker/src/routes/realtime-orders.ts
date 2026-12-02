@@ -360,6 +360,7 @@ export async function handleRealtimeChannel(c: Context) {
       const headers = new Headers(c.req.raw.headers);
       if (tenantId) headers.set('X-Tenant-ID', tenantId);
       headers.set('X-Realtime-Audience', audience);
+      headers.set('X-Realtime-Role', actorRole || 'guest');
       if (audience === 'guest') {
         headers.set('X-Realtime-Order-ID', rawOrderId);
       }

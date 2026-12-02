@@ -317,8 +317,9 @@ birthdayRouter.get(
       lateWindowDays: Number(parsed.lateWindowDays ?? DEFAULT_BIRTHDAY_CONFIG.lateWindowDays),
       autoSendEnabled: typeof parsed.autoSendEnabled === 'boolean' ? parsed.autoSendEnabled : DEFAULT_BIRTHDAY_CONFIG.autoSendEnabled,
     });
-  } catch {
-    return c.json(DEFAULT_BIRTHDAY_CONFIG);
+  } catch (err: unknown) {
+    console.error('[birthday] Failed to load birthday config:', err instanceof Error ? err.message : String(err));
+    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
   }
 });
 

@@ -53,14 +53,22 @@ function isFreshTiWebhookTimestamp(
   return Math.abs(nowSeconds - tsSeconds) <= WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS;
 }
 
-async function isDuplicateTiWebhookReplay(
+async function checkTiWebhookReplay(
   env: Env | undefined,
   rawBody: string,
-): Promise<boolean> {
+): Promise<{ status: 'ok' | 'duplicate' | 'unavailable' }> {
   const kv = (env?.AUTH_KV ?? (env as unknown as Record<string, unknown>)?.AURA_KV) as
     | import('@cloudflare/workers-types').KVNamespace
     | undefined;
-  if (!kv || typeof kv.get !== 'function') return false;
+  const envName = String(
+    (env as unknown as Record<string, unknown>)?.ENVIRONMENT ??
+      (env as unknown as Record<string, unknown>)?.NODE_ENV ??
+      ''
+  ).trim().toLowerCase();
+  const isDevOrTest = envName === 'development' || envName === 'test';
+  if (!kv || typeof kv.get !== 'function') {
+    return { status: isDevOrTest ? 'ok' : 'unavailable' };
+  }
   // Derive replay key strictly from HMAC-authenticated body bytes; unsigned timestamp headers cannot salt a bypass.
   const input = new TextEncoder().encode(rawBody);
   const digest = await crypto.subtle.digest('SHA-256', input);
@@ -68,12 +76,16 @@ async function isDuplicateTiWebhookReplay(
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
   const replayKey = `webhook:replay:tastyigniter:${hex}`;
-  const existing = await kv.get(replayKey).catch(() => null);
-  if (existing) return true;
-  if (typeof kv.put === 'function') {
-    await kv.put(replayKey, '1', { expirationTtl: WEBHOOK_REPLAY_TTL_SECONDS }).catch(() => {});
+  try {
+    const existing = await kv.get(replayKey);
+    if (existing) return { status: 'duplicate' };
+    if (typeof kv.put === 'function') {
+      await kv.put(replayKey, '1', { expirationTtl: WEBHOOK_REPLAY_TTL_SECONDS });
+    }
+    return { status: 'ok' };
+  } catch {
+    return { status: 'unavailable' };
   }
-  return false;
 }
 
 export function hasCrossTenantOverride(c: {
@@ -209,26 +221,30 @@ const SyncOrderSchema = z.object({
 export function createTIRoutes() {
   const app = new Hono<{ Bindings: Env }>();
 
-  // Middleware: owner, admin, manager, supervisor, staff only
+  // Middleware: owner, admin, manager only for sync triggers; staff can read menu
   const baseAllow = requireAuth(['owner', 'admin', 'manager', 'supervisor', 'staff']);
-  const allow: MiddlewareHandler<{ Bindings: Env }> = async (c, next) => {
-    let crossTenant = false;
-    const authRes = await baseAllow(c, async () => {
-      if (hasCrossTenantOverride(c as unknown as Parameters<typeof hasCrossTenantOverride>[0])) {
-        crossTenant = true;
-        return;
+  const baseAllowManager = requireAuth(['owner', 'admin', 'manager']);
+  const wrapWithCrossTenantCheck = (authMw: MiddlewareHandler<{ Bindings: Env }>): MiddlewareHandler<{ Bindings: Env }> =>
+    async (c, next) => {
+      let crossTenant = false;
+      const authRes = await authMw(c, async () => {
+        if (hasCrossTenantOverride(c as unknown as Parameters<typeof hasCrossTenantOverride>[0])) {
+          crossTenant = true;
+          return;
+        }
+        await next();
+      });
+      if (crossTenant) {
+        return c.json({ error: 'Cross-tenant access denied', mock: false }, 403);
       }
-      await next();
-    });
-    if (crossTenant) {
-      return c.json({ error: 'Cross-tenant access denied', mock: false }, 403);
-    }
-    return authRes;
-  };
+      return authRes;
+    };
+  const allow = wrapWithCrossTenantCheck(baseAllow);
+  const allowManager = wrapWithCrossTenantCheck(baseAllowManager);
 
   // POST /api/integrations/tastyigniter/sync/menu
   // Pull menu from TI and cache locally (fire-and-forget).
-  app.post('/sync/menu', allow, async(c) => {
+  app.post('/sync/menu', allowManager, async(c) => {
     try {
       const tenantId = resolveTiTenant(c);
       let execCtx: ExecutionContext | undefined;
@@ -389,8 +405,12 @@ export function createTIRoutes() {
       if (requestedTenant && requestedTenant !== configuredWebhookTenant) {
         return c.json({ error: 'Cross-tenant webhook target denied' }, 403);
       }
-      if (await isDuplicateTiWebhookReplay(c.env, rawBody)) {
+      const replayCheck = await checkTiWebhookReplay(c.env, rawBody);
+      if (replayCheck.status === 'duplicate') {
         return c.json({ success: false, error: 'Duplicate webhook replay detected' }, 409);
+      }
+      if (replayCheck.status === 'unavailable') {
+        return c.json({ success: false, error: 'Webhook replay store unavailable' }, 503);
       }
       const explicitTenant = configuredWebhookTenant;
       const result = await processTIWebhook(c.env as Record<string, unknown>, body, explicitTenant);

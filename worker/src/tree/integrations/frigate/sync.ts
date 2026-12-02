@@ -50,7 +50,7 @@ export function matchesFrigateTenant(
  */
 export async function syncFrigateEvents(
   env: FrigateSyncEnv,
-  opts?: { camera?: string; limit?: number; tenantId?: string },
+  opts?: { camera?: string; limit?: number; tenantId?: string; allowedCameras?: string[] },
   ctx?: ExecutionContext
 ): Promise<{ ok: boolean; mock?: boolean; synced?: number; reason?: string }> {
   const client = createFrigateClient(env);
@@ -61,6 +61,7 @@ export async function syncFrigateEvents(
 
   const limit = Math.min(opts?.limit ?? 50, 500);
   const camera = opts?.camera;
+  const allowedCameraSet = opts?.allowedCameras ? new Set(opts.allowedCameras) : null;
   const db = (env.AURA_DB ?? env.DB) as import('@cloudflare/workers-types').D1Database | undefined;
 
   const promise = (async() => {
@@ -77,6 +78,9 @@ export async function syncFrigateEvents(
       const rawTenant = opts?.tenantId ? opts.tenantId.trim() : '';
       const effectiveTenant = rawTenant && rawTenant !== '*' && rawTenant.toLowerCase() !== 'hq' ? rawTenant : 'default';
       for (const evt of events) {
+        if (allowedCameraSet && !allowedCameraSet.has(evt.camera)) {
+          continue;
+        }
         let changes = 0;
         try {
           const res = await db

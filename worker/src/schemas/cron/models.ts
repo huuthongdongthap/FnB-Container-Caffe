@@ -5,8 +5,34 @@ import { PaginationMetaSchema, DateTimeSchema, ReferenceSchema } from '../common
  * Cron job / Scheduled task schemas
  */
 
+const CRON_PRESETS = new Set([
+  '@annually',
+  '@yearly',
+  '@monthly',
+  '@weekly',
+  '@daily',
+  '@hourly',
+]);
+
+const CRON_FIELD_TOKEN_RE = /^(?:\*(?:\/[1-9]\d{0,2})?|\d{1,2}(?:-\d{1,2})?(?:\/[1-9]\d{0,2})?)$/;
+
+export function isValidCronExpression(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 128) return false;
+  if (CRON_PRESETS.has(trimmed)) return true;
+  const parts = trimmed.split(/\s+/);
+  if (parts.length !== 5) return false;
+  return parts.every((part) => {
+    const segments = part.split(',');
+    if (segments.length === 0 || segments.length > 32) return false;
+    return segments.every((seg) => CRON_FIELD_TOKEN_RE.test(seg));
+  });
+}
+
 export const CronJobScheduleSchema = z.object({
-  cronExpression: z.string().regex(/^(@(annually|yearly|monthly|weekly|daily|hourly)|(\*|(\d+,?)+) (\*|(\d+,?)+) (\*|(\d+,?)+) (\*|(\d+,?)+) (\*|(\d+,?)+))$/),
+  cronExpression: z.string().refine(isValidCronExpression, {
+    message: 'Invalid cron expression (expected preset or 5-field cron)',
+  }),
   timezone: z.string().default('Asia/Ho_Chi_Minh'),
   startAt: z.string().datetime().optional(),
   endAt: z.string().datetime().optional(),
@@ -50,8 +76,16 @@ export const CronJobCreateSchema = z.object({
 export const CronJobUpdateSchema = z.object({
   name: z.string().min(1).max(100).optional(),
   description: z.string().max(500).optional(),
+  cronExpression: z.string().refine(isValidCronExpression, {
+    message: 'Invalid cron expression (expected preset or 5-field cron)',
+  }).optional(),
+  handler: z.string().optional(),
+  timeoutSeconds: z.number().int().positive().max(3600).optional(),
+  maxRetries: z.number().int().min(0).max(10).optional(),
+  retryDelaySeconds: z.number().int().min(0).max(3600).optional(),
+  locationId: z.string().optional(),
   schedule: CronJobScheduleSchema.optional(),
-  payload: CronJobPayloadSchema.optional(),
+  payload: z.union([CronJobPayloadSchema, z.record(z.string(), z.unknown())]).optional(),
   isActive: z.boolean().optional(),
   locationIds: z.array(z.string().uuid()).max(100).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),

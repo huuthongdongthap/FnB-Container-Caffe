@@ -315,7 +315,7 @@ describe('Phase 66 Security & Multi-Tenant Suite (BM1..BM4)', () => {
           },
           body: payloadStr,
         }),
-        { AURA_DB: db, ENVIRONMENT: 'production', ERPNEXT_WEBHOOK_SECRET: 'pos-secret-123', PILOT_TENANT_ID: 'tenant_a' }
+        { AURA_DB: db, AUTH_KV: kv, ENVIRONMENT: 'production', ERPNEXT_WEBHOOK_SECRET: 'pos-secret-123', PILOT_TENANT_ID: 'tenant_a' }
       );
       expect(okWebhookRes.status).toBe(200);
       const logRow = sqlite

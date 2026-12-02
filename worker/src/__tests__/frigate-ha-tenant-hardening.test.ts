@@ -110,6 +110,8 @@ function frigateApp(db: D1Database, extraEnv: Record<string, unknown> = {}) {
 }
 
 const LIVE_FRIGATE = { FRIGATE_SYNC_ENABLED: 'true', FRIGATE_URL: 'https://frigate.local' };
+const ALLOW_STORE_A_CAM = { FRIGATE_TENANT_CAMERAS: JSON.stringify({ 'store-a': ['cam_a'] }) };
+const ALLOW_DEFAULT_CAM = { FRIGATE_TENANT_CAMERAS: JSON.stringify({ default: ['cam_a'] }) };
 
 function snapshotFetch() {
   return vi.fn(async (_url: string, init?: RequestInit) =>
@@ -134,7 +136,7 @@ describe('Frigate snapshot tenant ownership fails closed', () => {
     const sqlite = newSqlite(USERS_DDL, FRIGATE_DDL);
     sqlite.exec(OWNED_CAMERA_ROW);
     vi.stubGlobal('fetch', snapshotFetch());
-    const res = await snapshot(frigateApp(createD1(sqlite), LIVE_FRIGATE), await sessionToken('staff_a', 'staff', 'store-a'));
+    const res = await snapshot(frigateApp(createD1(sqlite), { ...LIVE_FRIGATE, ...ALLOW_STORE_A_CAM }), await sessionToken('staff_a', 'staff', 'store-a'));
     expect(res.status).toBe(200);
     expect(res.headers.get('Content-Type')).toBe('image/jpeg');
   });
@@ -176,7 +178,7 @@ describe('Frigate snapshot tenant ownership fails closed', () => {
     const sqlite = newSqlite(USERS_DDL, FRIGATE_DDL);
     sqlite.exec("INSERT INTO frigate_events (id, camera, label, tenant_id) VALUES ('e1', 'cam_a', 'person', '  ')");
     vi.stubGlobal('fetch', snapshotFetch());
-    const app = frigateApp(createD1(sqlite), LIVE_FRIGATE);
+    const app = frigateApp(createD1(sqlite), { ...LIVE_FRIGATE, ...ALLOW_DEFAULT_CAM });
     expect((await snapshot(app, await sessionToken('staff_def', 'staff', 'default'))).status).toBe(200);
     expect((await snapshot(app, await sessionToken('staff_a', 'staff', 'store-a'))).status).toBe(403);
   });
@@ -191,7 +193,7 @@ describe('Frigate snapshot tenant ownership fails closed', () => {
   it('still returns the static mock response for an owned camera when Frigate is unconfigured', async () => {
     const sqlite = newSqlite(USERS_DDL, FRIGATE_DDL);
     sqlite.exec(OWNED_CAMERA_ROW);
-    const res = await snapshot(frigateApp(createD1(sqlite)), await sessionToken('staff_a', 'staff', 'store-a'));
+    const res = await snapshot(frigateApp(createD1(sqlite), ALLOW_STORE_A_CAM), await sessionToken('staff_a', 'staff', 'store-a'));
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ mock: true });
   });
@@ -206,7 +208,7 @@ describe('Frigate snapshot tenant ownership fails closed', () => {
     function ownedApp() {
       const sqlite = newSqlite(USERS_DDL, FRIGATE_DDL);
       sqlite.exec(OWNED_CAMERA_ROW);
-      return frigateApp(createD1(sqlite), LIVE_FRIGATE);
+      return frigateApp(createD1(sqlite), { ...LIVE_FRIGATE, ...ALLOW_STORE_A_CAM });
     }
 
     it('returns 504 when the availability probe times out and bounds the request with a signal', async () => {
@@ -353,7 +355,7 @@ describe('Home Assistant webhook tenant isolation', () => {
   it('returns 200 success:true for an owned entity update', async () => {
     const sqlite = newSqlite(HA_DDL);
     sqlite.exec("INSERT INTO ha_device_states (entity_id, state, tenant_id) VALUES ('light.patio', 'off', 'store-a')");
-    const res = await webhook(haApp(createD1(sqlite)), { entity_id: 'light.patio', state: 'on' }, { 'x-tenant-id': 'store-a' });
+    const res = await webhook(haApp(createD1(sqlite), { HA_WEBHOOK_TENANT: 'store-a' }), { entity_id: 'light.patio', state: 'on' });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ success: true, action_taken: 'device_updated:light.patio' });
     expect(deviceRow(sqlite, 'light.patio')).toEqual({ state: 'on', tenant_id: 'store-a' });
@@ -400,7 +402,7 @@ describe('Home Assistant webhook tenant isolation', () => {
     expect(result).toEqual({ success: false, action_taken: 'tenant_lookup_failed:light.patio' });
     expect(deviceRow(sqlite, 'light.patio')).toEqual({ state: 'off', tenant_id: 'store-b' });
 
-    const res = await webhook(haApp(db), { entity_id: 'light.patio', state: 'on' }, { 'x-tenant-id': 'store-a' });
+    const res = await webhook(haApp(db, { HA_WEBHOOK_TENANT: 'store-a' }), { entity_id: 'light.patio', state: 'on' });
     expect(res.status).toBe(503);
     expect(((await res.json()) as { success: boolean }).success).toBe(false);
   });

@@ -3,6 +3,7 @@
  * Invoice creation, VAT submission, retry.
  */
 
+import { z } from 'zod';
 import {
   createErpnextAccountingClient,
   createErpnextAccountingClientWithKv,
@@ -11,6 +12,41 @@ import {
 import { createLogger } from '../middleware/logger';
 
 const log = createLogger({ route: 'erpnext-invoices' });
+
+const createInvoiceBodySchema = z.object({
+  id: z.string().trim().min(1, 'order id required').max(128),
+  items: z.array(z.record(z.string(), z.unknown())).optional(),
+  total: z.number().finite().nonnegative().optional(),
+  discount: z.number().finite().nonnegative().optional(),
+  discount_amount: z.number().finite().nonnegative().optional(),
+  customer_name: z.string().max(200).optional(),
+  customer_phone: z.string().max(40).optional(),
+  customer_id: z.string().max(128).optional(),
+  status: z.string().max(64).optional(),
+  payment_status: z.string().max(64).optional(),
+});
+
+const updateVatBodySchema = z.object({
+  success: z.boolean(),
+  invoice_number: z.string().trim().min(1).max(128).optional(),
+});
+
+async function resolveAccountingClientForTenant(
+  env: InvoiceEnv,
+  targetTenant: string,
+) {
+  const normalized = targetTenant && targetTenant.trim() && targetTenant.trim() !== '*'
+    ? targetTenant.trim()
+    : 'default';
+  const isNonDefaultTenant = normalized !== 'default';
+  const envForKv = isNonDefaultTenant
+    ? { ...env, ERPNEXT_URL: undefined, ERPNEXT_API_KEY: undefined, ERPNEXT_API_SECRET: undefined }
+    : env;
+  return env.AUTH_KV && typeof createErpnextAccountingClientWithKv === 'function'
+    ? (await createErpnextAccountingClientWithKv(envForKv, normalized)) ??
+      (isNonDefaultTenant ? null : createErpnextAccountingClient(env))
+    : (isNonDefaultTenant ? null : createErpnextAccountingClient(env));
+}
 
 export interface InvoiceEnv {
   AURA_DB?: D1Database;
@@ -284,23 +320,19 @@ export async function handleErpnextInvoicesRequest(
     });
 
   try {
-    const isNonDefaultTenant = Boolean(tenantId && tenantId !== 'default' && tenantId !== '*');
-    const envForKv = isNonDefaultTenant
-      ? { ...env, ERPNEXT_URL: undefined, ERPNEXT_API_KEY: undefined, ERPNEXT_API_SECRET: undefined }
-      : env;
-    const accountingClient =
-      env.AUTH_KV && typeof createErpnextAccountingClientWithKv === 'function'
-        ? (await createErpnextAccountingClientWithKv(envForKv, tenantId)) ??
-          (isNonDefaultTenant ? null : createErpnextAccountingClient(env))
-        : (isNonDefaultTenant ? null : createErpnextAccountingClient(env));
-
     // POST /api/erpnext-invoices/create — create invoice from order
     if (method === 'POST' && path === '/create') {
-      const body = await request.json() as OrderInput;
-
-      if (!body.id) {
-        return json({ success: false, error: 'order id required' }, 400);
+      let rawBody: unknown;
+      try {
+        rawBody = await request.json();
+      } catch {
+        return json({ success: false, error: 'Invalid JSON body' }, 400);
       }
+      const parsedBody = createInvoiceBodySchema.safeParse(rawBody);
+      if (!parsedBody.success) {
+        return json({ success: false, error: parsedBody.error.issues[0]?.message || 'Invalid invoice payload' }, 400);
+      }
+      const body = parsedBody.data as unknown as OrderInput;
 
       const { allowed, orderRow } = await loadOrderForInvoice(env.AURA_DB, body.id, tenantId);
       if (!allowed) {
@@ -326,20 +358,23 @@ export async function handleErpnextInvoicesRequest(
         return json({ success: false, error: 'Cannot invoice an unpaid or pending order' }, 409);
       }
 
-      if (!accountingClient) {
-        return json({ success: false, error: 'ERPNext accounting not configured' }, 503);
-      }
-
-      const authoritativeOrder = mergeAuthoritativeOrder(body, orderRow);
       const rawOrderTenant = typeof orderRow?.tenant_id === 'string' && orderRow.tenant_id.trim()
         ? orderRow.tenant_id.trim()
         : '';
       const effectiveTenant = tenantId && tenantId !== '*'
         ? tenantId
         : (rawOrderTenant && rawOrderTenant !== '*' ? rawOrderTenant : 'default');
-      const result = await accountingClient.processOrderToInvoice(authoritativeOrder, env, effectiveTenant);
+      const orderAccountingClient = await resolveAccountingClientForTenant(env, effectiveTenant);
+      if (!orderAccountingClient) {
+        return json({ success: false, error: 'ERPNext accounting not configured' }, 503);
+      }
+
+      const authoritativeOrder = mergeAuthoritativeOrder(body, orderRow);
+      const result = await orderAccountingClient.processOrderToInvoice(authoritativeOrder, env, effectiveTenant);
       return json({ success: true, data: result }, 201);
     }
+
+    const accountingClient = await resolveAccountingClientForTenant(env, tenantId);
 
     // GET /api/erpnext-invoices/list — list all invoice mappings
     if (method === 'GET' && path === '/list') {
@@ -466,9 +501,14 @@ export async function handleErpnextInvoicesRequest(
               ? (loaded.orderRow.tenant_id as string).trim()
               : 'default';
           const effectiveTenant = tenantId && tenantId !== '*' ? tenantId : rawRowTenant;
+          const rowClient = await resolveAccountingClientForTenant(env, effectiveTenant);
+          if (!rowClient) {
+            failed.push({ orderId: row.local_id, error: 'ERPNext accounting not configured for tenant' });
+            continue;
+          }
           const baseOrder: OrderInput = { id: row.local_id, items: [] };
           const order = mergeAuthoritativeOrder(baseOrder, loaded.orderRow);
-          await accountingClient.processOrderToInvoice(order, env, effectiveTenant);
+          await rowClient.processOrderToInvoice(order, env, effectiveTenant);
           retried.push(row.local_id);
         } catch (e: unknown) {
           log.error('erpnext_invoice_retry_failed', { orderId: row.local_id, error: e instanceof Error ? e.message : String(e) });
@@ -500,8 +540,17 @@ export async function handleErpnextInvoicesRequest(
         return json({ success: false, error: 'Invoice not found' }, 404);
       }
       if (!accountingClient) return json({ success: false, error: 'ERPNext accounting not configured' }, 503);
-      const body = await request.json() as { success: boolean; invoice_number?: string };
-      await accountingClient.updateInvoiceVAT(invoiceId, body);
+      let rawBody: unknown;
+      try {
+        rawBody = await request.json();
+      } catch {
+        return json({ success: false, error: 'Invalid JSON body' }, 400);
+      }
+      const parsedVat = updateVatBodySchema.safeParse(rawBody);
+      if (!parsedVat.success) {
+        return json({ success: false, error: parsedVat.error.issues[0]?.message || 'Invalid VAT payload' }, 400);
+      }
+      await accountingClient.updateInvoiceVAT(invoiceId, parsedVat.data);
       return json({ success: true, message: 'VAT status updated' });
     }
 

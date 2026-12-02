@@ -217,10 +217,55 @@ export async function listInvoices(c: Context<{ Bindings: Env }>) {
   return c.json({ success: true, data: filtered });
 }
 
+const PROCESSING_TIMEOUT_MS = 15 * 60 * 1000;
+
+function isStaleProcessingInvoice(updatedAt: unknown): boolean {
+  if (typeof updatedAt !== 'string' || !updatedAt.trim()) return true;
+  const parsed = Date.parse(updatedAt.includes('T') ? updatedAt : `${updatedAt.replace(' ', 'T')}Z`);
+  if (!Number.isFinite(parsed)) return true;
+  return Date.now() - parsed >= PROCESSING_TIMEOUT_MS;
+}
+
 export async function payInvoice(c: Context<{ Bindings: Env }>) {
   const adminErr = await requireAdmin(c);
+  let isAdminCaller = !adminErr;
+  let selfServiceUser: { id?: string; sub?: string; customerId?: string; email?: string; role?: string; tenantId?: string; tenant_id?: string } | undefined;
+
   if (adminErr) {
-    return adminErr;
+    if (adminErr.status === 401) {
+      return adminErr;
+    }
+    const authHeader = c.req.header('Authorization') || c.req.header('authorization');
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return adminErr;
+    }
+    const token = authHeader.substring(7).trim();
+    const jwtSecret = resolveJwtSecret(c.env);
+    let payload: JwtPayload | null = null;
+    try {
+      payload = (await verifyJWT(token, c.env?.JWT_SECRET)) as JwtPayload | null;
+    } catch {
+      payload = null;
+    }
+    if (!payload && jwtSecret) {
+      try {
+        payload = (await verify(token, jwtSecret, 'HS256')) as unknown as JwtPayload;
+      } catch {
+        payload = null;
+      }
+    }
+    if (!payload) {
+      return c.json({ success: false, error: 'Token không hợp lệ' }, 401);
+    }
+    selfServiceUser = payload as unknown as {
+      id?: string;
+      sub?: string;
+      customerId?: string;
+      email?: string;
+      role?: string;
+      tenantId?: string;
+      tenant_id?: string;
+    };
   }
 
   const db = c.env.AURA_DB;
@@ -261,10 +306,23 @@ export async function payInvoice(c: Context<{ Bindings: Env }>) {
   } else if (!matchesTenantRow(invRecord, tenantId)) {
     return c.json({ success: false, error: 'Invoice not found' }, 404);
   }
+  if (!isAdminCaller) {
+    const callerId = String(selfServiceUser?.customerId || selfServiceUser?.id || selfServiceUser?.sub || '').trim();
+    const callerEmail = String(selfServiceUser?.email || '').trim().toLowerCase();
+    const rowCustId = String(parentSubMap?.customer_id || invRecord.customer_id || '').trim();
+    const rowEmail = String(parentSubMap?.customer_email || invRecord.customer_email || '').trim().toLowerCase();
+    const ownsById = Boolean(callerId && rowCustId && rowCustId === callerId);
+    const ownsByEmail = Boolean(!rowCustId && callerEmail && rowEmail && rowEmail === callerEmail);
+    if (!ownsById && !ownsByEmail) {
+      return c.json({ success: false, error: 'Forbidden — not invoice owner' }, 403);
+    }
+  }
   const normalizedStatus = String(invoice.status || '').trim().toLowerCase();
-  if (normalizedStatus === 'processing') {
+  const isStaleProcessing = normalizedStatus === 'processing' && isStaleProcessingInvoice(invRecord.updated_at);
+  if (normalizedStatus === 'processing' && !isStaleProcessing) {
     return c.json({ success: false, error: 'Invoice payment is already processing' }, 409);
   }
+  const staleCutoffIso = new Date(Date.now() - PROCESSING_TIMEOUT_MS).toISOString();
   if (normalizedStatus === 'canceled') {
     return c.json({ success: false, error: 'Invoice is cancelled' }, 400);
   }
@@ -369,15 +427,15 @@ export async function payInvoice(c: Context<{ Bindings: Env }>) {
     let payosUpdateRes: { meta?: { changes?: number } } | undefined;
     try {
       payosUpdateRes = await db.prepare(
-        "UPDATE subscription_invoices SET status = 'processing', payment_method = 'payos', payment_ref = ?, updated_at = ? WHERE id = ? AND COALESCE(LOWER(TRIM(status)), 'pending') NOT IN ('paid', 'manual', 'cancelled', 'canceled', 'processing') AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') IN (?, ?))"
-      ).bind(paymentRef, updatedAt, invoiceId, tenantId, tenantId, parentSubTenant).run();
+        "UPDATE subscription_invoices SET status = 'processing', payment_method = 'payos', payment_ref = ?, updated_at = ? WHERE id = ? AND (COALESCE(LOWER(TRIM(status)), 'pending') NOT IN ('paid', 'manual', 'cancelled', 'canceled', 'processing') OR (LOWER(TRIM(status)) = 'processing' AND (updated_at IS NULL OR updated_at <= ?))) AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') IN (?, ?))"
+      ).bind(paymentRef, updatedAt, invoiceId, staleCutoffIso, tenantId, tenantId, parentSubTenant).run();
     } catch (err) {
       if (tenantId !== 'default' && tenantId !== '*') {
         return c.json({ success: false, error: 'Tenant-scoped invoice payment update failed', detail: (err as Error).message }, 500);
       }
       payosUpdateRes = await db.prepare(
-        "UPDATE subscription_invoices SET status = 'processing', payment_method = 'payos', payment_ref = ?, updated_at = ? WHERE id = ? AND COALESCE(LOWER(TRIM(status)), 'pending') NOT IN ('paid', 'manual', 'cancelled', 'canceled', 'processing')"
-      ).bind(paymentRef, updatedAt, invoiceId).run();
+        "UPDATE subscription_invoices SET status = 'processing', payment_method = 'payos', payment_ref = ?, updated_at = ? WHERE id = ? AND (COALESCE(LOWER(TRIM(status)), 'pending') NOT IN ('paid', 'manual', 'cancelled', 'canceled', 'processing') OR (LOWER(TRIM(status)) = 'processing' AND (updated_at IS NULL OR updated_at <= ?)))"
+      ).bind(paymentRef, updatedAt, invoiceId, staleCutoffIso).run();
     }
     if (payosUpdateRes?.meta && payosUpdateRes.meta.changes === 0) {
       return c.json({ success: false, error: 'Invoice state changed concurrently' }, 409);
@@ -410,15 +468,15 @@ export async function payInvoice(c: Context<{ Bindings: Env }>) {
     let res: { meta?: { changes?: number } } | undefined;
     try {
       res = await db.prepare(
-        "UPDATE subscription_invoices SET status = 'processing', payment_method = 'nowpayments', payment_ref = ?, updated_at = ? WHERE id = ? AND COALESCE(LOWER(TRIM(status)), 'pending') NOT IN ('paid', 'manual', 'cancelled', 'canceled', 'processing') AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') IN (?, ?))"
-      ).bind(npResult.paymentRef, updatedAt, invoiceId, tenantId, tenantId, parentSubTenant).run();
+        "UPDATE subscription_invoices SET status = 'processing', payment_method = 'nowpayments', payment_ref = ?, updated_at = ? WHERE id = ? AND (COALESCE(LOWER(TRIM(status)), 'pending') NOT IN ('paid', 'manual', 'cancelled', 'canceled', 'processing') OR (LOWER(TRIM(status)) = 'processing' AND (updated_at IS NULL OR updated_at <= ?))) AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') IN (?, ?))"
+      ).bind(npResult.paymentRef, updatedAt, invoiceId, staleCutoffIso, tenantId, tenantId, parentSubTenant).run();
     } catch (err) {
       if (tenantId !== 'default' && tenantId !== '*') {
         return c.json({ success: false, error: 'Tenant-scoped invoice payment update failed', detail: (err as Error).message }, 500);
       }
       res = await db.prepare(
-        "UPDATE subscription_invoices SET status = 'processing', payment_method = 'nowpayments', payment_ref = ?, updated_at = ? WHERE id = ? AND COALESCE(LOWER(TRIM(status)), 'pending') NOT IN ('paid', 'manual', 'cancelled', 'canceled', 'processing')"
-      ).bind(npResult.paymentRef, updatedAt, invoiceId).run();
+        "UPDATE subscription_invoices SET status = 'processing', payment_method = 'nowpayments', payment_ref = ?, updated_at = ? WHERE id = ? AND (COALESCE(LOWER(TRIM(status)), 'pending') NOT IN ('paid', 'manual', 'cancelled', 'canceled', 'processing') OR (LOWER(TRIM(status)) = 'processing' AND (updated_at IS NULL OR updated_at <= ?)))"
+      ).bind(npResult.paymentRef, updatedAt, invoiceId, staleCutoffIso).run();
     }
     if (res?.meta && res.meta.changes === 0) {
       return c.json({ success: false, error: 'Invoice state changed concurrently' }, 409);

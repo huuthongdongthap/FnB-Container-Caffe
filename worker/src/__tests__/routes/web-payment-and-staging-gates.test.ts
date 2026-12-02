@@ -732,10 +732,10 @@ exit 0
         required: true,
         blocking: true,
         activationStatus: 'active',
-        forwardCount: 76,
-        downCount: 76,
+        forwardCount: 77,
+        downCount: 77,
         missingDownCount: 0,
-        safeReversibleCount: 76,
+        safeReversibleCount: 77,
         unsafeDownCount: 0,
         fileCoverageComplete: true,
         safeReversibilityComplete: true,
@@ -788,7 +788,7 @@ exit 0
       'Static rollback preflight passed (evidence=static_script_inspection, runtimeVerified=false: pages=static_command_detected, worker=static_command_detected, d1=static_command_detected; runtime rollback execution not verified by static gate)'
     );
     expect(gate3.detail).toContain(
-      'safe reversible .down.sql coverage complete on selected target(s) (76/76 safe, 76/76 files: worker/db/migrations [primary-worker-d1, blocking/active]: 76/76 .down.sql files (76/76 safely reversible, 0 with hazards, 0 missing))'
+      'safe reversible .down.sql coverage complete on selected target(s) (77/77 safe, 77/77 files: worker/db/migrations [primary-worker-d1, blocking/active]: 77/77 .down.sql files (77/77 safely reversible, 0 with hazards, 0 missing))'
     );
   });
 });
@@ -806,10 +806,10 @@ describe('Priority 3: Migration Source of Truth, Multi-Directory Linting & Simul
     ]);
 
     const canonicalDir = lintMigrationsDirectory(resolve(REPO_ROOT, 'worker/db/migrations'));
-    expect(canonicalDir.forwardCount).toBe(76);
-    expect(canonicalDir.downCount).toBe(76);
+    expect(canonicalDir.forwardCount).toBe(77);
+    expect(canonicalDir.downCount).toBe(77);
     expect(canonicalDir.missingDownCount).toBe(0);
-    expect(canonicalDir.safeReversibleCount).toBe(76);
+    expect(canonicalDir.safeReversibleCount).toBe(77);
     expect(canonicalDir.unsafeDownCount).toBe(0);
   });
 

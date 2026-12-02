@@ -33,12 +33,13 @@ export async function sendKdsReleasePushNotification(
     const { sendPushToStaff } = await import('../../tree/push/notifier.js');
     const { STAFF_PUSH_ROLE } = await import('../../tree/push/roles.js');
     const rawEnv = (c.env || {}) as unknown as Record<string, unknown>;
-    const pushEnv: import('../../tree/push/notifier').PushEnv = {
+    const pushEnv: import('../../tree/push/notifier').PushEnv & { AUTH_KV?: import('@cloudflare/workers-types').KVNamespace; PILOT_TENANT_ID?: string } = {
       AURA_DB: db,
+      AUTH_KV: c.env?.AUTH_KV,
       VAPID_PUBLIC_KEY: typeof rawEnv.VAPID_PUBLIC_KEY === 'string' ? rawEnv.VAPID_PUBLIC_KEY : undefined,
       VAPID_PRIVATE_KEY: typeof rawEnv.VAPID_PRIVATE_KEY === 'string' ? rawEnv.VAPID_PRIVATE_KEY : undefined,
       VAPID_EMAIL: typeof rawEnv.VAPID_EMAIL === 'string' ? rawEnv.VAPID_EMAIL : undefined,
-      PILOT_STORE: typeof rawEnv.PILOT_STORE === 'string' ? rawEnv.PILOT_STORE : undefined,
+      PILOT_TENANT_ID: typeof rawEnv.PILOT_TENANT_ID === 'string' ? rawEnv.PILOT_TENANT_ID : undefined,
     };
     const originLabel = formatKdsPushOriginLabel({
       orderType: typeof orderRow.order_type === 'string' ? orderRow.order_type : null,
@@ -84,13 +85,18 @@ export async function sendOrderPaidNotifications(
       parsedItems = JSON.parse((orderRow.items as string) || '[]');
     } catch { /* ignore */ }
 
+    const rawName = typeof orderRow.customer_name === 'string' ? orderRow.customer_name.trim() : '';
+    const maskedName = rawName.length > 2 ? `${rawName.slice(0, 2)}***` : (rawName ? '***' : '');
+    const rawPhone = typeof orderRow.customer_phone === 'string' ? orderRow.customer_phone.trim() : '';
+    const maskedPhone = rawPhone.length >= 4 ? `***${rawPhone.slice(-4)}` : (rawPhone ? '***' : '');
+
     const tgPromise = notifyTelegram(c.env as unknown as Record<string, unknown>, {
       id: orderRow.id,
       items: parsedItems,
       total: orderRow.total,
-      customer_name: orderRow.customer_name,
-      customer_phone: orderRow.customer_phone,
-      customer_address: orderRow.customer_address ?? orderRow.address,
+      customer_name: maskedName,
+      customer_phone: maskedPhone,
+      customer_address: undefined,
       payment_method: orderRow.payment_method,
       notes: orderRow.notes
     }).catch(e => log.error('Telegram webhook error:', { message: (e as Error).message }));

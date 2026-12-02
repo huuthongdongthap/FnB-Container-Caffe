@@ -606,8 +606,11 @@ export async function checkInventoryAlerts(env: Record<string, unknown>, tenantO
             AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)
           LIMIT 1
         `).bind(itemId, cutoffIso, itemTenantId, itemTenantId).first<Record<string, unknown>>();
-      } catch {
-        if (itemTenantId === 'default' || itemTenantId === '*') {
+      } catch (alertErr: unknown) {
+        const msg = alertErr instanceof Error ? alertErr.message : String(alertErr);
+        if (msg.toLowerCase().includes('no such table')) {
+          log.warn('checkInventoryAlerts dedup skipped: inventory_alerts table not present in schema', { lowStockCount: items.length });
+        } else if (itemTenantId === 'default' || itemTenantId === '*') {
           recent = await db.prepare(`
             SELECT id FROM inventory_alerts
             WHERE item_id = ? AND notified_at > ?

@@ -85,14 +85,15 @@ function isFreshHaWebhookTimestamp(
   return Math.abs(nowSeconds - tsSeconds) <= WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS;
 }
 
-async function isDuplicateHaWebhookReplay(
+async function checkAndReserveHaWebhookReplay(
   env: Env | undefined,
   rawBody: string,
-): Promise<boolean> {
+): Promise<{ duplicate: boolean; release: () => Promise<void> }> {
+  const noop = async () => {};
   const kv = (env?.AUTH_KV ?? (env as unknown as Record<string, unknown>)?.AURA_KV) as
     | import('@cloudflare/workers-types').KVNamespace
     | undefined;
-  if (!kv || typeof kv.get !== 'function') return false;
+  if (!kv || typeof kv.get !== 'function') return { duplicate: false, release: noop };
   // Derive replay key strictly from HMAC-authenticated body bytes; unsigned timestamp headers cannot salt a bypass.
   const input = new TextEncoder().encode(rawBody);
   const digest = await crypto.subtle.digest('SHA-256', input);
@@ -101,11 +102,16 @@ async function isDuplicateHaWebhookReplay(
     .join('');
   const replayKey = `webhook:replay:ha:${hex}`;
   const existing = await kv.get(replayKey).catch(() => null);
-  if (existing) return true;
+  if (existing) return { duplicate: true, release: noop };
   if (typeof kv.put === 'function') {
     await kv.put(replayKey, '1', { expirationTtl: WEBHOOK_REPLAY_TTL_SECONDS }).catch(() => {});
   }
-  return false;
+  const release = async () => {
+    if (typeof kv.delete === 'function') {
+      await kv.delete(replayKey).catch(() => {});
+    }
+  };
+  return { duplicate: false, release };
 }
 
 const ToggleDeviceSchema = z.object({
@@ -258,7 +264,7 @@ export function createHARouter() {
         parsed.data.payload ?? {},
         resolveHaTenant(c)
       );
-      return c.json({ ...result, success: true });
+      return c.json(result);
     } catch (err) {
       log.error('dispatch_presence_error', { error: (err as Error).message });
       return c.json({ success: false, error: 'Failed to dispatch presence event' }, 500);
@@ -343,14 +349,24 @@ export function createHARouter() {
       if (configuredWebhookTenant && rawWebhookTenant && rawWebhookTenant !== configuredWebhookTenant) {
         return c.json({ error: 'Cross-tenant webhook target denied' }, 403);
       }
-      if (await isDuplicateHaWebhookReplay(c.env, rawBody)) {
+      const replayGuard = await checkAndReserveHaWebhookReplay(c.env, rawBody);
+      if (replayGuard.duplicate) {
         return c.json({ success: false, error: 'Duplicate webhook replay detected' }, 409);
       }
-      const webhookTenant = configuredWebhookTenant
-        || (secret ? (rawWebhookTenant || undefined) : resolvePilotStore(c.env));
-      const result = await handleHAWebhook(c.env as Record<string, unknown>, body, webhookTenant);
+      // Bind webhook tenant strictly to server-configured HA_WEBHOOK_TENANT / pilot store; never trust unsigned X-Tenant-ID.
+      const webhookTenant = configuredWebhookTenant || resolvePilotStore(c.env);
+      let result: Awaited<ReturnType<typeof handleHAWebhook>>;
+      try {
+        result = await handleHAWebhook(c.env as Record<string, unknown>, body, webhookTenant);
+      } catch (err) {
+        await replayGuard.release();
+        throw err;
+      }
       if (result.success) {
         return c.json(result);
+      }
+      if (!result.action_taken.startsWith('cross_tenant_blocked:')) {
+        await replayGuard.release();
       }
       // Ownership conflict is a client error; an unverifiable ownership lookup is retryable.
       return c.json(result, result.action_taken.startsWith('cross_tenant_blocked:') ? 409 : 503);

@@ -147,7 +147,7 @@ describe('Observability & Reliability Contract — Canonical Invariants', () => 
     } as unknown as Env;
 
     const readinessFail = await getHealth(failingEnv, true);
-    expect(readinessFail.status).toBe('degraded');
+    expect(readinessFail.status).toBe('unhealthy');
     expect(readinessFail.liveness).toBe(true); // Worker still lives!
     expect(readinessFail.readiness).toBe(false); // But not ready for DB traffic
     expect(readinessFail.d1).toBe('error');

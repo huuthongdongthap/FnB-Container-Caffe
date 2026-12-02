@@ -62,8 +62,10 @@ const enforceMobileTenantScope = async (c: any, next: () => Promise<void>) => {
   await next();
 };
 
+import { loginRateLimit } from '../middleware/rate-limit-login';
+
 const mobilePublic = new Hono<{ Bindings: Env }>();
-mobilePublic.post('/login', enforceMobileTenantScope, staffMobileLogin);
+mobilePublic.post('/login', loginRateLimit(), enforceMobileTenantScope, staffMobileLogin);
 mobilePublic.post('/refresh', enforceMobileTenantScope, staffTokenRefresh);
 mobilePublic.get('/me', requireStaff(ALL_STAFF_ROLES), enforceMobileTenantScope, (c) => getCurrentUser(c.req.raw, c.env));
 staffMobileRouter.route('/', mobilePublic);

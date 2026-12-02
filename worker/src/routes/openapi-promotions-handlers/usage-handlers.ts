@@ -23,8 +23,7 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     if (useTenantErr) return useTenantErr;
     const db = getDatabase(c);
     const tenantId = getTenantId(c).trim() || 'default';
-    const rawBody = (await c.req.json().catch(() => ({}))) as Record<string, any>;
-    const body = { ...rawBody, ...c.req.valid('json') };
+    const body = c.req.valid('json');
     const now = new Date().toISOString();
 
     if (user?.role === 'customer' && !body.orderId) {
@@ -183,8 +182,8 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     const maxDiscountCap = Number(
       promotion.max_discount_value ?? promotion.max_discount_amount ?? promotion.max_discount ?? 0
     );
+    let maxAllowedDiscount = 0;
     if (promoDiscountVal > 0) {
-      let maxAllowedDiscount = Infinity;
       if (isFixedDiscount) {
         maxAllowedDiscount = promoDiscountVal;
       } else {
@@ -202,9 +201,9 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       if (hasOrderAmount && orderBaseAmount > 0 && orderBaseAmount < maxAllowedDiscount) {
         maxAllowedDiscount = orderBaseAmount;
       }
-      if (Number.isFinite(maxAllowedDiscount) && Number(body.discountAmount) > maxAllowedDiscount) {
-        return c.json({ success: false, error: 'Discount amount exceeds promotion allowance' }, 400);
-      }
+    }
+    if (Number.isFinite(maxAllowedDiscount) && Number(body.discountAmount) > maxAllowedDiscount) {
+      return c.json({ success: false, error: 'Discount amount exceeds promotion allowance' }, 400);
     }
 
     // Check idempotency scoped to promotion_id

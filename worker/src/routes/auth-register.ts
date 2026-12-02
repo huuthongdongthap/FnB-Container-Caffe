@@ -166,7 +166,12 @@ export async function registerWithVerification(request: Request, env: Record<str
     await storeVerifyCode(db as unknown as Parameters<typeof storeVerifyCode>[0], verifyId, email, code, expiresAt);
 
     const { sendEmail } = await import('../lib/email');
-    const verifyUrl = `${env.APP_URL || 'http://localhost:3000'}/verify-email?email=${encodeURIComponent(email)}&code=${code}`;
+    const feBaseUrl = String(env.FE_BASE_URL || env.APP_URL || '').trim().replace(/\/+$/, '');
+    const isProd = env.ENVIRONMENT === 'production' || env.NODE_ENV === 'production';
+    const resolvedBaseUrl = feBaseUrl || (isProd ? '' : 'http://localhost:3000');
+    const verifyUrl = resolvedBaseUrl
+      ? `${resolvedBaseUrl}/verify-email?email=${encodeURIComponent(email)}&code=${code}`
+      : `/verify-email?email=${encodeURIComponent(email)}&code=${code}`;
 
     const safeName = escapeHtml(name || 'bạn');
     const html = `<div style="font-family:system-ui,sans-serif;max-width:480px;margin:auto;padding:24px">
@@ -179,7 +184,7 @@ export async function registerWithVerification(request: Request, env: Record<str
     </div>`;
     const text = `Mã xác thực AURA CAFE: ${code}. Hết hạn sau 10 phút. ${verifyUrl}`;
 
-    sendEmail(env as Record<string, unknown>, {
+    await sendEmail(env as Record<string, unknown>, {
       to: email,
       subject: 'Xác thực email — AURA CAFE',
       html,

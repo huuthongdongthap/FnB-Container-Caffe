@@ -137,7 +137,30 @@ export function createMixpostClient(apiUrl: string, apiToken: string, options: M
     },
 
     async uploadMediaFromUrl(imageUrl: string): Promise<Record<string, unknown>> {
-      return request('POST', '/api/mixpost/media/download', { url: imageUrl });
+      let parsed: URL;
+      try {
+        parsed = new URL(imageUrl);
+      } catch {
+        throw new Error('Invalid media URL');
+      }
+      const host = parsed.hostname.toLowerCase();
+      const isPrivateHost =
+        parsed.protocol !== 'https:' ||
+        host === 'localhost' ||
+        host === '::1' ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        /^127\./.test(host) ||
+        /^10\./.test(host) ||
+        /^192\.168\./.test(host) ||
+        /^169\.254\./.test(host) ||
+        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+        /^0\./.test(host) ||
+        /^fc00:|^fd|^fe80:/i.test(host);
+      if (isPrivateHost) {
+        throw new Error('Blocked unsafe media URL');
+      }
+      return request('POST', '/api/mixpost/media/download', { url: parsed.toString() });
     },
 
     async listAccounts(): Promise<Array<Record<string, unknown>>> {

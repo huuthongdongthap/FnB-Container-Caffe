@@ -280,7 +280,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
       const env = { AURA_DB: state.db, JWT_SECRET } as unknown as Env;
 
       const availRes = await app.request(
-        '/api/reservations/availability?date=2026-12-01&time=19:00',
+        '/api/reservations/availability?date=2027-06-15&time=19:00',
         { headers: { 'X-Tenant-ID': 'tenant_a' } },
         env
       );
@@ -298,7 +298,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             customer_name: 'Alice',
             customer_phone: '0901234567',
             guest_count: 2,
-            date: '2026-12-01',
+            date: '2027-06-15',
             time: '19:00',
           }),
         },
@@ -327,7 +327,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
         customerName: 'Bob',
         customerPhone: '0909998887',
         guestCount: 2,
-        date: '2026-12-01',
+        date: '2027-06-15',
         time: '18:00',
         operatingUnitId: 'tenant_a',
       });
@@ -353,7 +353,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             table_id: 't01',
             customer_name: 'Guest 1',
             customer_phone: '0901111111',
-            date: '2026-12-01',
+            date: '2027-06-15',
             time: '18:00',
             status: 'confirmed',
             tenant_id: 'tenant_a',
@@ -363,7 +363,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             table_id: 't01',
             customer_name: 'Guest 2',
             customer_phone: '0902222222',
-            date: '2026-12-01',
+            date: '2027-06-15',
             time: '20:00',
             status: 'confirmed',
             tenant_id: 'tenant_a',
@@ -422,7 +422,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             table_id: 't01',
             customer_name: 'Cancelled Guest',
             customer_phone: '0903333333',
-            date: '2026-12-01',
+            date: '2027-06-15',
             time: '18:00',
             status: 'cancelled',
             tenant_id: 'tenant_a',
@@ -476,7 +476,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             customer_name: 'Rate Limit Check',
             customer_phone: '0904444444',
             guest_count: 2,
-            date: '2026-12-02',
+            date: '2027-06-16',
             time: '19:00',
           }),
         },
@@ -497,7 +497,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             table_id: 't01',
             customer_name: 'Tenant B Guest',
             customer_phone: '0905555555',
-            date: '2026-12-02',
+            date: '2027-06-16',
             time: '19:00',
             status: 'confirmed',
             tenant_id: 'tenant_b',
