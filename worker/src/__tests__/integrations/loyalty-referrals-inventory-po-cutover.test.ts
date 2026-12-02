@@ -568,6 +568,18 @@ describe('Loyalty, Referrals, Inventory PO, Customer Events & Audit Cutover (202
     sqlite.exec(migration1128_02Down);
     sqlite.exec(migration1128_02Up);
 
+    const migration1202_03Up = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261202_03_favorites_and_review_helpful.sql'),
+      'utf8'
+    );
+    const migration1202_03Down = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261202_03_favorites_and_review_helpful.down.sql'),
+      'utf8'
+    );
+    sqlite.exec(migration1202_03Up);
+    sqlite.exec(migration1202_03Down);
+    sqlite.exec(migration1202_03Up);
+
     const canonicalSqlite = new DatabaseSync(':memory:');
     canonicalSqlite.exec(readFileSync(resolve(__dirname, '../../../schema.sql'), 'utf8'));
     const getSchemaMap = (conn: DatabaseSync) => {
@@ -584,7 +596,7 @@ describe('Loyalty, Referrals, Inventory PO, Customer Events & Audit Cutover (202
     };
     const replicaSchema = getSchemaMap(sqlite);
     const canonicalSchema = getSchemaMap(canonicalSqlite);
-    expect(replicaSchema.tables).toHaveLength(142);
+    expect(replicaSchema.tables).toHaveLength(144);
     expect(replicaSchema.tables).toEqual(canonicalSchema.tables);
     expect(replicaSchema.map).toEqual(canonicalSchema.map);
 

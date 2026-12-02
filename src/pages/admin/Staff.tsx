@@ -33,7 +33,7 @@ function resolveRequestedStaffTab(canViewStaffList: boolean, canRecruit: boolean
 
 function StaffSession() {
   const userRole = useAuthStore(state => state.user?.role);
-  const canRecruit = ['owner', 'manager'].includes(userRole || '');
+  const canRecruit = ['owner', 'admin', 'manager'].includes(userRole || '');
   const canViewStaffList = ['owner', 'manager', 'supervisor', 'admin'].includes(userRole || '');
   const { t } = useTranslation();
   const [tab, setTab] = useState<StaffTab>(() => resolveRequestedStaffTab(canViewStaffList, canRecruit));

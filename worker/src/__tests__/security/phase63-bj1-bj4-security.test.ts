@@ -421,15 +421,16 @@ describe('Phase 63 Security Regression Suite (BJ1-BJ4)', () => {
           updated_at TEXT
         );
       `);
+      const futureDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
       sqlite.prepare("INSERT INTO users (id, name, role, is_active, auth_version, tenant_id) VALUES ('mgr_1', 'Manager 1', 'manager', 1, 1, 'store-a')").run();
       sqlite.prepare(
-        "INSERT INTO reservations (id, customer_name, customer_phone, party_size, table_id, reserved_date, reserved_time, reservation_time, status, cal_booking_uid, tenant_id) VALUES ('res_cancelled', 'Cancelled Guest', '0901111111', 2, 't1', '2026-12-01', '18:00', '2026-12-01T18:00:00', 'cancelled', 'uid_cancelled', 'store-a')"
+        `INSERT INTO reservations (id, customer_name, customer_phone, party_size, table_id, reserved_date, reserved_time, reservation_time, status, cal_booking_uid, tenant_id) VALUES ('res_cancelled', 'Cancelled Guest', '0901111111', 2, 't1', '${futureDate}', '18:00', '${futureDate}T18:00:00', 'cancelled', 'uid_cancelled', 'store-a')`
       ).run();
       sqlite.prepare(
-        "INSERT INTO reservations (id, customer_name, customer_phone, party_size, table_id, reserved_date, reserved_time, reservation_time, status, cal_booking_uid, tenant_id) VALUES ('res_active_1', 'Active Guest 1', '0902222222', 4, 't1', '2026-12-01', '19:00', '2026-12-01T19:00:00', 'confirmed', 'uid_active_1', 'store-a')"
+        `INSERT INTO reservations (id, customer_name, customer_phone, party_size, table_id, reserved_date, reserved_time, reservation_time, status, cal_booking_uid, tenant_id) VALUES ('res_active_1', 'Active Guest 1', '0902222222', 4, 't1', '${futureDate}', '19:00', '${futureDate}T19:00:00', 'confirmed', 'uid_active_1', 'store-a')`
       ).run();
       sqlite.prepare(
-        "INSERT INTO reservations (id, customer_name, customer_phone, party_size, table_id, reserved_date, reserved_time, reservation_time, status, cal_booking_uid, tenant_id) VALUES ('res_active_2', 'Active Guest 2', '0903333333', 2, 't1', '2026-12-01', '20:00', '2026-12-01T20:00:00', 'confirmed', 'uid_active_2', 'store-a')"
+        `INSERT INTO reservations (id, customer_name, customer_phone, party_size, table_id, reserved_date, reserved_time, reservation_time, status, cal_booking_uid, tenant_id) VALUES ('res_active_2', 'Active Guest 2', '0903333333', 2, 't1', '${futureDate}', '20:00', '${futureDate}T20:00:00', 'confirmed', 'uid_active_2', 'store-a')`
       ).run();
 
       const db = createSqliteD1(sqlite);
@@ -478,8 +479,8 @@ describe('Phase 63 Security Regression Suite (BJ1-BJ4)', () => {
         payload: {
           uid: 'uid_cancelled',
           title: 'Table Reservation',
-          startTime: '2026-12-02T18:00:00Z',
-          endTime: '2026-12-02T19:00:00Z',
+          startTime: `${futureDate}T18:00:00Z`,
+          endTime: `${futureDate}T19:00:00Z`,
           organizer: { name: 'AURA Cafe', email: 'host@aura.vn' },
           location: 'Main Hall',
           attendees: [{ name: 'Cancelled Guest', email: 'guest@test.vn', timeZone: 'Asia/Ho_Chi_Minh' }],

@@ -98,8 +98,12 @@
 <main id="main-content">
 <div id="root"></div>
 <script>
-// CHANGE-ME: Replace with your Cloudflare Worker URL (e.g. https://your-cafe.pages.dev)
-const API_BASE = 'https://aura-cafe.pages.dev';
+const _apiParam = new URLSearchParams(window.location.search).get('api');
+const API_BASE = (_apiParam && /^https?:\/\//i.test(_apiParam))
+  ? _apiParam.replace(/\/+$/, '')
+  : (window.location.origin && /^https?:\/\//i.test(window.location.origin)
+      ? window.location.origin
+      : 'https://auraspace.cafe');
 const ROOT = document.getElementById('root');
 
 function formatPrice(price) {

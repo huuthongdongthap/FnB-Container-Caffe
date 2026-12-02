@@ -65,6 +65,7 @@ import { createTenantRoutes } from './saas-tenants';
 import { createSaasCommercialRoutes } from './saas-commercial';
 import { createHqSaasRoutes } from './hq-saas';
 import { franchiseRouter } from './franchise-locations';
+import { mediaRouter } from './media';
 import { recommendationsRouter } from './recommendations';
 import { inventoryForecastingRouter } from './inventory-forecasting';
 import { demandForecastRouter } from './demand-forecast';
@@ -126,8 +127,8 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
   app.route('/api/products', productsRouter);
   app.route('/api/catalog', catalogRouter);
   app.route('/api/tables', tablesRouter);
-  app.use('/api/table-sessions', requireAuth(['owner', 'staff', 'manager', 'supervisor', 'admin', 'waiter', 'cashier']));
-  app.use('/api/table-sessions/*', requireAuth(['owner', 'staff', 'manager', 'supervisor', 'admin', 'waiter', 'cashier']));
+  app.use('/api/table-sessions', requireAuth(['owner', 'staff', 'manager', 'supervisor', 'admin', 'waiter', 'phuc_vu', 'cashier']));
+  app.use('/api/table-sessions/*', requireAuth(['owner', 'staff', 'manager', 'supervisor', 'admin', 'waiter', 'phuc_vu', 'cashier']));
   app.route('/api/table-sessions', tableSessionsRouter);
   app.route('/api/menu-modifiers', menuModifiersRouter);
   app.route('/api/kitchen-stations', kitchenStationsRouter);
@@ -148,7 +149,7 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
   app.route('/api/promotions', promotionsRouter);
   app.route('/api/signage', signageRouter);
   app.route('/api/pretix', pretixRouter);
-  app.use('/api/shifts/:id/*', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin', 'waiter', 'kitchen', 'barista', 'chef', 'bep', 'cashier', 'shipper', 'rider']));
+  app.use('/api/shifts/:id/*', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin', 'waiter', 'phuc_vu', 'kitchen', 'barista', 'chef', 'bep', 'cashier', 'shipper', 'rider']));
   reconciliationRoutes(app as any);
   app.route('/api/shifts', shiftsRouter);
   app.get('/api/subscriptions/invoices/:id/receipt', requireAuth(['owner', 'manager', 'supervisor', 'admin', 'staff', 'vendor', 'customer']), (c) => getInvoiceReceipt(c));
@@ -346,6 +347,7 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
   app.route('/api/saas', createSaasCommercialRoutes());
   app.route('/api/hq/saas', createHqSaasRoutes());
   app.route('/api/franchise', franchiseRouter);
+  app.route('/api/media', mediaRouter);
 
   // AI & Edge Automation
   app.route('/api/recommendations', recommendationsRouter);

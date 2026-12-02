@@ -22,6 +22,7 @@ import type { ReviewsPageData, LoadingStatus } from '@/components/stitch/StitchR
 import { WriteReviewForm } from './ReviewsPage-write-review-form';
 import { ReviewsPagination } from './ReviewsPage-pagination';
 import { reviewRecordToEntry } from './ReviewsPage-utils';
+import { getGuestOrderToken } from '@/lib/guest-order-token';
 
 export type { ReviewsPageData, LoadingStatus } from '@/components/stitch/StitchReviewsNew';
 
@@ -112,8 +113,10 @@ export function ReviewsPage() {
     customer_phone?: string;
   }) => {
     try {
+      const orderToken = data.order_id ? getGuestOrderToken(data.order_id) : null;
       await submitReview.mutateAsync({
         ...(data.order_id ? { order_id: data.order_id } : {}),
+        ...(orderToken ? { order_token: orderToken } : {}),
         ...(data.customer_phone ? { customer_phone: data.customer_phone } : {}),
         customer_name: data.customer_name,
         rating: data.rating,

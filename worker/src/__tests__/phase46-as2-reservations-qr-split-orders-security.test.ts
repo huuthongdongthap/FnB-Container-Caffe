@@ -277,10 +277,11 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
         ],
       });
       const app = createReservationApp();
+      const futureDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
       const env = { AURA_DB: state.db, JWT_SECRET } as unknown as Env;
 
       const availRes = await app.request(
-        '/api/reservations/availability?date=2026-12-01&time=19:00',
+        `/api/reservations/availability?date=${futureDate}&time=19:00`,
         { headers: { 'X-Tenant-ID': 'tenant_a' } },
         env
       );
@@ -298,7 +299,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             customer_name: 'Alice',
             customer_phone: '0901234567',
             guest_count: 2,
-            date: '2026-12-01',
+            date: futureDate,
             time: '19:00',
           }),
         },
@@ -343,6 +344,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
 
   describe('2. Reservation Cancellation & Approval Lifecycle Guards', () => {
     it('does not reset cafe_tables.status to Available when another active reservation exists on the same date or when table is Occupied', async () => {
+      const futureDate = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
       const state = createStatefulMockDb({
         tables: [
           { id: 't01', table_number: 1, zone: 'Indoor', capacity: 4, status: 'Reserved', tenant_id: 'tenant_a' },
@@ -353,7 +355,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             table_id: 't01',
             customer_name: 'Guest 1',
             customer_phone: '0901111111',
-            date: '2026-12-01',
+            date: futureDate,
             time: '18:00',
             status: 'confirmed',
             tenant_id: 'tenant_a',
@@ -363,7 +365,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             table_id: 't01',
             customer_name: 'Guest 2',
             customer_phone: '0902222222',
-            date: '2026-12-01',
+            date: futureDate,
             time: '20:00',
             status: 'confirmed',
             tenant_id: 'tenant_a',

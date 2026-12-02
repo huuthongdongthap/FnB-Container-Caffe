@@ -68,9 +68,9 @@ export const adminRoutes = [
         <Route path="/admin/sales-reports" element={guarded(<SalesReportsPage />)} />
         <Route path="/admin/revenue-accounting" element={guarded(<RevenueAccountingPage />)} />
         <Route path="/admin/franchise" element={guarded(<FranchiseReportsPage />)} />
-        <Route path="/admin/devices" element={guarded(<AdminDevicesPage />)} />
       </Route>
       <Route element={<ProtectedRoute allowedRoles={ADMIN_MANAGER_ROLES} />}>
+        <Route path="/admin/devices" element={guarded(<AdminDevicesPage />)} />
         <Route path="/admin/metrics" element={guarded(<AdminMetricsPage />)} />
         <Route path="/admin/table-management" element={guarded(<TableManagementPage />)} />
         <Route path="/admin/generate-qr" element={guarded(<GenerateQRPage />)} />

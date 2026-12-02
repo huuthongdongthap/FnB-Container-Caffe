@@ -123,6 +123,7 @@ interface ReviewRecord {
   rating: number;
   comment: string;
   customer_name: string;
+  helpful_count?: number;
   created_at: string;
 }
 
@@ -315,32 +316,13 @@ reviewsRouter.post('/', optionalAuth(), async(c) => {
         let guestTokenVerified = false;
         if (suppliedOrderToken) {
           const tokenRow = await db
-            .prepare('SELECT guest_token_hash, order_token FROM orders WHERE id = ?')
+            .prepare('SELECT guest_token_hash FROM orders WHERE id = ?')
             .bind(data.order_id)
-            .first<{ guest_token_hash?: string | null; order_token?: string | null }>()
-            .catch(() =>
-              db
-                .prepare('SELECT guest_token_hash FROM orders WHERE id = ?')
-                .bind(data.order_id)
-                .first<{ guest_token_hash?: string | null; order_token?: string | null }>()
-                .catch(() =>
-                  db
-                    .prepare('SELECT order_token FROM orders WHERE id = ?')
-                    .bind(data.order_id)
-                    .first<{ guest_token_hash?: string | null; order_token?: string | null }>()
-                    .catch(() => null),
-                ),
-            );
+            .first<{ guest_token_hash?: string | null }>()
+            .catch(() => null);
           const storedHash = typeof tokenRow?.guest_token_hash === 'string' ? tokenRow.guest_token_hash.trim() : '';
-          const storedPlainToken = typeof tokenRow?.order_token === 'string' ? tokenRow.order_token.trim() : '';
           if (storedHash) {
             guestTokenVerified = await verifyGuestOrderToken(storedHash, suppliedOrderToken);
-          } else if (storedPlainToken && storedPlainToken.length === suppliedOrderToken.length) {
-            let diff = 0;
-            for (let i = 0; i < storedPlainToken.length; i += 1) {
-              diff |= storedPlainToken.charCodeAt(i) ^ suppliedOrderToken.charCodeAt(i);
-            }
-            guestTokenVerified = diff === 0;
           }
           if (!guestTokenVerified) {
             return c.json({ success: false, error: 'Forbidden: invalid guest order token' }, 403);
@@ -443,9 +425,10 @@ reviewsRouter.get('/', async(c) => {
     parsedRating = n;
   }
   const offset = (page - 1) * limit;
-  const REVIEW_SELECT_ALIASED = 'r.id, r.order_id, r.rating, r.comment, r.customer_name, r.tenant_id, r.created_at';
+  const REVIEW_SELECT_ALIASED = 'r.id, r.order_id, r.rating, r.comment, r.customer_name, r.tenant_id, COALESCE(r.helpful_count, 0) as helpful_count, r.created_at';
+  const REVIEW_SELECT_ALIASED_NO_HELPFUL = 'r.id, r.order_id, r.rating, r.comment, r.customer_name, r.tenant_id, r.created_at';
   const REVIEW_SELECT_ALIASED_LEGACY = 'r.id, r.order_id, r.rating, r.comment, r.customer_name, r.created_at';
-  const REVIEW_SELECT = 'id, order_id, rating, comment, customer_name, tenant_id, created_at';
+  const REVIEW_SELECT = 'id, order_id, rating, comment, customer_name, tenant_id, COALESCE(helpful_count, 0) as helpful_count, created_at';
   const REVIEW_SELECT_LEGACY = 'id, order_id, rating, comment, customer_name, created_at';
 
   try {
@@ -463,33 +446,43 @@ reviewsRouter.get('/', async(c) => {
       const res = await db.prepare(joinQuery).bind(...params).all<ReviewRecord & { order_tenant_id?: string | null }>();
       results = res.results;
     } catch {
-      let fallbackJoinQuery = `SELECT ${REVIEW_SELECT_ALIASED_LEGACY}, o.tenant_id as order_tenant_id FROM reviews r LEFT JOIN orders o ON o.id = r.order_id WHERE 1=1`;
-      const fallbackParams: unknown[] = [];
-      if (parsedRating !== undefined) {
-        fallbackJoinQuery += ' AND r.rating = ?';
-        fallbackParams.push(parsedRating);
-      }
-      fallbackJoinQuery += " AND (? = '*' OR COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = ?)";
-      fallbackParams.push(tenantId, tenantId);
-      fallbackJoinQuery += ' ORDER BY r.created_at DESC LIMIT 1000';
-      const res = await db
-        .prepare(fallbackJoinQuery)
-        .bind(...fallbackParams)
+      const noHelpfulQuery = joinQuery.replace(REVIEW_SELECT_ALIASED, REVIEW_SELECT_ALIASED_NO_HELPFUL);
+      const noHelpfulRes = await db
+        .prepare(noHelpfulQuery)
+        .bind(...params)
         .all<ReviewRecord & { order_tenant_id?: string | null }>()
-        .catch(async () => {
-          if (tenantId !== 'default' && tenantId !== '*') {
-            return { results: [] as Array<ReviewRecord & { order_tenant_id?: string | null }> };
-          }
-          let legacyJoinQuery = `SELECT ${REVIEW_SELECT_ALIASED_LEGACY}, o.tenant_id as order_tenant_id FROM reviews r LEFT JOIN orders o ON o.id = r.order_id WHERE 1=1`;
-          const legacyParams: unknown[] = [];
-          if (parsedRating !== undefined) {
-            legacyJoinQuery += ' AND r.rating = ?';
-            legacyParams.push(parsedRating);
-          }
-          legacyJoinQuery += ' ORDER BY r.created_at DESC LIMIT 1000';
-          return db.prepare(legacyJoinQuery).bind(...legacyParams).all<ReviewRecord & { order_tenant_id?: string | null }>();
-        });
-      results = res.results;
+        .catch(() => null);
+      if (noHelpfulRes) {
+        results = noHelpfulRes.results;
+      } else {
+        let fallbackJoinQuery = `SELECT ${REVIEW_SELECT_ALIASED_LEGACY}, o.tenant_id as order_tenant_id FROM reviews r LEFT JOIN orders o ON o.id = r.order_id WHERE 1=1`;
+        const fallbackParams: unknown[] = [];
+        if (parsedRating !== undefined) {
+          fallbackJoinQuery += ' AND r.rating = ?';
+          fallbackParams.push(parsedRating);
+        }
+        fallbackJoinQuery += " AND (? = '*' OR COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = ?)";
+        fallbackParams.push(tenantId, tenantId);
+        fallbackJoinQuery += ' ORDER BY r.created_at DESC LIMIT 1000';
+        const res = await db
+          .prepare(fallbackJoinQuery)
+          .bind(...fallbackParams)
+          .all<ReviewRecord & { order_tenant_id?: string | null }>()
+          .catch(async () => {
+            if (tenantId !== 'default' && tenantId !== '*') {
+              return { results: [] as Array<ReviewRecord & { order_tenant_id?: string | null }> };
+            }
+            let legacyJoinQuery = `SELECT ${REVIEW_SELECT_ALIASED_LEGACY}, o.tenant_id as order_tenant_id FROM reviews r LEFT JOIN orders o ON o.id = r.order_id WHERE 1=1`;
+            const legacyParams: unknown[] = [];
+            if (parsedRating !== undefined) {
+              legacyJoinQuery += ' AND r.rating = ?';
+              legacyParams.push(parsedRating);
+            }
+            legacyJoinQuery += ' ORDER BY r.created_at DESC LIMIT 1000';
+            return db.prepare(legacyJoinQuery).bind(...legacyParams).all<ReviewRecord & { order_tenant_id?: string | null }>();
+          });
+        results = res.results;
+      }
     }
     const filtered = (results || [])
       .filter((r) => matchesTenantRow(r, tenantId))
@@ -561,6 +554,95 @@ reviewsRouter.get('/', async(c) => {
         pagination: { page, limit, total, totalPages: Math.ceil(total / limit) }
       });
     }
+  }
+});
+
+// POST /api/reviews/:id/helpful — idempotent helpful vote per customer_id or IP
+reviewsRouter.post('/:id/helpful', optionalAuth(), async (c) => {
+  const db = c.env.AURA_DB;
+  const tenantRes = resolveReviewTenant(c as unknown as Parameters<typeof resolveReviewTenant>[0]);
+  if (!tenantRes.ok) {
+    return c.json({ success: false, error: tenantRes.error }, tenantRes.status);
+  }
+  const tenantId = tenantRes.tenantId === '*' ? 'default' : tenantRes.tenantId;
+  const reviewId = (c.req.param('id') || '').trim();
+  if (!reviewId) {
+    return c.json({ success: false, error: 'Missing review id' }, 400);
+  }
+
+  const review = await db
+    .prepare(
+      "SELECT id, tenant_id, COALESCE(helpful_count, 0) as helpful_count FROM reviews WHERE id = ? AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) LIMIT 1"
+    )
+    .bind(reviewId, tenantRes.tenantId, tenantRes.tenantId)
+    .first<{ id: string; tenant_id?: string | null; helpful_count?: number }>()
+    .catch(() =>
+      db
+        .prepare('SELECT id FROM reviews WHERE id = ? LIMIT 1')
+        .bind(reviewId)
+        .first<{ id: string; tenant_id?: string | null; helpful_count?: number }>()
+        .catch(() => null)
+    );
+
+  if (!review || !matchesTenantRow(review, tenantRes.tenantId)) {
+    return c.json({ success: false, error: 'Review not found' }, 404);
+  }
+
+  const auth = c.get('user' as never) as { id?: string } | undefined;
+  const ip =
+    c.req.header('CF-Connecting-IP') ||
+    c.req.header('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    'unknown';
+  const voterKey = auth?.id ? `customer:${auth.id}` : `ip:${ip}`;
+  const effectiveTenant =
+    (typeof review.tenant_id === 'string' && review.tenant_id.trim()) || tenantId;
+
+  try {
+    const existingVote = await db
+      .prepare(
+        'SELECT review_id FROM review_helpful_votes WHERE tenant_id = ? AND review_id = ? AND voter_key = ? LIMIT 1'
+      )
+      .bind(effectiveTenant, reviewId, voterKey)
+      .first<{ review_id: string }>();
+
+    if (existingVote) {
+      return c.json({
+        success: true,
+        data: {
+          review_id: reviewId,
+          helpful_count: Number(review.helpful_count ?? 0),
+          already_voted: true,
+        },
+      });
+    }
+
+    await db
+      .prepare(
+        'INSERT OR IGNORE INTO review_helpful_votes (tenant_id, review_id, voter_key) VALUES (?, ?, ?)'
+      )
+      .bind(effectiveTenant, reviewId, voterKey)
+      .run();
+
+    await db
+      .prepare('UPDATE reviews SET helpful_count = COALESCE(helpful_count, 0) + 1 WHERE id = ?')
+      .bind(reviewId)
+      .run();
+
+    const updated = await db
+      .prepare('SELECT COALESCE(helpful_count, 0) as helpful_count FROM reviews WHERE id = ? LIMIT 1')
+      .bind(reviewId)
+      .first<{ helpful_count: number }>();
+
+    return c.json({
+      success: true,
+      data: {
+        review_id: reviewId,
+        helpful_count: Number(updated?.helpful_count ?? Number(review.helpful_count ?? 0) + 1),
+        already_voted: false,
+      },
+    });
+  } catch {
+    return c.json({ success: false, error: 'Failed to record helpful vote' }, 500);
   }
 });
 

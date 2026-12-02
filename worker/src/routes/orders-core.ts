@@ -204,4 +204,4 @@ ordersCoreRouter.post('/', orderRateLimit, handleCreateOrder);
 ordersCoreRouter.post('/sync', orderRateLimit, handleSyncOrders);
 ordersCoreRouter.post('/split', orderRateLimit, requireAuth(SPLIT_ORDER_ROLES), handleSplitOrders);
 ordersCoreRouter.get('/latest', requireAuth(LATEST_ORDER_ROLES), handleLatestOrderTimestamp);
-ordersCoreRouter.patch('/:id', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin', 'waiter', 'kitchen', 'barista', 'chef', 'cashier', 'shipper']), handleUpdateOrder);
+ordersCoreRouter.patch('/:id', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin', 'waiter', 'phuc_vu', 'kitchen', 'barista', 'chef', 'bep', 'cashier', 'shipper', 'rider']), handleUpdateOrder);

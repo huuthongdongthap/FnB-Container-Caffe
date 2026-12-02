@@ -2,7 +2,7 @@
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', async () => {
     try {
-      const reg = await navigator.serviceWorker.register('/sw-mobile.js');
+      const reg = await navigator.serviceWorker.register('/sw.js');
       // Signal ready to the app shell
       window.dispatchEvent(new CustomEvent('sw:ready', {
         detail: { scope: reg.scope }

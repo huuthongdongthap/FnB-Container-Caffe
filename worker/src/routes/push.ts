@@ -325,7 +325,14 @@ pushRouter.post('/subscribe', async(c) => {
         }
       }
     } else if (!auth || !auth.id) {
-      return c.json({ success: false, error: 'customer_id is required' }, 400);
+      return c.json(
+        {
+          success: false,
+          error: 'Authentication or customer_id required for push subscription',
+          code: 'AUTH_REQUIRED',
+        },
+        401,
+      );
     }
   }
 
@@ -653,12 +660,16 @@ pushRouter.post('/unsubscribe', async(c) => {
     callerUser?.role && ['owner', 'manager', 'supervisor', 'admin'].includes(String(callerUser.role))
   );
   const isCallerStaffOrAdmin = Boolean(
-    callerUser?.role && ['owner', 'manager', 'supervisor', 'admin', 'staff'].includes(String(callerUser.role))
+    callerUser?.role && STAFF_PUSH_AUTH_ROLES.has(String(callerUser.role))
   );
   const isAuthorizedByUser = Boolean(
     existing &&
     (('tenant_id' in existing && existing.tenant_id !== undefined) ? matchesTenantRow(existing, tenantId) : true) &&
-    (isCallerAdmin || (callerAuthId && existing.customer_id && callerAuthId === existing.customer_id))
+    (
+      isCallerAdmin ||
+      (callerAuthId && existing.customer_id && callerAuthId === existing.customer_id) ||
+      (isCallerStaffOrAdmin && !existing.customer_id)
+    )
   );
 
   if (existing && 'tenant_id' in existing && existing.tenant_id !== undefined && !matchesTenantRow(existing, tenantId)) {

@@ -9,7 +9,7 @@ export { authenticateRequest };
 
 export interface AuthUser {
   id: string; email: string; name: string;
-  role: 'customer' | 'staff' | 'waiter' | 'manager' | 'supervisor' | 'owner' | 'admin' | 'cashier' | 'kitchen' | 'barista' | 'chef' | 'shipper';
+  role: 'customer' | 'staff' | 'waiter' | 'phuc_vu' | 'manager' | 'supervisor' | 'owner' | 'admin' | 'cashier' | 'kitchen' | 'barista' | 'chef' | 'bep' | 'shipper' | 'rider';
   tenantId?: string; tier?: string; authVersion?: number;
   emailVerified?: boolean; email_verified?: boolean | number;
   phoneVerified?: boolean; phone_verified?: boolean | number;
@@ -36,8 +36,29 @@ export function toUser(payload: { id: string; email: string; name: string; role:
     ...(isVerified !== undefined ? { emailVerified: isVerified, email_verified: rawVerified } : {}),
     ...(isPhoneVerified !== undefined ? { phoneVerified: isPhoneVerified, phone_verified: rawPhoneVerified } : {}) };
 }
+const ROLE_EQUIVALENTS: Record<string, string> = {
+  bep: 'kitchen',
+  phuc_vu: 'waiter',
+  rider: 'shipper',
+};
+
+export function normalizeRole(role: string): string {
+  const normalized = String(role || '').trim().toLowerCase();
+  return ROLE_EQUIVALENTS[normalized] ?? normalized;
+}
+
+export function hasAllowedRole(userRole: string, allowedRoles: readonly string[]): boolean {
+  const raw = String(userRole || '').trim().toLowerCase();
+  if (!raw) return false;
+  const canonical = normalizeRole(raw);
+  return allowedRoles.some((allowed) => {
+    const target = String(allowed || '').trim().toLowerCase();
+    return target === raw || normalizeRole(target) === canonical;
+  });
+}
+
 const DEFAULT_AUTHENTICATED_ROLES = [
-  'customer', 'user', 'staff', 'waiter', 'manager', 'supervisor', 'owner', 'admin', 'cashier', 'kitchen', 'barista', 'chef', 'bep', 'shipper', 'rider',
+  'customer', 'user', 'staff', 'waiter', 'phuc_vu', 'manager', 'supervisor', 'owner', 'admin', 'cashier', 'kitchen', 'barista', 'chef', 'bep', 'shipper', 'rider',
 ];
 export function requireAuth(allowedRoles: string[] = DEFAULT_AUTHENTICATED_ROLES): import('hono').MiddlewareHandler<{ Bindings: Env }> {
   return async (c, next) => {
@@ -68,7 +89,7 @@ export function requireAuth(allowedRoles: string[] = DEFAULT_AUTHENTICATED_ROLES
       if (!session) return c.json({ success: false, error: 'Unauthorized — vui lòng đăng nhập' }, 401);
       if ('blocked' in session) return c.json({ success: false, error: session.blocked }, 403);
       const user = toUser(session.payload);
-      if (!allowedRoles.includes(user.role)) return c.json({ success: false, error: 'Không đủ quyền truy cập' }, 403);
+      if (!hasAllowedRole(user.role, allowedRoles)) return c.json({ success: false, error: 'Không đủ quyền truy cập' }, 403);
       c.set('user', user);
       if (user.tier) c.set('userTier', user.tier);
       authenticatedUser = user;

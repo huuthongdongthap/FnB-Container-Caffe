@@ -13,6 +13,10 @@ export interface Env {
   // KV Namespace
   AUTH_KV: import('@cloudflare/workers-types').KVNamespace;
 
+  // R2 Media Storage (optional — configure [[r2_buckets]] in wrangler.toml when provisioned)
+  MEDIA_BUCKET?: import('@cloudflare/workers-types').R2Bucket;
+  MEDIA_PUBLIC_BASE_URL?: string;
+
   // Auth
   JWT_SECRET: string;
   JWT_EXPIRY_SECONDS?: string;

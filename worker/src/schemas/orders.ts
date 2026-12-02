@@ -239,6 +239,8 @@ export const OrderRoutes = {
         locationId: z.string().min(1).optional(),
         status: OrderStatusEnum.optional(),
         paymentStatus: PaymentStatusEnum.optional(),
+        order_type: z.enum(['dine_in', 'takeaway', 'delivery']).optional(),
+        orderType: z.enum(['dine_in', 'takeaway', 'delivery']).optional(),
         dateFrom: z.string().date().optional(),
         dateTo: z.string().date().optional(),
         customerId: z.string().min(1).optional(),

@@ -16490,7 +16490,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                       tier: 'bronze',
                       current_points: 500,
                       lifetime_points: 500,
-                      birthday: '1995-11-15',
+                      birthday: `1995-${String(new Date().getMonth() + 1).padStart(2, '0')}-15`,
                       created_at: '2026-11-04T12:00:00.000Z',
                       updated_at: '2026-11-04T12:00:00.000Z',
                     };
@@ -16499,7 +16499,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                     return {
                       id: String(args[0]),
                       tenant_id: 'sadec',
-                      birthday: '1995-11-15',
+                      birthday: `1995-${String(new Date().getMonth() + 1).padStart(2, '0')}-15`,
                     };
                   }
                   if (sql.includes('FROM loyalty_transactions')) {
