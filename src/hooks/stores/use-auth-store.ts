@@ -91,12 +91,6 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       });
 
       if (!isCurrentLogin(attempt)) return;
-      if (res?.token && typeof window !== 'undefined') {
-        try {
-          localStorage.setItem(AUTH_TOKEN_KEY, res.token);
-        } catch { /* storage quota or restricted */ }
-      }
-
       const resolvedUser = res?.user || res?.data?.user;
       if (resolvedUser) {
         if (res?.token) saveClientSession(res.token, resolvedUser);
@@ -107,6 +101,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         }
         set(state => ({ user: resolvedUser, loading: false, error: null, sessionVersion: state.sessionVersion + 1 }));
       } else {
+        if (res?.token) { try { localStorage.setItem(AUTH_TOKEN_KEY, res.token); } catch { /* restricted storage */ } }
         await get().fetchMe();
       }
     } catch (err) {

@@ -1,73 +1,51 @@
-/**
- * use-shift-attendance — Fetches the current staff member's active shift / attendance state.
- *
- * Attendance states (from server shift DTO):
- *   - 'active' / 'in_progress' — clocked in (clock_in set, clock_out null) → can clock out / complete actions
- *   - 'scheduled' — shift scheduled but not yet clocked in → cannot clock out
- *   - 'completed' — already clocked out
- *   - 'cancelled' — shift cancelled
- *   - null        — no shift data at all
- *
- * The hook returns a single canonical attendance record for the current user:
- * the most recent row that is 'active' or 'scheduled', falling back to the
- * latest row overall when none match.
- */
-
-import { useQuery } from '@tanstack/react-query';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiFetch } from '@/lib/api-client';
-import { useAuthStore } from './stores/use-auth-store';
+import { readSessionSnapshot, useClientSessionScope } from '@/lib/client-session';
 
 export interface ShiftAttendance {
-  shiftId: string;
-  checkIn: string | null;
-  checkOut: string | null;
-  status: 'active' | 'in_progress' | 'scheduled' | 'completed' | 'cancelled' | null;
-  isClockedIn: boolean;
+  id: string;
+  staff_id: string;
+  tenant_id: string;
+  clock_in: string | null;
+  clock_out: string | null;
+  attendance_state: string | null;
 }
 
-interface AttendanceResponse {
-  success: boolean;
-  data: {
-    attendance: ShiftAttendance[];
-  };
+function activeShift(records: ShiftAttendance[], staffId?: string, tenantId?: string) {
+  return records.find(row => staffId && tenantId && row.staff_id === staffId && row.tenant_id === tenantId &&
+    row.attendance_state !== 'cancelled' && Boolean(row.clock_in) && row.clock_out === null);
 }
+export const hasActiveStaffAttendance = (records: ShiftAttendance[], staffId?: string, tenantId?: string) =>
+  Boolean(activeShift(records, staffId, tenantId));
 
-function pickCanonical(attendance: ShiftAttendance[]): ShiftAttendance | undefined {
-  if (attendance.length === 0) return undefined;
-  // Prefer an in-progress / scheduled row over completed/cancelled ones.
-  const activeOrScheduled = attendance.find((a) => a.status === 'in_progress' || a.status === 'scheduled');
-  if (activeOrScheduled) return activeOrScheduled;
-  return attendance[0];
-}
+type Load = { key: string; id: string | null; error: Error | null };
 
-export function useShiftAttendance() {
-  const user = useAuthStore((state) => state.user);
-
-  const query = useQuery<AttendanceResponse>({
-    queryKey: ['staff-attendance', user?.id ?? ''],
-    queryFn: () => apiFetch<AttendanceResponse>('/api/staff/attendance'),
-    enabled: Boolean(user),
-    staleTime: 30_000,
-  });
-
-  const canonical = pickCanonical(query.data?.data?.attendance ?? []);
-
-  return {
-    ...query,
-    attendance: canonical,
-    isClockedIn: Boolean(
-      canonical
-        ? canonical.status === 'active' ||
-            canonical.status === 'in_progress' ||
-            (canonical.checkIn !== null && canonical.checkOut === null)
-        : false,
-    ),
-    canClockOut: Boolean(
-      canonical
-        ? canonical.status === 'active' ||
-            canonical.status === 'in_progress' ||
-            (canonical.checkIn !== null && canonical.checkOut === null)
-        : false,
-    ),
-  };
+/** Only a successful read for this open panel and session enables clock actions. */
+export function useShiftAttendance(open = false) {
+  const scope = useClientSessionScope();
+  const seq = useRef(0);
+  const [result, setResult] = useState<Load | null>(null);
+  const { userId, tenantId, token } = scope;
+  const key = JSON.stringify([userId, tenantId, token]);
+  const fetchAttendance = useCallback(async () => {
+    const request = ++seq.current;
+    setResult(null);
+    try {
+      if (!userId || !token) throw new Error('Chưa xác định nhân viên');
+      const res = await apiFetch<{ success: boolean; data: ShiftAttendance[] }>('/api/shifts/today');
+      if (!res?.success || !Array.isArray(res.data)) throw new Error('Không tải được dữ liệu chấm công');
+      const fresh = readSessionSnapshot();
+      if (request !== seq.current || fresh.userId !== userId || fresh.tenantId !== tenantId || fresh.token !== token) return;
+      setResult({ key, id: activeShift(res.data, userId, tenantId)?.id ?? null, error: null });
+    } catch (cause) {
+      if (request === seq.current) setResult({ key, id: null, error: cause instanceof Error ? cause : new Error('Không tải được dữ liệu chấm công') });
+    }
+  }, [userId, tenantId, token, key]);
+  useEffect(() => {
+    if (open) void fetchAttendance(); else setResult(null);
+    return () => { seq.current++; };
+  }, [open, fetchAttendance]);
+  const current = open && result?.key === key ? result : null;
+  return { isLoading: open && !current, error: current?.error ?? null, isError: Boolean(current?.error),
+    activeShiftId: current?.id ?? null, isClockedIn: Boolean(current?.id), fetchAttendance };
 }

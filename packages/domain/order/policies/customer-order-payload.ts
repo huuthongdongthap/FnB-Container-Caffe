@@ -23,6 +23,7 @@ export {
 
 export interface CustomerOrderItemPayload {
   id?: string;
+  menuItemId?: string;
   name: string;
   quantity: number;
   unitPriceCents: number;
@@ -75,12 +76,13 @@ function parseSnapshotItems(itemsRaw: unknown): CustomerOrderItemPayload[] {
     const modifiers = Array.isArray(it.modifiers)
       ? (it.modifiers as Array<Record<string, unknown>>).map((m) => ({
           name: String(m.name || ''),
-          priceAdjustment: Number(m.priceAdjustment ?? m.price ?? 0),
+          priceAdjustment: Number(m.priceAdjustment ?? m.price_delta ?? m.price ?? 0),
         }))
       : undefined;
 
     return {
       id: it.id ? String(it.id) : undefined,
+      ...(typeof it.menuItemId === 'string' ? { menuItemId: it.menuItemId } : {}),
       name: String(it.name || it.product_name || 'Item'),
       quantity: qty,
       unitPriceCents: unitPrice,

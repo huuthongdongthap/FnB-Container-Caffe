@@ -6,15 +6,10 @@ import { StitchCheckoutNew, type CheckoutNewFormData, type CheckoutNewSummary } 
 import { useCart } from '@/hooks/use-cart';
 import { useOrderStore, useOrderStoreWithOfflineFlush } from '@/hooks/stores/use-order-store';
 import { usePaymentStore } from '@/hooks/stores/use-payment-store';
-import { useAuthStore } from '@/hooks/stores/use-auth-store';
-import { API_BASE } from '@/lib/api-client';
 import { isAllowedPaymentUrl } from '@/lib/safe-redirect';
-import { clearCheckoutIntent, resolveCheckoutOrder } from './checkout-intent';
-
-function checkoutIdentity(): string {
-  const user = useAuthStore.getState().user;
-  return JSON.stringify([API_BASE, user?.tenantId ?? 'default', user?.id ?? 'guest']);
-}
+import { clearCheckoutIntent, completeCheckout, resolveCheckoutOrder } from './checkout-intent';
+import { checkoutIdentity, checkoutSnapshot } from './checkout-ownership';
+import { reorderItems } from '@/hooks/stores/cart-reorder-helper';
 
 export function CheckoutPage() {
   const navigate = useNavigate();
@@ -35,7 +30,6 @@ export function CheckoutPage() {
     subtotal,
     deliveryFee,
     qualifiesForFreeDelivery,
-    addItem,
     updateQuantity,
     removeItem,
     clearCart,
@@ -49,41 +43,16 @@ export function CheckoutPage() {
     if (!orderId || paymentStatus || items.length > 0 || restoredOrderRef.current === orderId) {
       return;
     }
-    restoredOrderRef.current = orderId;
+    const identity = checkoutIdentity();
     let active = true;
     useOrderStore
       .getState()
       .fetchOrder(orderId)
       .then(() => {
         const order = useOrderStore.getState().currentOrder;
-        if (!active || !order || !Array.isArray(order.items) || order.items.length === 0) return;
-        for (const item of order.items) {
-          const rawItem = item as typeof item & {
-            id?: string;
-            productId?: string;
-            product_id?: string;
-            price?: number;
-            image?: string;
-          };
-          const qty = Math.max(1, item.quantity || 1);
-          const resolvedProductId = (rawItem.productId || rawItem.product_id || rawItem.id || '').trim();
-          const itemId = resolvedProductId || item.name;
-          const itemPrice = Number(rawItem.unitPriceCents ?? rawItem.price ?? 0);
-          const itemModifiers = Array.isArray(item.modifiers) && item.modifiers.length > 0
-            ? item.modifiers.map((m) => (typeof m === 'string' ? m : m.name)).filter(Boolean)
-            : undefined;
-          for (let q = 0; q < qty; q += 1) {
-            addItem({
-              id: itemId,
-              ...(resolvedProductId ? { productId: resolvedProductId } : {}),
-              name: item.name,
-              price: itemPrice,
-              image: rawItem.image ?? '',
-              ...(itemModifiers && itemModifiers.length > 0 ? { modifiers: itemModifiers } : {}),
-              notes: item.notes ?? undefined,
-            });
-          }
-        }
+        if (!active || checkoutIdentity() !== identity || order?.id !== orderId || !Array.isArray(order.items)) return;
+        restoredOrderRef.current = orderId;
+        reorderItems(order.items, 'restore-if-empty');
       })
       .catch(() => {
         /* best-effort restore */
@@ -91,7 +60,7 @@ export function CheckoutPage() {
     return () => {
       active = false;
     };
-  }, [searchParams, items.length, addItem]);
+  }, [searchParams, items.length]);
 
   /* ── Handle redirect from checkout.html (PayOS return URL bridge) ── */
   useEffect(() => {
@@ -175,10 +144,7 @@ export function CheckoutPage() {
           price: i.price,
           quantity: i.quantity,
           ...(itemModifiers ? { modifiers: itemModifiers } : {}),
-          notes: [
-            i.notes,
-            itemModifiers ? `Tùy chọn: ${itemModifiers.join(', ')}` : '',
-          ].filter(Boolean).join(' | '),
+          notes: i.notes ?? '',
         };
       }),
       total: effectiveTotal,
@@ -205,18 +171,11 @@ export function CheckoutPage() {
     };
 
     try {
-      const { intent, order, identity, alreadyPaid } = await resolveCheckoutOrder({ payload, identity: checkoutIdentity,
+      const { order, identity, alreadyPaid } = await resolveCheckoutOrder({ payload, snapshot: checkoutSnapshot(items), identity: checkoutIdentity,
         createOrder: useOrderStore.getState().createOrder,
         creationError: () => useOrderStore.getState().error || t('failedToCreateOrder'),
       });
       const { id: orderId, total: serverTotal } = order;
-      try {
-        localStorage.removeItem('aura_active_booking');
-        localStorage.removeItem('aura_checkout_form');
-        localStorage.removeItem('aura_selected_promo_code');
-      } catch {
-        /* ignore storage errors */
-      }
 
       // Handle PayOS redirect with internal retry
       if (formData.paymentMethod === 'payos' && !alreadyPaid && serverTotal > 0) {
@@ -237,19 +196,15 @@ export function CheckoutPage() {
       }
 
       // Acknowledge COD or an already settled retry, then show its confirmation.
-      clearCheckoutIntent(intent.key);
-      try {
-        localStorage.removeItem('aura_checkout_form');
-        localStorage.removeItem('aura_selected_promo_code');
-      } catch { /* storage unavailable */ }
-      clearCart();
+      await completeCheckout(orderId);
+      if (checkoutIdentity() !== identity) throw new Error('Phiên đăng nhập đã thay đổi. Vui lòng thử lại.');
       navigate(`/order-success?order_id=${orderId}`);
     } catch (err) {
       setPayosRetrying(false);
       submittingRef.current = false;
       throw err; // StitchCheckout catches and displays the error
     }
-  }, [items, subtotal, totalItems, clearCart, clearPaymentError, navigate, retryCreatePaymentLink, t]);
+  }, [items, subtotal, totalItems, clearPaymentError, navigate, retryCreatePaymentLink, t]);
 
   const isRedirecting = Boolean(searchParams.get('payment') && searchParams.get('order_id'));
 

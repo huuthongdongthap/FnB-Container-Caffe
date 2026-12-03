@@ -2828,5 +2828,26 @@
   },
   "notificationSettings": {
     "testing": "Sending test notification..."
+  },
+  "franchiseReports": {
+    "title": "Franchise Reports & Royalty | Aura Cafe Admin",
+    "description": "Multi-branch revenue reconciliation and franchise royalty fees",
+    "fromDate": "From date",
+    "toDate": "To date",
+    "retry": "Retry",
+    "loadingLocations": "Loading location data...",
+    "loadingMetrics": "Loading revenue metrics...",
+    "locationsError": "Could not load location data",
+    "metricsError": "Could not load data for locations",
+    "noLocations": "No franchise locations registered within this branch range.",
+    "partialFailure": "Partial data unavailable",
+    "empty": {
+      "noLocations": "No sales points available in the selected time range.",
+      "noRevenue": "No revenue"
+    },
+    "zeroData": {
+      "title": "No revenue",
+      "description": "No revenue recorded for all locations in the selected time period."
+    }
   }
 }

@@ -392,7 +392,9 @@ export async function handleGetOrderById(c: Context<{ Bindings: Env }>) {
   const { items, payments } = await fetchOrderItemsAndPayments(db, String(order.id), effectiveOrderTenant);
   return c.json({
     success: true,
-    data: projectForActor(scope, order, items, formatOrder, formatCustomerOrder, payments),
+    data: projectForActor(scope, order, items, formatOrder, (row, lines) => formatCustomerOrder(row, lines, {
+      includeNotes: Boolean(scope.owner && row.customer_id) || orderTokenVerified,
+    }), payments),
   });
 }
 
@@ -451,7 +453,8 @@ export async function handleTrackOrder(c: Context<{ Bindings: Env }>) {
   }
 
   const { items } = await fetchOrderItemsAndPayments(db, String(order.id), effectiveOrderTenant);
-  const canReadPrivateNotes = Boolean(effectiveUser) || orderTokenVerified;
+  const scope = resolveCustomerScope(c);
+  const canReadPrivateNotes = scope.allowAll || Boolean(scope.owner && order.customer_id) || orderTokenVerified;
   return c.json({
     success: true,
     data: formatCustomerOrder(order, items, { includeNotes: canReadPrivateNotes }),

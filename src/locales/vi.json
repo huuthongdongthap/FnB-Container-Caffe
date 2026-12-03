@@ -2828,5 +2828,26 @@
   },
   "notificationSettings": {
     "testing": "Đang gửi thông báo thử..."
+  },
+  "franchiseReports": {
+    "title": "Báo cáo Nhượng quyền & Phí Bản quyền | Aura Cafe Admin",
+    "description": "Đối soát doanh thu đa chi nhánh và phí bản quyền nhượng quyền AURA SPACE",
+    "fromDate": "Từ ngày",
+    "toDate": "Đến ngày",
+    "retry": "Thử lại",
+    "loadingLocations": "Đang tải số liệu nhượng quyền...",
+    "loadingMetrics": "Đang tải chỉ số doanh thu...",
+    "locationsError": "Không thể tải danh sách điểm",
+    "metricsError": "Không thể tải dữ liệu cho các điểm",
+    "noLocations": "Chưa có điểm bán nhượng quyền nào",
+    "partialFailure": "Một phần cho một số điểm thất bại",
+    "empty": {
+      "noLocations": "Không có điểm bán nhượng quyền nào",
+      "noRevenue": "Không có doanh thu"
+    },
+    "zeroData": {
+      "title": "Không có doanh thu",
+      "description": "Chưa có doanh thu nào được ghi nhận cho các điểm bán trong khoảng thời gian đã chọn."
+    }
   }
 }

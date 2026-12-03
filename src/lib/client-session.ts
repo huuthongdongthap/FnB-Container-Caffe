@@ -1,6 +1,7 @@
 /** Shared web/mobile session state. Device enrollment survives logout/expiry. */
 import { useEffect, useState } from 'react';
 import { offlineDb } from './offline-db';
+import { clearWalletCartTransfer, getWalletCartTransferToken } from './wallet-transfer';
 export interface ClientSessionUser { id: string; name: string; role: string; email?: string; tenantId?: string; tenant_id?: string; phone?: string; device_id?: string }
 export interface SessionSnapshot {
   token: string | null;
@@ -31,6 +32,8 @@ const sessionKeys = [
   'aura_customer_profile',
   'aura_checkout_form',
   'aura_saved_customer',
+  'aura_active_booking',
+  'aura_selected_promo_code',
   ...cartScopedKeys,
 ];
 const accountScopedKeys = [
@@ -41,6 +44,8 @@ const accountScopedKeys = [
   'aura_customer_profile',
   'aura_checkout_form',
   'aura_saved_customer',
+  'aura_active_booking',
+  'aura_selected_promo_code',
   ...cartScopedKeys,
 ];
 export function storedValue<T>(key: string, fallback: T): T {
@@ -63,16 +68,10 @@ export function saveClientSession(token: string, user: ClientSessionUser, device
     const previous = readSessionSnapshot();
     const next = readSessionSnapshot({ token, user, deviceToken: null, error: null });
     if (!isSameAccountScope(previous, next)) {
-      // During active checkout, preserve cart so guest login during checkout doesn't lose items.
-      // Cart will be cleared after order is acknowledged (see acknowledgeCheckoutOrder in checkout-intent.ts).
-      const hasActiveCheckoutIntent = typeof sessionStorage !== 'undefined' && sessionStorage.getItem('aura_checkout_intent_v1');
-      const keysToClear = hasActiveCheckoutIntent
-        ? accountScopedKeys.filter(k => !cartScopedKeys.includes(k))
-        : accountScopedKeys;
-      keysToClear.forEach(key => localStorage.removeItem(key));
-      if (!hasActiveCheckoutIntent) {
-        try { sessionStorage.removeItem('aura_checkout_intent_v1'); } catch { /* ignore */ }
-      }
+      const nonce = window.location.pathname === '/account' && new URLSearchParams(window.location.search).get('walletCart');
+      if (previous.token || previous.userId || previous.tenantId !== next.tenantId || next.role !== 'customer' || !nonce || nonce !== getWalletCartTransferToken()) clearWalletCartTransfer();
+      accountScopedKeys.forEach(key => localStorage.removeItem(key));
+      try { sessionStorage.removeItem('aura_checkout_intent_v1'); } catch { /* ignore */ }
       void offlineDb.clearCachesAndSynced().catch(() => {});
     }
     for (const key of ['aura_auth_user', 'aura_user_data', 'mobile_user']) localStorage.setItem(key, JSON.stringify(user));
@@ -83,6 +82,7 @@ export function saveClientSession(token: string, user: ClientSessionUser, device
 }
 export function invalidateClientSession(expectedToken?: string | null, error: string | null = null, forgetDevice = false) {
   if (expectedToken && readClientSession().token !== expectedToken) return false;
+  clearWalletCartTransfer();
   revision++;
   try {
     sessionKeys.forEach(key => localStorage.removeItem(key));
