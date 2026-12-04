@@ -30,6 +30,7 @@ import {
   DEFAULT_ORDERS,
   GLASS_CLASSES,
 } from './stitch-order-mgmt-default';
+import { ORDERS_STYLES } from './stitch-order-mgmt-styles';
 import { StitchOrderMgmtHeader as _StitchOrderMgmtHeader } from './StitchOrderMgmtNew-header';
 import { StitchOrderMgmtDashboard } from './StitchOrderMgmtNew-dashboard';
 import { StitchOrderMgmtTable } from './StitchOrderMgmtNew-table';
@@ -110,6 +111,7 @@ export function StitchOrderMgmtNew({
 
   return (
     <div className="relative min-h-screen font-sans text-[var(--aura-text-primary,#e8e8e8)]">
+      <style>{ORDERS_STYLES}</style>
       <main
         className={cn('min-h-screen px-4 pb-8 pt-4 md:px-6')}
         aria-label={tTerminal('mainContent')}
@@ -119,7 +121,7 @@ export function StitchOrderMgmtNew({
           {(mutationError || error) && (
             <div
               role="alert"
-              className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-red-400/40 bg-red-500/15 px-4 py-3 text-sm text-red-200"
+              className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[var(--aura-error,#ffb4ab)]/40 bg-[var(--aura-error,#ffb4ab)]/15 px-4 py-3 text-sm text-[var(--aura-error,#ffb4ab)]"
             >
               <div className="flex items-center gap-2">
                 <AlertCircle size={16} className="shrink-0" />

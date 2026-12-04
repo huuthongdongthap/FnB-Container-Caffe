@@ -121,7 +121,7 @@ function SearchAndFilters({
             className="rounded-lg border border-white/10 bg-[var(--aura-bg-page, var(--aura-bg-surface))] px-3 py-2.5 text-sm text-[var(--aura-text-primary, #e8e8e8)] outline-none focus:border-[var(--aura-primary, #c6c6c7)] sm:w-40"
           >
             {SEARCH_FIELDS.map((field) => (
-              <option key={field} value={field} className="bg-[#0A1A2E] text-white">
+              <option key={field} value={field} className="bg-[var(--aura-bg-page,#00142c)] text-white">
                 {t(`orderMgmt.searchField.${field}`, { defaultValue: field })}
               </option>
             ))}
@@ -168,7 +168,7 @@ function SearchAndFilters({
                     className={cn(
                       'rounded-md px-2.5 py-1.5 text-xs font-semibold transition-colors',
                       isActive
-                        ? 'bg-amber-400/20 text-amber-200'
+                        ? 'bg-[var(--aura-tertiary,#efbd8a)]/20 text-[var(--aura-tertiary,#efbd8a)]'
                         : 'text-[var(--aura-text-secondary, #a0a8b0)] hover:bg-white/10 hover:text-white',
                     )}
                   >
@@ -351,7 +351,7 @@ function OrderListSection({
                         <div className="text-[var(--aura-text-secondary, #a0a8b0)]">{order.tableName || order.table}</div>
                       )}
                       {order.deliveryTime && order.deliveryTime !== 'now' && (
-                        <div className="text-amber-200/90">{order.deliveryTime}</div>
+                        <div className="text-[var(--aura-tertiary,#efbd8a)]/90">{order.deliveryTime}</div>
                       )}
                     </td>
                     <td className="px-4 py-3">
@@ -375,12 +375,12 @@ function OrderListSection({
                             </div>
                           )}
                           {it.notes && (
-                            <div className="pl-3 text-[11px] italic text-amber-200/80">{it.notes}</div>
+                            <div className="pl-3 text-[11px] italic text-[var(--aura-tertiary,#efbd8a)]/80">{it.notes}</div>
                           )}
                         </div>
                       ))}
                       {order.notes && (
-                        <div className="mt-1 rounded bg-white/5 px-1.5 py-0.5 text-[11px] italic text-amber-200/90">
+                        <div className="mt-1 rounded bg-white/5 px-1.5 py-0.5 text-[11px] italic text-[var(--aura-tertiary,#efbd8a)]/90">
                           {order.notes}
                         </div>
                       )}
@@ -400,7 +400,7 @@ function OrderListSection({
                                   ? 'bg-emerald-500/15 text-emerald-300'
                                   : order.paymentStatus === 'refunded'
                                     ? 'bg-slate-500/20 text-slate-300'
-                                    : 'bg-amber-500/15 text-amber-300',
+                                    : 'bg-[var(--aura-tertiary,#efbd8a)]/15 text-[var(--aura-tertiary,#efbd8a)]',
                               )}
                             >
                               {paymentStatusLabel}
@@ -413,12 +413,12 @@ function OrderListSection({
                       <div className="flex flex-col items-start gap-1">
                         <StatusBadge status={order.status} />
                         {order.isHeldOutOfKds && (
-                          <span className="rounded border border-amber-400/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                          <span className="rounded border border-[var(--aura-tertiary,#efbd8a)]/40 bg-[var(--aura-tertiary,#efbd8a)]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--aura-tertiary,#efbd8a)]">
                             {t('orderMgmt.heldOutOfKdsShort', { defaultValue: 'Giữ khỏi KDS' })}
                           </span>
                         )}
                         {!order.isHeldOutOfKds && order.unpaidWarning && (
-                          <span className="text-[10px] text-amber-200">{order.unpaidWarning}</span>
+                          <span className="text-[10px] text-[var(--aura-tertiary,#efbd8a)]">{order.unpaidWarning}</span>
                         )}
                       </div>
                     </td>
@@ -429,7 +429,7 @@ function OrderListSection({
                           <button
                             type="button"
                             onClick={() => onOrderAction(order.id, 'confirmed')}
-                            className="rounded border border-sky-400/40 bg-sky-500/15 px-2 py-1 text-xs font-semibold text-sky-200 hover:bg-sky-500/25"
+                            className="rounded border border-[var(--aura-primary,#b8c7e2)]/40 bg-[var(--aura-primary,#b8c7e2)]/15 px-2 py-1 text-xs font-semibold text-[var(--aura-primary,#b8c7e2)] hover:bg-[var(--aura-primary,#b8c7e2)]/25"
                           >
                             {tTerminal('confirm')}
                           </button>
@@ -456,7 +456,7 @@ function OrderListSection({
                           <button
                             type="button"
                             onClick={() => onCancelOrder(order)}
-                            className="rounded border border-red-400/30 bg-red-500/10 px-2 py-1 text-xs text-red-300 hover:bg-red-500/20"
+                            className="rounded border border-[var(--aura-error,#ffb4ab)]/30 bg-[var(--aura-error,#ffb4ab)]/10 px-2 py-1 text-xs text-[var(--aura-error,#ffb4ab)] hover:bg-[var(--aura-error,#ffb4ab)]/20"
                           >
                             {tTerminal('cancel')}
                           </button>
