@@ -15,9 +15,9 @@ export function InventorySuppliersTab({
 }: Readonly<InventorySuppliersTabProps>) {
   const poStatusBadge: Record<string, string> = {
     draft: 'bg-white/10 text-white',
-    ordered: 'bg-sky-500/20 text-sky-300',
-    received: 'bg-emerald-500/20 text-emerald-300',
-    cancelled: 'bg-rose-500/20 text-rose-300',
+    ordered: 'bg-[var(--aura-primary,#b8c7e2)]/20 text-[var(--aura-primary,#b8c7e2)]',
+    received: 'bg-[var(--aura-secondary,#c6c6c7)]/20 text-[var(--aura-secondary,#c6c6c7)]',
+    cancelled: 'bg-[var(--aura-error,#ffb4ab)]/20 text-[var(--aura-error,#ffb4ab)]',
   };
 
   return (
@@ -54,8 +54,8 @@ export function InventorySuppliersTab({
                   </h4>
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
                     sup.is_active === 0 || (sup as any).is_active === false
-                      ? 'bg-rose-500/20 text-rose-300'
-                      : 'bg-emerald-500/20 text-emerald-300'
+                      ? 'bg-[var(--aura-error,#ffb4ab)]/20 text-[var(--aura-error,#ffb4ab)]'
+                      : 'bg-[var(--aura-secondary,#c6c6c7)]/20 text-[var(--aura-secondary,#c6c6c7)]'
                   }`}>
                     {sup.is_active === 0 || (sup as any).is_active === false ? 'Tạm dừng' : 'Hoạt động'}
                   </span>

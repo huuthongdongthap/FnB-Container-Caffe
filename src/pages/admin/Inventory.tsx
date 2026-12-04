@@ -133,7 +133,7 @@ export default function InventoryPage() {
           </div>
 
           {ingredientsQ.isError && (
-            <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300 flex items-center justify-between gap-3">
+            <div role="alert" className="rounded-xl border border-[var(--aura-error,#ffb4ab)]/30 bg-[var(--aura-error,#ffb4ab)]/10 px-4 py-3 text-xs text-[var(--aura-error,#ffb4ab)] flex items-center justify-between gap-3">
               <span>
                 {ingredientsQ.error instanceof Error && ingredientsQ.error.message
                   ? `Không thể tải danh sách nguyên liệu: ${ingredientsQ.error.message}`
@@ -142,14 +142,14 @@ export default function InventoryPage() {
               <button
                 type="button"
                 onClick={() => void ingredientsQ.refetch()}
-                className="shrink-0 rounded-lg border border-rose-400/40 px-3 py-1 font-semibold text-rose-200 hover:bg-rose-500/20"
+                className="shrink-0 rounded-lg border border-[var(--aura-error,#ffb4ab)]/40 px-3 py-1 font-semibold text-[var(--aura-error,#ffb4ab)] hover:bg-[var(--aura-error,#ffb4ab)]/20"
               >
                 Thử lại
               </button>
             </div>
           )}
           {activeTab === 'movements' && movementsQ.isError && (
-            <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300 flex items-center justify-between gap-3">
+            <div role="alert" className="rounded-xl border border-[var(--aura-error,#ffb4ab)]/30 bg-[var(--aura-error,#ffb4ab)]/10 px-4 py-3 text-xs text-[var(--aura-error,#ffb4ab)] flex items-center justify-between gap-3">
               <span>
                 {movementsQ.error instanceof Error && movementsQ.error.message
                   ? `Không thể tải lịch sử biến động kho: ${movementsQ.error.message}`
@@ -158,14 +158,14 @@ export default function InventoryPage() {
               <button
                 type="button"
                 onClick={() => void movementsQ.refetch()}
-                className="shrink-0 rounded-lg border border-rose-400/40 px-3 py-1 font-semibold text-rose-200 hover:bg-rose-500/20"
+                className="shrink-0 rounded-lg border border-[var(--aura-error,#ffb4ab)]/40 px-3 py-1 font-semibold text-[var(--aura-error,#ffb4ab)] hover:bg-[var(--aura-error,#ffb4ab)]/20"
               >
                 Thử lại
               </button>
             </div>
           )}
           {activeTab === 'suppliers' && (suppliersQ.isError || purchaseOrdersQ.isError) && (
-            <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300 flex items-center justify-between gap-3">
+            <div role="alert" className="rounded-xl border border-[var(--aura-error,#ffb4ab)]/30 bg-[var(--aura-error,#ffb4ab)]/10 px-4 py-3 text-xs text-[var(--aura-error,#ffb4ab)] flex items-center justify-between gap-3">
               <span>
                 {suppliersQ.error instanceof Error && suppliersQ.error.message
                   ? `Không thể tải nhà cung cấp: ${suppliersQ.error.message}`
@@ -179,7 +179,7 @@ export default function InventoryPage() {
                   if (suppliersQ.isError) void suppliersQ.refetch();
                   if (purchaseOrdersQ.isError) void purchaseOrdersQ.refetch();
                 }}
-                className="shrink-0 rounded-lg border border-rose-400/40 px-3 py-1 font-semibold text-rose-200 hover:bg-rose-500/20"
+                className="shrink-0 rounded-lg border border-[var(--aura-error,#ffb4ab)]/40 px-3 py-1 font-semibold text-[var(--aura-error,#ffb4ab)] hover:bg-[var(--aura-error,#ffb4ab)]/20"
               >
                 Thử lại
               </button>
@@ -199,7 +199,7 @@ export default function InventoryPage() {
                   onClick={() => setActiveTab(tab.id)}
                   className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-all shrink-0 ${
                     isActive
-                      ? 'bg-[var(--aura-chrome-light,#c9d6df)] text-[var(--md-sys-color-on-primary)] shadow-sm'
+                      ? 'bg-[var(--aura-primary,#b8c7e2)] text-[var(--aura-on-primary,#223146)] shadow-sm'
                       : 'bg-white/5 text-[var(--aura-text-muted)] hover:bg-white/10 hover:text-[var(--aura-text-primary)]'
                   }`}
                 >
