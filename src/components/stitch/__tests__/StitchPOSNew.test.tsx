@@ -184,6 +184,23 @@ describe('StitchPOSNew', () => {
     expect(onCompleteOrder).toHaveBeenCalled();
   });
 
+  it('shows loading state beside Complete Order button while creating order', () => {
+    renderWithProviders(<StitchPOSNew menuItems={CUSTOM_ITEMS} isCompleting />);
+    const completeBtn = screen.getByTestId('pos-complete-order-btn');
+    expect(completeBtn).toBeDisabled();
+    expect(completeBtn.getAttribute('aria-busy')).toBe('true');
+    expect(screen.getByText(/Đang tạo đơn/i)).toBeInTheDocument();
+  });
+
+  it('blocks duplicate submission while Complete Order is in flight', () => {
+    const onCompleteOrder = vi.fn().mockResolvedValue(undefined);
+    renderWithProviders(<StitchPOSNew menuItems={CUSTOM_ITEMS} onCompleteOrder={onCompleteOrder} isCompleting />);
+    const completeBtn = screen.getByTestId('pos-complete-order-btn');
+    expect(completeBtn).toBeDisabled();
+    fireEvent.click(completeBtn);
+    expect(onCompleteOrder).not.toHaveBeenCalled();
+  });
+
   it('renders table and guest labels', () => {
     renderWithProviders(<StitchPOSNew tableLabel="T-5" guestLabel="VIP" />);
     expect(screen.getByText('T-5')).toBeTruthy();
@@ -332,13 +349,13 @@ describe('StitchPOSNew', () => {
     expect(mainEl.className).toContain('overflow-hidden');
 
     const footer = screen.getByTestId('pos-footer');
-    expect(footer.className).toContain('bg-[var(--aura-noir-void,#050814)]/95');
+    expect(footer.className).toContain('bg-[var(--aura-surface-container-low)]/95');
     expect(footer.className).not.toContain('rgba(var(--aura-');
 
     const printBtn = screen.getByLabelText('Print Receipt');
     const endShiftBtn = screen.getByLabelText('End Shift');
     expect(footer.contains(printBtn)).toBe(true);
     expect(footer.contains(endShiftBtn)).toBe(true);
-    expect(endShiftBtn.className).toContain('bg-[#f2c08d]');
+    expect(endShiftBtn.className).toContain('bg-[var(--aura-tertiary)]');
   });
 });

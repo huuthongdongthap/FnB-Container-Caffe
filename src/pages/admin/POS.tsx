@@ -224,7 +224,7 @@ export default function AdminPOSPage() {
   const [cartResetKey, setCartResetKey] = useState(0);
   const [lastCompletedReceipt, setLastCompletedReceipt] = useState<ThermalReceiptData | null>(null);
   const [activePrintReceipt, setActivePrintReceipt] = useState<ThermalReceiptData | null>(null);
-  const [, setIsCompleting] = useState(false);
+  const [isCompleting, setIsCompletingUI] = useState(false);
   const isCompletingRef = useRef(false);
   const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -424,7 +424,7 @@ export default function AdminPOSPage() {
       if (isCompletingRef.current) return false;
       isCompletingRef.current = true;
 
-      setIsCompleting(true);
+      setIsCompletingUI(true);
       setCheckoutError(null);
       setCheckoutSuccess(false);
       setPaymentUrl(null);
@@ -679,7 +679,7 @@ export default function AdminPOSPage() {
         return false;
       } finally {
         isCompletingRef.current = false;
-        setIsCompleting(false);
+        setIsCompletingUI(false);
       }
     },
     [paymentMethod, orderType, deliveryAddress, deliveryRecipientName, deliveryRecipientPhone, cashTendered, activeShift, refetchShifts, checkoutMutation.mutateAsync, payOSMutation.mutateAsync, customer, useCashback, selectedTableId, tables, user?.name, user?.email, canCollectCod, queryClient, t, navigate],
@@ -838,7 +838,10 @@ export default function AdminPOSPage() {
 
   /* ── Render ───────────────────────────────────────────────────────── */
   return (
-    <div className="relative min-h-screen print:min-h-0">
+    <div
+      className="relative min-h-screen print:min-h-0"
+      style={{ contain: 'layout size style', containIntrinsicSize: '100vw 100vh' }}
+    >
       <ThermalReceipt receipt={activePrintReceipt} />
       <StitchPOSNew
         key={`${activeTenant}:${sessionVersion}`}
@@ -898,6 +901,7 @@ export default function AdminPOSPage() {
           setShiftHandoverOpen(true);
         }}
         cartResetKey={cartResetKey}
+        isCompleting={isCompleting}
       />
 
       <div className="print:hidden no-print">
@@ -969,7 +973,7 @@ export default function AdminPOSPage() {
                     setShiftModalMode('open');
                     setShiftHandoverOpen(true);
                   }}
-                  className="rounded-md bg-amber-300 px-2.5 py-1 text-xs font-bold text-[#1a1008] hover:brightness-105 cursor-pointer"
+                  className="rounded-md bg-[var(--aura-tertiary)] px-2.5 py-1 text-xs font-bold text-[var(--aura-on-tertiary)] hover:bg-[var(--aura-tertiary)]/90 cursor-pointer"
                 >
                   Mở ca ngay
                 </button>
@@ -1031,7 +1035,7 @@ export default function AdminPOSPage() {
                 void handleRetryPayOSLink();
               }
             }}
-            className="px-3 py-1 rounded-full bg-[#f2c08d] text-[#1a1008] font-semibold cursor-pointer hover:brightness-105"
+            className="px-3 py-1 rounded-full bg-[var(--aura-tertiary)] text-[var(--aura-on-tertiary)] font-semibold cursor-pointer hover:brightness-105"
           >
             Mở lại QR
           </button>
@@ -1137,7 +1141,7 @@ export default function AdminPOSPage() {
                   data-testid="pos-qr-mode-vietqr"
                   onClick={() => setQrMode('vietqr')}
                   className={`px-2 py-1.5 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
-                    qrMode === 'vietqr' ? 'bg-[#f2c08d] text-[#1a1008]' : 'text-[#C9D6DF] hover:text-white'
+                    qrMode === 'vietqr' ? 'bg-[var(--aura-tertiary)] text-[var(--aura-on-tertiary)]' : 'text-[#C9D6DF] hover:text-white'
                   }`}
                 >
                   VietQR (App Ngân hàng / Zalo)
@@ -1149,7 +1153,7 @@ export default function AdminPOSPage() {
                   data-testid="pos-qr-mode-web"
                   onClick={() => setQrMode('web')}
                   className={`px-2 py-1.5 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
-                    qrMode === 'web' ? 'bg-[#f2c08d] text-[#1a1008]' : 'text-[#C9D6DF] hover:text-white'
+                    qrMode === 'web' ? 'bg-[var(--aura-tertiary)] text-[var(--aura-on-tertiary)]' : 'text-[#C9D6DF] hover:text-white'
                   }`}
                 >
                   Link thanh toán (Camera iPhone)

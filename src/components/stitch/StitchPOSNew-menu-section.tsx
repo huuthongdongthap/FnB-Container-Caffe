@@ -74,7 +74,7 @@ export function MenuSection({
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder={t('posNew.searchPlaceholder')}
-              className="w-full bg-[var(--aura-noir-void,#050814)]/60 border border-[var(--aura-chrome-light,#B8C5D0)]/15 rounded-lg py-2.5 pl-11 pr-4 text-[14px] text-[var(--aura-text-primary,#eae1db)] focus:outline-none focus:border-[var(--aura-chrome-light,#B8C5D0)]/45 transition-all placeholder:text-[var(--aura-text-muted,#8A8E96)] font-body"
+              className="w-full bg-[var(--aura-surface-container-low)]/60 border border-[var(--aura-chrome-light,#B8C5D0)]/15 rounded-lg py-2.5 pl-11 pr-4 text-[14px] text-[var(--aura-text-primary,#eae1db)] focus:outline-none focus:border-[var(--aura-chrome-light,#B8C5D0)]/45 transition-all placeholder:text-[var(--aura-text-muted,#8A8E96)] font-body"
               aria-label={t('posNew.searchPlaceholder')}
             />
           </div>
@@ -120,7 +120,7 @@ export function MenuSection({
               placeholder={t('orderMgmt.searchField.address', { defaultValue: 'Địa chỉ giao hàng (bắt buộc)' })}
               aria-label={t('orderMgmt.searchField.address', { defaultValue: 'Địa chỉ giao hàng' })}
               className={cn(
-                'w-full rounded-lg border bg-[var(--aura-noir-void,#050814)]/75 px-3.5 py-2 text-xs text-[var(--aura-text-primary,#eae1db)] placeholder:text-[var(--aura-text-muted,#8A8E96)] outline-none focus:border-amber-400',
+                'w-full rounded-lg border bg-[var(--aura-surface-container-low)]/75 px-3.5 py-2 text-xs text-[var(--aura-text-primary,#eae1db)] placeholder:text-[var(--aura-text-muted,#8A8E96)] outline-none focus:border-amber-400',
                 !deliveryAddress.trim() ? 'border-amber-400/50' : 'border-white/15'
               )}
             />
@@ -137,7 +137,7 @@ export function MenuSection({
                     placeholder="Tên người nhận (bắt buộc)"
                     aria-label="Tên người nhận"
                     className={cn(
-                      'w-full rounded-lg border bg-[var(--aura-noir-void,#050814)]/75 px-3.5 py-2 text-xs text-[var(--aura-text-primary,#eae1db)] placeholder:text-[var(--aura-text-muted,#8A8E96)] outline-none focus:border-amber-400',
+                      'w-full rounded-lg border bg-[var(--aura-surface-container-low)]/75 px-3.5 py-2 text-xs text-[var(--aura-text-primary,#eae1db)] placeholder:text-[var(--aura-text-muted,#8A8E96)] outline-none focus:border-amber-400',
                       !hasSelectedCustomer && !deliveryRecipientName.trim() ? 'border-amber-400/50' : 'border-white/15',
                     )}
                   />
@@ -153,7 +153,7 @@ export function MenuSection({
                     placeholder="SĐT người nhận (bắt buộc)"
                     aria-label="SĐT người nhận"
                     className={cn(
-                      'w-full rounded-lg border bg-[var(--aura-noir-void,#050814)]/75 px-3.5 py-2 text-xs text-[var(--aura-text-primary,#eae1db)] placeholder:text-[var(--aura-text-muted,#8A8E96)] outline-none focus:border-amber-400',
+                      'w-full rounded-lg border bg-[var(--aura-surface-container-low)]/75 px-3.5 py-2 text-xs text-[var(--aura-text-primary,#eae1db)] placeholder:text-[var(--aura-text-muted,#8A8E96)] outline-none focus:border-amber-400',
                       !hasSelectedCustomer && !deliveryRecipientPhone.trim() ? 'border-amber-400/50' : 'border-white/15',
                     )}
                   />
@@ -173,8 +173,8 @@ export function MenuSection({
                 className={cn(
                   'shrink-0 px-4 py-2 rounded-lg border text-[12px] font-semibold tracking-wide whitespace-nowrap active:scale-95 transition-all font-body cursor-pointer',
                   activeCategory === cat
-                    ? 'bg-[#f2c08d] text-[#1a1008] border-[#f2c08d]'
-                    : 'bg-[var(--aura-noir-void,#050814)]/60 text-[var(--aura-text-muted,#b8a898)] border-[var(--aura-chrome-light,#B8C5D0)]/15 hover:text-[var(--aura-text-primary,#eae1db)] hover:border-[var(--aura-chrome-light,#B8C5D0)]/35'
+                    ? 'bg-[var(--aura-tertiary)] text-[var(--aura-on-tertiary)] border-[var(--aura-tertiary)]'
+                    : 'bg-[var(--aura-surface-container-low)]/60 text-[var(--aura-text-muted,#b8a898)] border-[var(--aura-outline-variant)]/15 hover:text-[var(--aura-text-primary,#eae1db)] hover:border-[var(--aura-outline-variant)]/35'
                 )}
                 role="tab"
                 aria-selected={activeCategory === cat}

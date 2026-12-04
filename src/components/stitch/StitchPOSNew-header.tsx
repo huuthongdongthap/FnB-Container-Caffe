@@ -43,7 +43,7 @@ export function POSHeader({
 
   return (
     <header
-      className="bg-[var(--aura-noir-void,#050814)]/95 backdrop-blur-md border-b border-[var(--aura-chrome-light,#B8C5D0)]/15 flex justify-between items-center px-4 lg:px-6 h-16 w-full fixed top-0 z-50 gap-3"
+      className="bg-[var(--aura-surface-container-low)]/95 backdrop-blur-md border-b border-[var(--aura-outline-variant)]/15 flex justify-between items-center px-4 lg:px-6 h-16 w-full fixed top-0 z-50 gap-3"
       role="banner"
     >
       {/* Brand + 1-tap Navigation (#116) */}
@@ -51,7 +51,7 @@ export function POSHeader({
         <button
           type="button"
           onClick={() => handleNav('/admin')}
-          className="text-[14px] text-[#f2c08d] uppercase tracking-widest font-semibold font-body hover:brightness-110 transition-all cursor-pointer shrink-0"
+          className="text-[14px] text-[var(--aura-tertiary)] uppercase tracking-widest font-semibold font-body hover:brightness-110 transition-all cursor-pointer shrink-0"
           aria-label={`${brandName} — Quản trị`}
         >
           {brandName}
@@ -64,7 +64,7 @@ export function POSHeader({
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] text-[var(--aura-text-primary,#eae1db)] bg-[var(--aura-chrome-light,#B8C5D0)]/10 hover:bg-[var(--aura-chrome-light,#B8C5D0)]/20 border border-[var(--aura-chrome-light,#B8C5D0)]/15 transition-colors cursor-pointer shrink-0 font-body"
             aria-label={t('posNew.backToAdmin', { defaultValue: 'Quản trị' })}
           >
-            <LayoutDashboard className="w-3.5 h-3.5 text-[#f2c08d]" />
+            <LayoutDashboard className="w-3.5 h-3.5 text-[var(--aura-tertiary)]" />
             <span className="hidden sm:inline">{t('posNew.backToAdmin', { defaultValue: 'Quản trị' })}</span>
           </button>
           <button
@@ -141,7 +141,7 @@ export function POSHeader({
           className="flex items-center gap-2 bg-[var(--aura-noir-deep,#0A1A2E)]/70 px-3 py-1.5 rounded-lg border border-[var(--aura-chrome-light,#B8C5D0)]/15 hover:border-[var(--aura-chrome-light,#B8C5D0)]/35 cursor-pointer active:scale-95 transition-all"
           aria-label={`${t('posNew.userProfile')}: ${displayStaffName}`}
         >
-          <UserCheck className="w-4 h-4 text-[#f2c08d] shrink-0" />
+          <UserCheck className="w-4 h-4 text-[var(--aura-tertiary)] shrink-0" />
           <span className="text-[12px] font-body text-[var(--aura-text-primary,#eae1db)] max-w-[120px] truncate">
             {displayStaffName}
           </span>
