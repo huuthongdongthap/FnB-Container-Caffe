@@ -516,6 +516,173 @@
         "status": "PENDING_INDEPENDENT_VERIFICATION",
         "parity_checks": ["STRUCTURAL", "VISUAL", "FUNCTIONAL", "AUTHORIZATION", "AGENT_SEMANTIC"]
       }
+    },
+    {
+      "contract_version": "2.1.0",
+      "project_id": "fnb-container-caffe",
+      "design_dna_version": "v2.1.0",
+      "experience_type": "admin_control_plane",
+      "canonical_route": "/admin/dashboard",
+      "section_anchor": "executive-truth-strip",
+      "archetype_id": "A01",
+      "source_file": "src/pages/admin/Dashboard.tsx",
+      "approved_artifact_id": "stitch_fnb_container_caffe_dashboard_20261204",
+      "approved_artifact_sha256": "e69a4c3cf60e5f5a22bf4b6e0a2e2c8d1a9b7f3e5c8d4a2f1b0c9e8d7a6f5e4b3",
+      "viewport": "desktop_1440",
+      "theme": "dark",
+      "locale": "vi-EN-dual",
+      "density_profile": {
+        "default_mode": "D3_DENSE",
+        "allowed_user_modes": ["D1_COMFORTABLE", "D2_PROFESSIONAL", "D3_DENSE"],
+        "touch_fallback_mode": "D1_COMFORTABLE",
+        "min_row_height_px": 32,
+        "min_target_size_px": 28
+      },
+      "typography_roles": {
+        "primary_sans_family": "Space Grotesk",
+        "primary_sans_has_tnum": false,
+        "mono_family": "JetBrains Mono",
+        "numeric_table_strategy": "calibrated_mono_override",
+        "vi_line_height_floor": 1.38
+      },
+      "layout_contract": {
+        "shell_id": "aura-cafe-dashboard-shell",
+        "regions": ["header", "rail", "topbar", "executive_truth_strip", "kpi_grid", "order_table", "chart_zone"],
+        "mobile_strategy": "single_column_card_stack"
+      },
+      "visual_slots": [
+        {
+          "slot_id": "kpi_card",
+          "component": "StatCard",
+          "density_bound": false
+        },
+        {
+          "slot_id": "order_row",
+          "component": "OrderTable",
+          "density_bound": true
+        },
+        {
+          "slot_id": "customer_row",
+          "component": "CustomerTable",
+          "density_bound": true
+        },
+        {
+          "slot_id": "status_badge",
+          "component": "Badge",
+          "density_bound": true
+        },
+        {
+          "slot_id": "stuck_payment_card",
+          "component": "StuckPaymentsCard",
+          "density_bound": false
+        }
+      ],
+      "semantic_entities": [
+        {
+          "entity_type": "Order",
+          "id_prefix": "ord_",
+          "schema_ref": "#/defs/Order"
+        },
+        {
+          "entity_type": "Customer",
+          "id_prefix": "cust_",
+          "schema_ref": "#/defs/Customer"
+        }
+      ],
+      "metric_definitions": [
+        {
+          "metric_id": "dashboard_daily_revenue_vnd",
+          "definition": "Total settled revenue during the selected period",
+          "unit": "currency",
+          "currency": "VND",
+          "period": "shift_day_Asia_Ho_Chi_Minh",
+          "source": "orders.read_model",
+          "freshness_sla_seconds": 30,
+          "calculation_basis": "SUM(total) WHERE payment_status='paid' AND created_at >= period_start",
+          "evidence_state": "ACTUAL_CASH_SETTLED",
+          "confidence": 1.0
+        },
+        {
+          "metric_id": "dashboard_active_order_count",
+          "definition": "Number of non-terminal orders",
+          "unit": "count",
+          "period": "shift_day_Asia_Ho_Chi_Minh",
+          "source": "orders.read_model",
+          "freshness_sla_seconds": 15,
+          "calculation_basis": "COUNT(*) WHERE status NOT IN ('completed','cancelled','failed','expired')",
+          "evidence_state": "PENDING",
+          "confidence": 1.0
+        }
+      ],
+      "data_sources": [
+        {
+          "source_id": "orders_read_model",
+          "transport": "rest_and_mcp_read_model"
+        },
+        {
+          "source_id": "customers_read_model",
+          "transport": "rest_and_mcp_read_model"
+        }
+      ],
+      "provenance": {
+        "single_source_of_truth_uri": "/api/orders",
+        "freshness_field": "as_of_utc",
+        "trace_propagation": "w3c_traceparent"
+      },
+      "action_contracts": [
+        {
+          "action_id": "export_csv",
+          "lifecycle_stage": "READ",
+          "required_permission": "orders.export",
+          "tenant_scoped": true,
+          "risk_level": "LOW",
+          "approval_requirement": "NONE",
+          "idempotency_required": true,
+          "concurrency_header": "If-Match",
+          "rollback_supported": true,
+          "audit_sink": "immutable_audit_log_v2"
+        },
+        {
+          "action_id": "update_order_status",
+          "lifecycle_stage": "EXECUTE",
+          "required_permission": "orders.update_status",
+          "tenant_scoped": true,
+          "risk_level": "MEDIUM",
+          "approval_requirement": "NONE",
+          "idempotency_required": true,
+          "concurrency_header": "If-Match",
+          "rollback_supported": true,
+          "audit_sink": "immutable_audit_log_v2"
+        }
+      ],
+      "permission_contracts": {
+        "enforcement_layer": "server_side",
+        "allowed_roles": ["owner", "manager", "supervisor", "admin", "cashier", "waiter"],
+        "deny_by_default": true
+      },
+      "feature_gates": ["dashboard_flow", "order_export", "stuck_payments_monitor"],
+      "state_machine": {
+        "states": ["IDLE", "LOADING", "READY", "EMPTY", "STALE", "ERROR", "DEGRADED"],
+        "initial_state": "LOADING"
+      },
+      "functional_contract": {
+        "existing_contract_ref": "contracts/admin-dashboard.v1.ts",
+        "lossless_binding": true
+      },
+      "visual_acceptance": {
+        "parity_level": "VISUAL_PARITY",
+        "approved_artifact_locked": true
+      },
+      "behavioral_acceptance": {
+        "wcag_level": "2.2_AA",
+        "inp_budget_ms": 200,
+        "optimistic_ui_forbidden_for": ["FINANCIAL", "SECURITY", "IRREVERSIBLE"]
+      },
+      "independent_review": {
+        "verifier_id": "kongming_v2.1",
+        "status": "PENDING_INDEPENDENT_VERIFICATION",
+        "parity_checks": ["STRUCTURAL", "VISUAL", "FUNCTIONAL", "AUTHORIZATION", "AGENT_SEMANTIC"]
+      }
     }
   ]
 }
