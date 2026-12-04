@@ -20,10 +20,10 @@ export function normalizeTableStatusUI(status: string | undefined | null): CafeT
 }
 
 export const STATUS_OPTIONS: Array<{ value: CafeTableRow['status']; dot: string }> = [
-	{ value: 'Available', dot: 'bg-emerald-400' },
-	{ value: 'Occupied', dot: 'bg-amber-400' },
-	{ value: 'Reserved', dot: 'bg-sky-400' },
-	{ value: 'Overdue', dot: 'bg-red-400' },
+	{ value: 'Available', dot: 'bg-[var(--aura-secondary,#c6c6c7)]' },
+	{ value: 'Occupied', dot: 'bg-[var(--aura-tertiary,#efbd8a)]' },
+	{ value: 'Reserved', dot: 'bg-[var(--aura-primary,#b8c7e2)]' },
+	{ value: 'Overdue', dot: 'bg-[var(--aura-error,#ffb4ab)]' },
 ];
 
 export const ACTIVE_ORDER_STATUSES = new Set(['pending', 'confirmed', 'preparing', 'ready']);
