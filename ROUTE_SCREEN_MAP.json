@@ -527,7 +527,7 @@
       "archetype_id": "A01",
       "source_file": "src/pages/admin/Dashboard.tsx",
       "approved_artifact_id": "stitch_fnb_container_caffe_dashboard_20261204",
-      "approved_artifact_sha256": "e69a4c3cf60e5f5a22bf4b6e0a2e2c8d1a9b7f3e5c8d4a2f1b0c9e8d7a6f5e4b3",
+      "approved_artifact_sha256": "25b7a5672df5bfe8980b2fba9a3ace1d068eae44aa6274542aff0afe69dac4fe",
       "viewport": "desktop_1440",
       "theme": "dark",
       "locale": "vi-EN-dual",
