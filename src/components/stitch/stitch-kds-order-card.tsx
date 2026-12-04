@@ -20,11 +20,11 @@ function getAccentColorClass(
   isOverdue: boolean,
   isWarning: boolean,
 ): string {
-  if (workflowStatus === 'ready') return 'bg-[var(--aura-success,#34d399)]';
-  if (isOverdue) return 'bg-[var(--aura-error,#ef4444)]';
-  if (isWarning) return 'bg-amber-400';
-  if (workflowStatus === 'preparing') return 'bg-sky-400';
-  return 'bg-amber-400';
+  if (workflowStatus === 'ready') return 'bg-[var(--kds-tertiary,#efbd8a)]';
+  if (isOverdue) return 'bg-[var(--kds-error,#ffb4ab)]';
+  if (isWarning) return 'bg-[var(--kds-tertiary,#efbd8a)]';
+  if (workflowStatus === 'preparing') return 'bg-[var(--kds-primary,#b8c7e2)]';
+  return 'bg-[var(--kds-tertiary,#efbd8a)]';
 }
 
 /** Compute timer text color based on SLA + workflow status */
@@ -33,25 +33,25 @@ function getTimerColorClass(
   isOverdue: boolean,
   isWarning: boolean,
 ): string {
-  if (workflowStatus === 'ready') return 'text-[var(--aura-success,#34d399)]';
-  if (isOverdue) return 'text-[var(--aura-error,#ffb4ab)]';
-  if (isWarning) return 'text-amber-300';
-  if (workflowStatus === 'preparing') return 'text-sky-300';
-  return 'text-amber-300';
+  if (workflowStatus === 'ready') return 'text-[var(--kds-on-tertiary,#472a03)]';
+  if (isOverdue) return 'text-[var(--kds-error,#ffb4ab)]';
+  if (isWarning) return 'text-[var(--kds-tertiary,#efbd8a)]';
+  if (workflowStatus === 'preparing') return 'text-[var(--kds-primary,#b8c7e2)]';
+  return 'text-[var(--kds-tertiary,#efbd8a)]';
 }
 
 /** Compute workflow status pill badge classes (never overwritten by overdue) */
 function getWorkflowPillClass(workflowStatus: string): string {
   if (workflowStatus === 'ready') {
-    return 'border border-[var(--aura-success,#34d399)]/40 bg-[var(--aura-success,#34d399)]/15 text-[var(--aura-success,#34d399)]';
+    return 'border border-[var(--kds-tertiary,#efbd8a)]/40 bg-[var(--kds-tertiary,#efbd8a)]/15 text-[var(--kds-on-tertiary,#472a03)]';
   }
   if (workflowStatus === 'preparing') {
-    return 'border border-sky-400/40 bg-sky-400/15 text-sky-300';
+    return 'border border-[var(--kds-primary,#b8c7e2)]/40 bg-[var(--kds-primary,#b8c7e2)]/15 text-[var(--kds-on-primary,#223146)]';
   }
   if (workflowStatus === 'confirmed') {
-    return 'border border-cyan-400/40 bg-cyan-400/15 text-cyan-200';
+    return 'border border-[var(--kds-primary,#b8c7e2)]/40 bg-[var(--kds-primary,#b8c7e2)]/15 text-[var(--kds-on-primary,#223146)]';
   }
-  return 'border border-amber-400/40 bg-amber-400/15 text-amber-300';
+  return 'border border-[var(--kds-tertiary,#efbd8a)]/40 bg-[var(--kds-tertiary,#efbd8a)]/15 text-[var(--kds-on-tertiary,#472a03)]';
 }
 
 const HIGHLIGHT_MODIFIER_PREFIXES = ['EXTRA', 'ADD', 'THÊM', 'THEM', 'ÍT', 'IT ', 'KHÔNG', 'KHONG', 'ĐỔI', 'DOI'];
@@ -141,8 +141,8 @@ export function TicketCard({
         'border border-[color-mix(in srgb,var(--aura-glass-bg) 10%,transparent)]',
         'shadow-[inset_0_1px_1px_color-mix(in srgb,var(--aura-glass-bg) 5%,transparent)]',
         'transition-all duration-200',
-        isOverdue && 'ring-2 ring-[var(--aura-error,#ef4444)]/60',
-        isWarning && 'ring-1 ring-amber-400/50',
+        isOverdue && 'ring-2 ring-[var(--kds-error,#ffb4ab)]/60',
+        isWarning && 'ring-1 ring-[var(--kds-tertiary,#efbd8a)]/50',
         isReady && 'opacity-90',
       )}
       aria-label={t('kds.ticketLabel', { id: ticket.id })}
@@ -158,7 +158,7 @@ export function TicketCard({
               {typeof ticket.queueRank === 'number' && ticket.queueRank > 0 && (
                 <span
                   data-testid={`kds-queue-rank-${ticket.id}`}
-                  className="inline-flex h-6 min-w-[28px] items-center justify-center rounded bg-amber-400/20 px-1.5 font-mono text-xs font-black text-amber-200 border border-amber-400/40"
+                  className="inline-flex h-6 min-w-[28px] items-center justify-center rounded bg-[var(--kds-tertiary,#efbd8a)]/20 px-1.5 font-mono text-xs font-black text-[var(--kds-on-tertiary,#472a03)] border border-[var(--kds-tertiary,#efbd8a)]/40"
                 >
                   #{ticket.queueRank}
                 </span>
@@ -183,7 +183,7 @@ export function TicketCard({
               </span>
             </div>
             <p
-              className="mt-1 text-[12px] leading-none tracking-[0.1em] font-bold uppercase text-[var(--aura-chrome-soft)]"
+              className="mt-1 text-[12px] leading-none tracking-[0.1em] font-bold uppercase text-[var(--kds-on-surface-variant,#c5c6cd)]"
               style={{ fontFamily: "var(--aura-font-body)" }}
             >
               {(() => {
@@ -214,10 +214,10 @@ export function TicketCard({
               className={cn(
                 'mt-1 text-[11px] leading-none tracking-[0.1em] font-bold uppercase',
                 isOverdue
-                  ? 'text-[var(--aura-error,#ffb4ab)]'
+                  ? 'text-[var(--kds-error,#ffb4ab)]'
                   : isWarning
-                    ? 'text-amber-300'
-                    : 'text-[var(--aura-chrome-soft)]',
+                    ? 'text-[var(--kds-tertiary,#efbd8a)]'
+                    : 'text-[var(--kds-on-surface-variant,#c5c6cd)]',
               )}
               style={{ fontFamily: "var(--aura-font-body)" }}
             >
@@ -248,7 +248,7 @@ export function TicketCard({
                       'mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded border text-xs font-bold transition-colors',
                       item.ready
                         ? 'border-emerald-400/60 bg-emerald-500/25 text-emerald-300'
-                        : 'border-white/25 bg-white/5 text-transparent hover:border-emerald-400/60 hover:text-emerald-300/60',
+                        : 'border-[var(--kds-outline-variant,#44474d)]/25 bg-[var(--kds-surface-container-low,#061c35)] text-transparent hover:border-[var(--kds-tertiary,#efbd8a)]/60 hover:text-[var(--kds-tertiary,#efbd8a)]/60',
                     )}
                   >
                     ✓
@@ -256,7 +256,7 @@ export function TicketCard({
                 )}
                 <span
                   className={cn(
-                    'min-w-[28px] shrink-0 font-bold text-[var(--aura-chrome-bright,#d4e4fa)]',
+                    'min-w-[28px] shrink-0 font-bold text-[var(--kds-on-surface,#d4e3ff)]',
                     isCompactCard ? 'text-[16px] leading-[1.3]' : 'text-[22px] leading-[1.2]',
                     itemChecked && 'line-through opacity-50',
                   )}
@@ -266,7 +266,7 @@ export function TicketCard({
                 <div className={cn('min-w-0 flex-1', itemChecked && 'line-through opacity-50')}>
                   <p
                     className={cn(
-                      'font-medium text-[var(--aura-chrome-bright,#d4e4fa)]',
+                      'font-medium text-[var(--kds-on-surface,#d4e3ff)]',
                       isCompactCard ? 'text-[14px] leading-[1.35]' : 'text-[17px] leading-[1.45]',
                     )}
                     style={{ fontFamily: "var(--aura-font-body)" }}
@@ -278,8 +278,8 @@ export function TicketCard({
                       className={cn(
                         'mt-1 inline-block rounded px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider',
                         isHighlightedModifier(item.modifier)
-                          ? 'bg-[color-mix(in srgb,var(--aura-chrome-mid,rgba(100,66,26,1)) 30%,transparent)] text-[var(--aura-chrome-light,#dfaf7e)] border border-[color-mix(in srgb,var(--aura-chrome-light,rgba(var(--aura-chrome-light),1)) 30%,transparent)]'
-                          : 'border border-[var(--aura-chrome-bright)] text-[var(--aura-chrome-bright)]',
+                          ? 'bg-[color-mix(in srgb,var(--kds-tertiary,#efbd8a) 30%,transparent)] text-[var(--kds-on-tertiary,#472a03)] border border-[color-mix(in srgb,var(--kds-tertiary,#efbd8a) 30%,transparent)]'
+                          : 'border border-[var(--kds-primary,#b8c7e2)] text-[var(--kds-primary,#b8c7e2)]',
                       )}
                     >
                       {item.modifier}
@@ -287,7 +287,7 @@ export function TicketCard({
                   )}
                   {item.notes && (
                     <p
-                      className="mt-1 text-xs italic text-[var(--aura-chrome-light,#dfaf7e)]"
+                      className="mt-1 text-xs italic text-[var(--kds-tertiary,#efbd8a)]"
                       style={{ fontFamily: 'var(--aura-font-body)' }}
                     >
                       {t('kds.itemNotes', 'Note')}: {item.notes}
@@ -298,7 +298,7 @@ export function TicketCard({
             );
           })}
           {ticket.notes && (
-            <div className="mt-2 rounded border border-[var(--aura-chrome-light,#dfaf7e)]/30 bg-[var(--aura-chrome-light,#dfaf7e)]/10 px-3 py-2 text-xs italic text-[var(--aura-chrome-light,#dfaf7e)]">
+            <div className="mt-2 rounded border border-[var(--kds-tertiary,#efbd8a)]/30 bg-[var(--kds-tertiary,#efbd8a)]/10 px-3 py-2 text-xs italic text-[var(--kds-tertiary,#efbd8a)]">
               {t('kds.orderNotes', 'Order note')}: {ticket.notes}
             </div>
           )}
@@ -308,7 +308,7 @@ export function TicketCard({
       {mutationError && (
         <div
           role="alert"
-          className="mx-4 mb-3 flex items-center justify-between gap-2 rounded-md border border-[var(--aura-error)]/40 bg-[var(--aura-error)]/10 px-3 py-2 text-xs text-[var(--aura-error)]"
+          className="mx-4 mb-3 flex items-center justify-between gap-2 rounded-md border border-[var(--kds-error,#ffb4ab)]/40 bg-[var(--kds-error,#ffb4ab)]/10 px-3 py-2 text-xs text-[var(--kds-error,#ffb4ab)]"
         >
           <span>
             {t('kds.updateFailed', 'Không thể cập nhật')}: {mutationError}
@@ -318,7 +318,7 @@ export function TicketCard({
               type="button"
               disabled={pending}
               onClick={() => retryAction(ticket.id)}
-              className="shrink-0 rounded border border-[var(--aura-error)]/50 px-2 py-1 font-semibold uppercase tracking-wider transition-colors hover:bg-[var(--aura-error)]/20 disabled:cursor-not-allowed disabled:opacity-50"
+              className="shrink-0 rounded border border-[var(--kds-error,#ffb4ab)]/50 px-2 py-1 font-semibold uppercase tracking-wider transition-colors hover:bg-[var(--kds-error,#ffb4ab)]/20 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {t('common.retry', 'Thử lại')}
             </button>
@@ -326,12 +326,12 @@ export function TicketCard({
         </div>
       )}
       {pending && (
-        <p role="status" className="px-4 pb-2 text-xs text-[var(--aura-chrome-soft)]">
+        <p role="status" className="px-4 pb-2 text-xs text-[var(--kds-on-surface-variant,#c5c6cd)]">
           {t('kds.updating', 'Đang cập nhật…')}
         </p>
       )}
       {/* Action footer */}
-      <div className={cn('border-t border-[var(--aura-chrome-dim)]/10', isCompactCard ? 'p-4' : 'p-5')}>
+      <div className={cn('border-t border-[var(--kds-outline-variant,#44474d)]/10', isCompactCard ? 'p-4' : 'p-5')}>
         {isPreparing && onComplete && (
           <ActionButton disabled={pending} onClick={() => onComplete(ticket.id)}>
             {t('kds.completeTicket', 'COMPLETE TICKET')}
@@ -343,7 +343,7 @@ export function TicketCard({
           </ActionButton>
         )}
         {isReady && ticket.type === 'DELIVERY' && (
-          <div className="rounded-lg border border-[var(--aura-success,#34d399)]/40 bg-[var(--aura-success,#34d399)]/10 py-2.5 text-center text-[12px] font-black uppercase tracking-[0.1em] text-[var(--aura-success,#34d399)]">
+          <div className="rounded-lg border border-[var(--kds-tertiary,#efbd8a)]/40 bg-[var(--kds-tertiary,#efbd8a)]/10 py-2.5 text-center text-[12px] font-black uppercase tracking-[0.1em] text-[var(--kds-on-tertiary,#472a03)]">
             {t('kds.awaitingRider', 'AWAITING RIDER')}
           </div>
         )}
@@ -367,7 +367,7 @@ export function TicketCard({
                 ? (onComplete ? onComplete(ticket.id) : onStart?.(ticket.id))
                 : (onStart ? onStart(ticket.id) : onComplete?.(ticket.id))
             }
-            className="!bg-none bg-[var(--md-sys-color-error,#ef4444)] text-[var(--md-sys-color-on-error,#ffffff)]"
+            className="!bg-none bg-[var(--kds-error,#ffb4ab)] text-[var(--kds-bg-page,#00142c)]"
           >
             {isOverduePreparing
               ? t('kds.priorityComplete', 'PRIORITY COMPLETE')
@@ -380,7 +380,7 @@ export function TicketCard({
 
       {/* Ready overlay */}
       {isReady && (
-        <div className="pointer-events-none absolute inset-0 bg-[var(--aura-chrome-bright,#adc8f5)]/5" />
+        <div className="pointer-events-none absolute inset-0 bg-[var(--kds-primary,#b8c7e2)]/5" />
       )}
     </article>
   );
