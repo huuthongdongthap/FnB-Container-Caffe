@@ -114,6 +114,8 @@ export interface StitchPOSNewProps {
   onEndShift?: () => void;
   /** Incrementing key that clears the POS cart when changed */
   cartResetKey?: number;
+  /** Whether "Complete Order" is in flight (shows loading state beside the button) */
+  isCompleting?: boolean;
 }
 
 /* ─── Helpers & Constants ───────────────────────────────────────────── */

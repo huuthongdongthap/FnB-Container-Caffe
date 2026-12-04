@@ -26,7 +26,7 @@ export function POSFooter({
     <footer
       data-testid="pos-footer"
       className={cn(
-        'fixed bottom-0 left-0 right-0 bg-[var(--aura-noir-void,#050814)]/95 backdrop-blur-md border-t border-[var(--aura-chrome-light,#B8C5D0)]/15 shadow-[0_-4px_20px_rgba(0,0,0,0.45)] flex items-center gap-3 sm:gap-5 px-3 sm:px-6 h-14 z-30',
+        'fixed bottom-0 left-0 right-0 bg-[var(--aura-surface-container-low)]/95 backdrop-blur-md border-t border-[var(--aura-outline-variant)]/15 shadow-[0_-4px_20px_rgba(0,0,0,0.45)] flex items-center gap-3 sm:gap-5 px-3 sm:px-6 h-14 z-30',
         'lg:right-96'
       )}
       role="contentinfo"
@@ -65,7 +65,7 @@ export function POSFooter({
           className={cn(
             'inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap font-bold px-3.5 sm:px-5 py-1.5 min-h-[36px] rounded-full text-[11px] shadow-sm transition-all active:scale-95 font-body cursor-pointer',
             hasActiveShift
-              ? 'bg-[#f2c08d] text-[#1a1008] hover:bg-[#f6cda3]'
+              ? 'bg-[var(--aura-tertiary)] text-[var(--aura-on-tertiary)] hover:bg-[var(--aura-tertiary)]/90'
               : 'bg-amber-500/20 text-amber-200 border border-amber-400/40 hover:bg-amber-500/30',
           )}
           aria-label={shiftButtonLabel}
