@@ -19,7 +19,12 @@ SELECT CASE WHEN
   (SELECT COUNT(*) FROM pragma_table_info('categories')) = 13 AND
   (SELECT COUNT(*) FROM pragma_table_info('products')) = 17 AND
   (SELECT COUNT(*) FROM pragma_table_info('order_items')) = 10 AND
-  NOT EXISTS (SELECT 1 FROM categories GROUP BY slug HAVING COUNT(*) > 1)
+  NOT EXISTS (SELECT 1 FROM categories GROUP BY slug HAVING COUNT(*) > 1) AND
+  -- Reject populated cascading dependents before destructive rollback.
+  -- Deleting a category/product/order would silently delete child rows via ON DELETE CASCADE,
+  -- losing data that rollback must never destroy.
+  NOT EXISTS (SELECT 1 FROM order_items oi WHERE EXISTS (SELECT 1 FROM categories c WHERE c.id = oi.category_id)) AND
+  NOT EXISTS (SELECT 1 FROM products p WHERE EXISTS (SELECT 1 FROM categories c WHERE c.id = p.category_id))
 THEN 1 ELSE 0 END;
 
 DROP INDEX IF EXISTS idx_cafe_tables_tenant_num;

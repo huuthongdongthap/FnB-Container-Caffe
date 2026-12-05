@@ -16,8 +16,23 @@ SELECT CASE WHEN
   EXISTS (SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='trg_saas_audit_logs_no_delete')
 THEN 1 ELSE 0 END;
 
-DROP TRIGGER IF EXISTS set_next_billing_on_insert;
-DROP TRIGGER IF EXISTS update_subscriptions_timestamp;
+-- Preflight guard: never drop subscription triggers owned by schema.sql or earlier migrations.
+-- These triggers exist independently of this migration and must survive rollback.
+CREATE TABLE IF NOT EXISTS _subscription_trigger_survival_guard (
+  ok INTEGER NOT NULL DEFAULT 1 CONSTRAINT subscription_triggers_survive_rollback CHECK (ok = 1)
+);
+INSERT INTO _subscription_trigger_survival_guard
+SELECT CASE WHEN
+  EXISTS (SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='update_subscriptions_timestamp') AND
+  EXISTS (SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='set_next_billing_on_insert')
+THEN 1 ELSE 0 END;
+
+-- Audit immutability belongs to the earlier audit migration and must survive rollback.
+-- Never drop trg_audit_logs_no_update, trg_audit_logs_no_delete, trg_saas_audit_logs_no_update,
+-- or trg_saas_audit_logs_no_delete here — they are owned by migration 20261127_02.
+-- Subscription triggers belong to schema.sql and are created independently; never drop them here.
+DROP TRIGGER IF EXISTS trg_subscriptions_update;
+DROP TRIGGER IF EXISTS trg_subscriptions_next_billing;
 -- Audit immutability belongs to the earlier audit migration and must survive rollback.
 -- Never drop trg_audit_logs_no_update, trg_audit_logs_no_delete, trg_saas_audit_logs_no_update,
 -- or trg_saas_audit_logs_no_delete here — they are owned by migration 20261127_02.

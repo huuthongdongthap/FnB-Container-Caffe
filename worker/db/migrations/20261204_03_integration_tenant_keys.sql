@@ -31,7 +31,11 @@ SELECT CASE WHEN
   -- beyond the verified legacy DDL would be silently dropped by the rebuild.
   NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name='erpnext_product_sync' AND sql LIKE '%CHECK%') AND
   NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name='ti_menu_cache' AND sql LIKE '%CHECK%') AND
-  NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name='erpnext_mappings' AND sql LIKE '%CHECK%') AND
+  NOT EXISTS (
+    SELECT 1 FROM sqlite_schema WHERE name='erpnext_mappings'
+    AND sql LIKE '%CHECK%'
+    AND sql NOT LIKE '%CHECK(local_type%IN(%'')order%''
+  ) AND
   NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name='erpnext_sync_logs' AND sql LIKE '%CHECK%') AND
   -- Defaults must match verified legacy DDL exactly; silent default changes lose data integrity.
   NOT EXISTS (SELECT 1 FROM pragma_table_info('erpnext_product_sync') WHERE dflt_value IS NOT NULL AND dflt_value NOT IN ('0','CURRENT_TIMESTAMP','''default''') AND name NOT IN ('erpnext_write_date','erpnext_modified','tenant_id')) AND
@@ -99,7 +103,7 @@ ALTER TABLE _rb_ti_menu_cache_forward RENAME TO ti_menu_cache;
 -- Text IDs and expanded integration entity types match the runtime adapter.
 -- Retain the old local-identity uniqueness, now scoped to a tenant.
 CREATE TABLE IF NOT EXISTS _rb_erpnext_mappings_forward (
-  id TEXT NOT NULL,
+  id TEXT NOT NULL DEFAULT '',
   local_type TEXT NOT NULL,
   local_id TEXT NOT NULL,
   erpnext_id TEXT,
@@ -145,8 +149,8 @@ INSERT INTO _rb_erpnext_sync_logs_forward (id,mapping_id,attempt,status,error_me
 SELECT id,mapping_id,attempt,status,error_message,latency_ms,created_at,method,endpoint,request_body,response_body,error,retry_count,tenant_id FROM _skip_integration_logs;
 DROP TABLE IF EXISTS erpnext_sync_logs;
 ALTER TABLE _rb_erpnext_sync_logs_forward RENAME TO erpnext_sync_logs;
-UPDATE sqlite_sequence SET seq=MAX(seq,COALESCE((SELECT seq FROM _skip_integration_sequences),0)) WHERE name='erpnext_sync_logs';
-INSERT INTO sqlite_sequence (name,seq) SELECT name,seq FROM _skip_integration_sequences WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name='erpnext_sync_logs');
+UPDATE sqlite_sequence SET seq=MAX(seq,COALESCE((SELECT seq FROM _skip_integration_sequences WHERE name='erpnext_sync_logs'),0)) WHERE name='erpnext_sync_logs';
+INSERT INTO sqlite_sequence (name,seq) SELECT name,seq FROM _skip_integration_sequences WHERE name='erpnext_sync_logs' AND NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name='erpnext_sync_logs');
 
 CREATE INDEX IF NOT EXISTS idx_erpnext_product_sync_tenant_id ON erpnext_product_sync(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_odoo_product_sync_odoo_id ON erpnext_product_sync(erpnext_product_id);
@@ -182,5 +186,4 @@ DROP TABLE IF EXISTS _skip_integration_product_sync;
 DROP TABLE IF EXISTS _skip_integration_menu;
 DROP TABLE IF EXISTS _skip_integration_mappings;
 DROP TABLE IF EXISTS _skip_integration_logs;
-DROP TABLE IF EXISTS _skip_integration_sequences;
 DROP TABLE IF EXISTS _skip_integration_guard;

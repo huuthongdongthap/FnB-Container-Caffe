@@ -10,6 +10,8 @@ SELECT CASE WHEN
     '_skip_integration_down_product_sync','_skip_integration_down_menu','_skip_integration_down_mappings',
     '_skip_integration_down_logs','_skip_integration_down_sequences'
   )) AND
+  -- Forward migration preserves _skip_integration_sequences so down can restore mapping sequence.
+  -- It must not block rollback.
   NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type IN ('table','view','trigger') AND lower(sql) LIKE '%erpnext_mappings%' AND name NOT IN ('erpnext_mappings','erpnext_sync_logs')) AND
   NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type IN ('table','view','trigger') AND lower(sql) LIKE '%erpnext_sync_logs%' AND name != 'erpnext_sync_logs') AND
   NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type IN ('table','view','trigger') AND lower(sql) LIKE '%erpnext_product_sync%' AND name != 'erpnext_product_sync') AND
@@ -26,7 +28,11 @@ SELECT CASE WHEN
   NOT EXISTS (SELECT 1 FROM erpnext_mappings GROUP BY local_type, local_id HAVING COUNT(*) > 1) AND
   NOT EXISTS (SELECT 1 FROM erpnext_mappings WHERE CAST(CAST(id AS INTEGER) AS TEXT) != CAST(id AS TEXT)) AND
   NOT EXISTS (SELECT 1 FROM erpnext_sync_logs WHERE mapping_id IS NOT NULL AND CAST(CAST(mapping_id AS INTEGER) AS TEXT) != CAST(mapping_id AS TEXT)) AND
-  NOT EXISTS (SELECT 1 FROM erpnext_sync_logs l LEFT JOIN erpnext_mappings m ON CAST(l.mapping_id AS INTEGER)=CAST(m.id AS INTEGER) WHERE l.mapping_id IS NOT NULL AND m.id IS NULL)
+  NOT EXISTS (SELECT 1 FROM erpnext_sync_logs l LEFT JOIN erpnext_mappings m ON CAST(l.mapping_id AS INTEGER)=CAST(m.id AS INTEGER) WHERE l.mapping_id IS NOT NULL AND m.id IS NULL) AND
+  -- Reject populated cascading dependents before destructive rollback.
+  -- Deleting erpnext_mappings while erpnext_sync_logs references it (ON DELETE CASCADE)
+  -- would silently erase log rows rollback must preserve.
+  NOT EXISTS (SELECT 1 FROM erpnext_sync_logs WHERE mapping_id IS NOT NULL)
 THEN 1 ELSE 0 END;
 
 CREATE TABLE IF NOT EXISTS _skip_integration_down_product_sync AS

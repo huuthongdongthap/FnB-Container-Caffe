@@ -301,6 +301,20 @@ export function lintMigrationsDirectory(migrationsDir, options = {}) {
     const lines = content.split('\n');
     let hasExecutableSql = false;
 
+    function keywordInStringLiteral(line, keyword) {
+      const re = new RegExp(keyword, 'i');
+      let match;
+      while ((match = re.exec(line)) !== null) {
+        const before = line.slice(0, match.index);
+        let quotes = 0;
+        for (let i = 0; i < before.length; i++) {
+          if (before[i] === "'") quotes++;
+        }
+        if (quotes % 2 === 1) return true;
+      }
+      return false;
+    }
+
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
       if (!line || line.startsWith('--')) continue;
@@ -308,7 +322,8 @@ export function lintMigrationsDirectory(migrationsDir, options = {}) {
 
       if (
         /CREATE\s+TABLE/i.test(line) &&
-        !/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS/i.test(line)
+        !/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS/i.test(line) &&
+        !keywordInStringLiteral(line, 'CREATE TABLE')
       ) {
         errors.push(
           `${file}:${i + 1}: CREATE TABLE statement missing IF NOT EXISTS guard`
@@ -317,7 +332,8 @@ export function lintMigrationsDirectory(migrationsDir, options = {}) {
 
       if (
         /CREATE\s+(?:UNIQUE\s+)?INDEX/i.test(line) &&
-        !/CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS/i.test(line)
+        !/CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS/i.test(line) &&
+        !keywordInStringLiteral(line, 'CREATE INDEX')
       ) {
         errors.push(
           `${file}:${i + 1}: CREATE INDEX statement missing IF NOT EXISTS guard`
