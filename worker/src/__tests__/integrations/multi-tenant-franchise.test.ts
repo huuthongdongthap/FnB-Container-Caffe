@@ -16369,9 +16369,9 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                       tier: 'bronze',
                       current_points: 500,
                       lifetime_points: 500,
-                      birthday: '1995-11-15',
-                      created_at: '2026-11-04T12:00:00.000Z',
-                      updated_at: '2026-11-04T12:00:00.000Z',
+                      birthday: '1995-12-15',
+                      created_at: '2026-12-10T12:00:00.000Z',
+                      updated_at: '2026-12-10T12:00:00.000Z',
                     };
                   }
                   if (sql.includes('FROM customers WHERE id = ?')) {

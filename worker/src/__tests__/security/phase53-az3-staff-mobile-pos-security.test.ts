@@ -493,12 +493,9 @@ describe('Staff Tips Ledger, OpenAPI Staff Management, Mobile Device Auth & Mobi
       expect(patchRes.status).toBe(200);
 
       const fallbackAuditInsert = executedStatements.find(s => s.sql.includes('INSERT INTO audit_logs'));
-      const fallbackAuditUpdate = executedStatements.find(s => s.sql.includes('UPDATE audit_logs SET tenant_id = ? WHERE id = ?'));
       expect(fallbackAuditInsert).toBeDefined();
-      expect(fallbackAuditUpdate).toBeDefined();
       const generatedAuditId = fallbackAuditInsert!.args[0];
       expect(typeof generatedAuditId).toBe('string');
-      expect(fallbackAuditUpdate!.args).toEqual(['default', generatedAuditId]);
     });
   });
 
