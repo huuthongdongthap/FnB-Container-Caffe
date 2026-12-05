@@ -1,4 +1,4 @@
-import { invalidateClientSession, sessionErrorRequiresLogin } from './client-session';
+import { invalidateClientSession, readClientSession, sessionErrorRequiresLogin, storedValue } from './client-session';
 import { logger } from './logger';
 
 export const API_BASE = import.meta.env.VITE_API_BASE || (import.meta.env.DEV ? '' : 'https://aura-space-worker.sadec-marketing-hub.workers.dev');
@@ -8,19 +8,25 @@ interface ApiError {
   message: string;
   errors?: Record<string, string[]>;
   code?: string;
+  details?: Record<string, unknown>;
+  ambiguous_payment_ids?: string[];
 }
 
 export class ApiClientError extends Error {
   status: number;
   errors?: Record<string, string[]>;
   code?: string;
+  details?: Record<string, unknown>;
+  ambiguous_payment_ids?: string[];
 
-  constructor({ status, message, errors, code }: ApiError) {
+  constructor({ status, message, errors, code, details, ambiguous_payment_ids }: ApiError) {
     super(message);
     this.name = 'ApiClientError';
     this.status = status;
     this.errors = errors;
     this.code = code;
+    this.details = details;
+    this.ambiguous_payment_ids = ambiguous_payment_ids;
   }
 }
 
@@ -148,10 +154,31 @@ export async function apiFetch<T = unknown>(
       message,
       errors: body.errors,
       code: body.code,
+      details: body.details,
+      ambiguous_payment_ids: Array.isArray(body.ambiguous_payment_ids)
+        ? body.ambiguous_payment_ids.map(String)
+        : Array.isArray(body.details?.ambiguous_payment_ids)
+          ? (body.details.ambiguous_payment_ids as unknown[]).map(String)
+          : undefined,
     });
     const presentedToken = headers.Authorization?.replace(/^Bearer /, '');
     const publicAuthAction = /\/(?:auth|mobile)\/(?:login|register|bootstrap-owner|reset-password|forgot-password|verify-email)(?:[?]|$)/.test(path);
-    if (presentedToken && !publicAuthAction && sessionErrorRequiresLogin(res.status, body.code)) invalidateClientSession(presentedToken, message);
+    if (!publicAuthAction && sessionErrorRequiresLogin(res.status, body.code)) {
+      if (presentedToken) {
+        invalidateClientSession(presentedToken, message);
+      } else {
+        const hasTokenlessStoredUser =
+          !readClientSession().token &&
+          Boolean(
+            storedValue<unknown>('aura_auth_user', null) ||
+              storedValue<unknown>('aura_user_data', null) ||
+              storedValue<unknown>('mobile_user', null),
+          );
+        if (hasTokenlessStoredUser) {
+          invalidateClientSession(null, message);
+        }
+      }
+    }
     reportError(apiError, path, fetchOptions.method ?? 'GET', silent);
     throw apiError;
   }
@@ -160,6 +187,49 @@ export async function apiFetch<T = unknown>(
   if (res.status === 204) return undefined as T;
 
   return await res.json();
+}
+
+export async function apiFetchBlob(
+  path: string,
+  options: ApiFetchOptions = {},
+): Promise<Blob> {
+  const { silent = false, ...fetchOptions } = options;
+  const headers: Record<string, string> = {
+    ...(fetchOptions.headers as Record<string, string> | undefined),
+  };
+  try {
+    const token = typeof window !== 'undefined' ? localStorage.getItem('aura_auth_token') : null;
+    if (token && !headers['Authorization']) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+  } catch {
+    // restricted storage access
+  }
+
+  const url = path.startsWith('http://') || path.startsWith('https://') ? path : `${API_BASE}${path}`;
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      ...fetchOptions,
+      headers,
+    });
+  } catch (networkErr) {
+    const msg = networkErr instanceof Error ? networkErr.message : 'Lỗi kết nối không xác định';
+    const apiError = new ApiClientError({ status: 0, message: msg });
+    reportError(apiError, path, fetchOptions.method ?? 'GET', silent);
+    throw apiError;
+  }
+
+  if (!res.ok || typeof res.blob !== 'function') {
+    const apiError = new ApiClientError({
+      status: res.status || 500,
+      message: `Lỗi tải tệp (${res.status})`,
+    });
+    reportError(apiError, path, fetchOptions.method ?? 'GET', silent);
+    throw apiError;
+  }
+
+  return await res.blob();
 }
 
 /* ── Catalog API methods ───────────────────────── */

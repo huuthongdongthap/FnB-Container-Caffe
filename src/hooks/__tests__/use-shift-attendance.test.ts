@@ -1,6 +1,6 @@
 import { createElement, type ReactNode } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { renderHook, waitFor, act, cleanup } from '@testing-library/react';
+import { renderHook, waitFor, cleanup } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useShiftAttendance } from '../use-shift-attendance';
 import { useAuthStore, type AuthUser } from '../stores/use-auth-store';

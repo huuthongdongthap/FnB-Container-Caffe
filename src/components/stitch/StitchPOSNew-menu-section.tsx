@@ -5,8 +5,8 @@ import { cn } from '@/lib/cn';
 import { Search, Coffee } from 'lucide-react';
 import { MenuItemCard } from './StitchPOSNew-menu-item-card';
 import { AddOnChip } from './StitchPOSNew-add-on-chip';
-import type { POSNewMenuItem, POSNewAddOn } from './StitchPOSNew-types';
-import { MENU_CATEGORIES } from './StitchPOSNew-types';
+import type { POSNewMenuItem, POSNewAddOn, POSOrderType } from './StitchPOSNew-types';
+import { MENU_CATEGORIES, resolvePosCategoryLabel } from './StitchPOSNew-types';
 
 interface MenuSectionProps {
   searchQuery: string;
@@ -14,12 +14,22 @@ interface MenuSectionProps {
   activeCategory: string;
   onCategoryChange: (c: string) => void;
   categories?: string[];
+  categoryLabels?: Record<string, string>;
   filteredItems: POSNewMenuItem[];
   addOns: POSNewAddOn[];
   getQuantity: (id: string) => number;
   addToCart: (item: { id: string; name: string; price: number; category?: string }) => void;
   removeFromCart: (id: string) => void;
   cartOpen: boolean;
+  orderType?: POSOrderType;
+  onOrderTypeChange?: (type: POSOrderType) => void;
+  deliveryAddress?: string;
+  onDeliveryAddressChange?: (address: string) => void;
+  deliveryRecipientName?: string;
+  onDeliveryRecipientNameChange?: (name: string) => void;
+  deliveryRecipientPhone?: string;
+  onDeliveryRecipientPhoneChange?: (phone: string) => void;
+  hasSelectedCustomer?: boolean;
 }
 
 export function MenuSection({
@@ -28,12 +38,22 @@ export function MenuSection({
   activeCategory,
   onCategoryChange,
   categories = MENU_CATEGORIES,
+  categoryLabels,
   filteredItems,
   addOns,
   getQuantity,
   addToCart,
   removeFromCart,
   cartOpen,
+  orderType,
+  onOrderTypeChange,
+  deliveryAddress = '',
+  onDeliveryAddressChange,
+  deliveryRecipientName = '',
+  onDeliveryRecipientNameChange,
+  deliveryRecipientPhone = '',
+  onDeliveryRecipientPhoneChange,
+  hasSelectedCustomer = false,
 }: MenuSectionProps) {
   const { t } = useTranslation();
   return (
@@ -44,46 +64,134 @@ export function MenuSection({
       )}
       aria-label={t('posNew.menuSection')}
     >
-      {/* Search & Filters */}
-      <div className="flex flex-col gap-4 mb-5">
-        <div className="relative w-full max-w-2xl">
-          <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--aura-text-muted,#6b5d50)]" aria-hidden="true" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder={t('posNew.searchPlaceholder')}
-            className="w-full bg-[color-mix(in srgb,var(--aura-noir-void,rgba(var(--aura-noir-void),1)) 50%,transparent)] border border-[color-mix(in srgb,var(--aura-chrome-light,rgba(var(--aura-chrome-light),1)) 15%,transparent)] rounded-lg py-3 pl-11 pr-4 text-[14px] text-[var(--aura-text-primary,var(--aura-chrome-bright,#eae1db))] focus:outline-none focus:border-[color-mix(in srgb,var(--aura-chrome-light,rgba(var(--aura-chrome-light),1)) 40%,transparent)] transition-all placeholder:text-[var(--aura-text-muted,#6b5d50)] font-body"
-            aria-label={t('posNew.searchPlaceholder')}
-          />
-        </div>
-        <div className="flex gap-3 overflow-x-auto pb-1 custom-scrollbar-pos" role="tablist" aria-label={t('posNew.categoryFilter')}>
-          {categories.map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              onClick={() => onCategoryChange(cat)}
-              className={cn(
-                'px-5 py-2 rounded-sm text-[12px] font-semibold uppercase tracking-wider whitespace-nowrap active:scale-95 transition-all font-body',
-                activeCategory === cat
-                  ? 'bg-[var(--aura-primary,var(--aura-chrome-light,#f2c08d))] text-[var(--aura-noir-void,#1a1008)]'
-                  : 'glass-card text-[var(--aura-text-muted,#8a7a6a)] hover:bg-[color-mix(in srgb,var(--aura-noir-void,rgba(var(--aura-noir-void),1)) 40%,transparent)]'
-              )}
-              role="tab"
-              aria-selected={activeCategory === cat}
-              aria-label={`${cat} ${t('posNew.category')}`}
+      {/* Search, Order Channel & Category Filters */}
+      <div className="flex flex-col gap-3 mb-4 shrink-0">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative flex-1 min-w-[220px] max-w-xl">
+            <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-4 h-4 text-[var(--aura-text-muted,#8A8E96)]" aria-hidden="true" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => onSearchChange(e.target.value)}
+              placeholder={t('posNew.searchPlaceholder')}
+              className="w-full bg-[var(--aura-surface-container-low)]/60 border border-[var(--aura-chrome-light,#B8C5D0)]/15 rounded-lg py-2.5 pl-11 pr-4 text-[14px] text-[var(--aura-text-primary,#eae1db)] focus:outline-none focus:border-[var(--aura-chrome-light,#B8C5D0)]/45 transition-all placeholder:text-[var(--aura-text-muted,#8A8E96)] font-body"
+              aria-label={t('posNew.searchPlaceholder')}
+            />
+          </div>
+          {orderType && onOrderTypeChange && (
+            <div
+              role="group"
+              data-testid="pos-channel-switcher"
+              aria-label={t('orderMgmt.channelFilter', { defaultValue: 'Loại đơn' })}
+              className="flex items-center gap-1 rounded-xl border border-white/15 bg-[var(--aura-noir-deep,#0A1A2E)]/95 p-1 shadow-sm shrink-0"
             >
-              {cat}
-            </button>
-          ))}
+              {(
+                [
+                  { key: 'dine_in', label: t('orderMgmt.channel.dine_in', { defaultValue: 'Tại quán' }) },
+                  { key: 'takeaway', label: t('orderMgmt.channel.takeaway', { defaultValue: 'Mang đi' }) },
+                  { key: 'delivery', label: t('orderMgmt.channel.delivery', { defaultValue: 'Giao hàng' }) },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => onOrderTypeChange(opt.key)}
+                  aria-pressed={orderType === opt.key}
+                  className={cn(
+                    'rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer',
+                    orderType === opt.key
+                      ? 'bg-amber-400/20 text-amber-200 border border-amber-400/40'
+                      : 'text-slate-300 border border-transparent hover:bg-white/10 hover:text-white'
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        {orderType === 'delivery' && onDeliveryAddressChange && (
+          <div className="flex flex-col gap-2 max-w-2xl">
+            <input
+              type="text"
+              data-testid="pos-delivery-address-input"
+              value={deliveryAddress}
+              onChange={(e) => onDeliveryAddressChange(e.target.value)}
+              placeholder={t('orderMgmt.searchField.address', { defaultValue: 'Địa chỉ giao hàng (bắt buộc)' })}
+              aria-label={t('orderMgmt.searchField.address', { defaultValue: 'Địa chỉ giao hàng' })}
+              className={cn(
+                'w-full rounded-lg border bg-[var(--aura-surface-container-low)]/75 px-3.5 py-2 text-xs text-[var(--aura-text-primary,#eae1db)] placeholder:text-[var(--aura-text-muted,#8A8E96)] outline-none focus:border-amber-400',
+                !deliveryAddress.trim() ? 'border-amber-400/50' : 'border-white/15'
+              )}
+            />
+            {(onDeliveryRecipientNameChange || onDeliveryRecipientPhoneChange) && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {onDeliveryRecipientNameChange && (
+                  <input
+                    type="text"
+                    required={!hasSelectedCustomer}
+                    aria-required={!hasSelectedCustomer}
+                    data-testid="pos-delivery-recipient-name"
+                    value={deliveryRecipientName}
+                    onChange={(e) => onDeliveryRecipientNameChange(e.target.value)}
+                    placeholder="Tên người nhận (bắt buộc)"
+                    aria-label="Tên người nhận"
+                    className={cn(
+                      'w-full rounded-lg border bg-[var(--aura-surface-container-low)]/75 px-3.5 py-2 text-xs text-[var(--aura-text-primary,#eae1db)] placeholder:text-[var(--aura-text-muted,#8A8E96)] outline-none focus:border-amber-400',
+                      !hasSelectedCustomer && !deliveryRecipientName.trim() ? 'border-amber-400/50' : 'border-white/15',
+                    )}
+                  />
+                )}
+                {onDeliveryRecipientPhoneChange && (
+                  <input
+                    type="tel"
+                    required={!hasSelectedCustomer}
+                    aria-required={!hasSelectedCustomer}
+                    data-testid="pos-delivery-recipient-phone"
+                    value={deliveryRecipientPhone}
+                    onChange={(e) => onDeliveryRecipientPhoneChange(e.target.value)}
+                    placeholder="SĐT người nhận (bắt buộc)"
+                    aria-label="SĐT người nhận"
+                    className={cn(
+                      'w-full rounded-lg border bg-[var(--aura-surface-container-low)]/75 px-3.5 py-2 text-xs text-[var(--aura-text-primary,#eae1db)] placeholder:text-[var(--aura-text-muted,#8A8E96)] outline-none focus:border-amber-400',
+                      !hasSelectedCustomer && !deliveryRecipientPhone.trim() ? 'border-amber-400/50' : 'border-white/15',
+                    )}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        )}
+        <div className="flex gap-2.5 overflow-x-auto pb-1.5 custom-scrollbar-pos" role="tablist" aria-label={t('posNew.categoryFilter')}>
+          {categories.map((cat) => {
+            const label = resolvePosCategoryLabel(cat, categoryLabels);
+            return (
+              <button
+                key={cat}
+                type="button"
+                onClick={() => onCategoryChange(cat)}
+                className={cn(
+                  'shrink-0 px-4 py-2 rounded-lg border text-[12px] font-semibold tracking-wide whitespace-nowrap active:scale-95 transition-all font-body cursor-pointer',
+                  activeCategory === cat
+                    ? 'bg-[var(--aura-tertiary)] text-[var(--aura-on-tertiary)] border-[var(--aura-tertiary)]'
+                    : 'bg-[var(--aura-surface-container-low)]/60 text-[var(--aura-text-muted,#b8a898)] border-[var(--aura-outline-variant)]/15 hover:text-[var(--aura-text-primary,#eae1db)] hover:border-[var(--aura-outline-variant)]/35'
+                )}
+                role="tab"
+                aria-selected={activeCategory === cat}
+                aria-label={`${label} ${t('posNew.category')}`}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
       {/* Menu Grid Area */}
-      <div className="flex-1 overflow-y-auto pr-2 custom-scrollbar-pos">
+      <div className="flex-1 overflow-y-auto pr-2 pb-8 custom-scrollbar-pos">
         {filteredItems.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-16 text-center">
-            <Coffee className="w-12 h-12 text-[color-mix(in srgb,var(--aura-chrome-light,rgba(var(--aura-chrome-light),1)) 12%,transparent)] mb-4" />
+            <Coffee className="w-12 h-12 text-[var(--aura-chrome-light,#B8C5D0)]/20 mb-4" />
             <p className="text-[14px] text-[var(--aura-text-muted,#8a7a6a)] font-body">
               {searchQuery ? t('posNew.noResults') : t('posNew.noItemsInCategory')}
             </p>
