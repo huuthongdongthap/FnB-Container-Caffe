@@ -23,7 +23,7 @@ export function ConfirmDeleteModal({
   return (
     <Modal open={open} onClose={onClose} title={title}>
       <div className="space-y-4">
-        <p className="text-sm text-muted">{message}</p>
+        <p className="text-sm text-[var(--aura-text-muted,#8a8e96)]">{message}</p>
         <div className="flex justify-end gap-3">
           <Button variant="secondary" onClick={onClose}>{t('common.cancel')}</Button>
           <Button variant="destructive" onClick={onConfirm} loading={loading} disabled={loading}>

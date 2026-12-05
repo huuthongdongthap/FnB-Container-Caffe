@@ -33,7 +33,7 @@ export function ProductModal({
     <Modal open={open} onClose={onClose} title={editing ? t('adminMenu.editProduct') : t('adminMenu.addProduct')}>
       <div className="space-y-4">
         {errors._form && (
-          <div className="rounded-lg bg-red-500/10 border border-red-500/30 p-3 text-sm text-red-300">{errors._form}</div>
+          <div className="rounded-lg bg-[var(--aura-error,#ffb4ab)]/10 border border-[var(--aura-error,#ffb4ab)]/30 p-3 text-sm text-[var(--aura-error,#ffb4ab)]">{errors._form}</div>
         )}
 
         <Input
@@ -53,9 +53,9 @@ export function ProductModal({
         />
 
         <div className="flex flex-col gap-1.5">
-          <label className="text-sm font-medium text-foreground">{t('adminMenu.fieldDescription')}</label>
+          <label className="text-sm font-medium text-[var(--aura-on-surface,#d4e3ff)]">{t('adminMenu.fieldDescription')}</label>
           <textarea
-            className="rounded-lg border border-border bg-surface px-4 py-2.5 text-base text-foreground placeholder:text-muted transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent min-h-[80px] resize-y"
+            className="rounded-lg border border-[var(--aura-outline-variant,#44474d)] bg-[var(--aura-bg-surface,#0b203a)] px-4 py-2.5 text-base text-[var(--aura-on-surface,#d4e3ff)] placeholder:text-[var(--aura-text-muted,#8a8e96)] transition-colors duration-150 focus:outline-none focus:ring-2 focus:ring-[var(--aura-primary,#b8c7e2)] focus:border-[var(--aura-primary,#b8c7e2)] min-h-[80px] resize-y"
             placeholder={t('adminMenu.descriptionPlaceholder')}
             value={form.description}
             onChange={(e) => onChange('description', e.target.value)}
@@ -72,12 +72,12 @@ export function ProductModal({
         />
 
         <div className="flex flex-col gap-1.5">
-          <label className="text-sm font-medium text-foreground">{t('adminMenu.fieldCategory')}</label>
+          <label className="text-sm font-medium text-[var(--aura-on-surface,#d4e3ff)]">{t('adminMenu.fieldCategory')}</label>
           <select
             className={cn(
-              'rounded-lg border border-border bg-surface px-4 py-2.5 text-base text-foreground transition-colors duration-150',
-              'focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent',
-              errors.category_id && 'border-destructive',
+              'rounded-lg border border-[var(--aura-outline-variant,#44474d)] bg-[var(--aura-bg-surface,#0b203a)] px-4 py-2.5 text-base text-[var(--aura-on-surface,#d4e3ff)] transition-colors duration-150',
+              'focus:outline-none focus:ring-2 focus:ring-[var(--aura-primary,#b8c7e2)] focus:border-[var(--aura-primary,#b8c7e2)]',
+              errors.category_id && 'border-[var(--aura-error,#ffb4ab)]',
             )}
             value={form.category_id}
             onChange={(e) => onChange('category_id', e.target.value)}
@@ -88,7 +88,7 @@ export function ProductModal({
             ))}
           </select>
           {errors.category_id && (
-            <p className="text-sm text-destructive" role="alert">{errors.category_id}</p>
+            <p className="text-sm text-[var(--aura-error,#ffb4ab)]" role="alert">{errors.category_id}</p>
           )}
         </div>
 
@@ -113,7 +113,7 @@ export function ProductModal({
             type="checkbox"
             checked={form.is_available}
             onChange={(e) => onChange('is_available', e.target.checked)}
-            className="h-4 w-4 rounded border-border"
+            className="h-4 w-4 rounded border-[var(--aura-outline-variant,#44474d)]"
           />
           <label htmlFor="product-available" className="text-sm font-medium text-foreground">{t('adminMenu.available')}</label>
         </div>

@@ -81,6 +81,7 @@ export function useModifierManager() {
           required: formData.required,
           sort_order: Number(formData.sort_order),
         }),
+        headers: { 'If-Match': '*' },
       }),
     onSuccess: () => {
       invalidateAll();
@@ -90,7 +91,8 @@ export function useModifierManager() {
   });
 
   const deleteGroupMutation = useMutation({
-    mutationFn: (id: string) => apiFetch(`/api/menu-modifiers/groups/${id}`, { method: 'DELETE' }),
+    mutationFn: (id: string) =>
+      apiFetch(`/api/menu-modifiers/groups/${id}`, { method: 'DELETE', headers: { 'If-Match': '*' } }),
     onSuccess: () => {
       setActionError(null);
       invalidateAll();
@@ -112,6 +114,7 @@ export function useModifierManager() {
           price_delta: Number(vars.formData.price_delta),
           sort_order: 0,
         }),
+        headers: { 'If-Match': '*' },
       }),
     onSuccess: () => {
       invalidateAll();
@@ -128,6 +131,7 @@ export function useModifierManager() {
           name: vars.formData.name,
           price_delta: Number(vars.formData.price_delta),
         }),
+        headers: { 'If-Match': '*' },
       }),
     onSuccess: () => {
       invalidateAll();
@@ -140,6 +144,7 @@ export function useModifierManager() {
     mutationFn: (vars: { groupId: string; choiceId: string }) =>
       apiFetch(`/api/menu-modifiers/groups/${vars.groupId}/choices/${vars.choiceId}`, {
         method: 'DELETE',
+        headers: { 'If-Match': '*' },
       }),
     onSuccess: () => {
       invalidateAll();

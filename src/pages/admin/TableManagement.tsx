@@ -181,8 +181,8 @@ function ScopedTableManagement({ session, canTransfer, feedbackKey }: {
 
 	if (loading) {
 		return (
-			<div className="min-h-screen bg-background flex items-center justify-center">
-				<div className="animate-pulse text-muted">{t('admin.tableManagement.loading', { defaultValue: t('qrCodes.loading'), fallback: t('qrCodes.loading') })}</div>
+			<div className="min-h-screen bg-[var(--aura-bg-page,#00142c)] flex items-center justify-center">
+				<div className="animate-pulse text-[var(--aura-text-muted,#8a8e96)]">{t('admin.tableManagement.loading', { defaultValue: t('qrCodes.loading'), fallback: t('qrCodes.loading') })}</div>
 			</div>
 		);
 	}
@@ -190,21 +190,21 @@ function ScopedTableManagement({ session, canTransfer, feedbackKey }: {
 	return (
 		<>
 			<HelmetHead title={t('admin.tableManagement.title')} description="Real-time table status management" />
-			<div className="min-h-screen bg-background p-4 md:p-6">
+			<div className="min-h-screen bg-[var(--aura-bg-page,#00142c)] p-4 md:p-6">
 				<div className="max-w-7xl mx-auto">
 					<div className="flex flex-wrap items-center justify-between gap-3 mb-6">
 						<h1 className="text-2xl font-display font-bold">{t('admin.tableManagement.title')}</h1>
 						<div className="flex gap-2 flex-wrap">
 							<button onClick={() => bulkSetStatus('Available')} disabled={updating === 'BULK'}
-								className="px-3 py-1.5 text-xs rounded-lg bg-emerald-500 text-white hover:bg-emerald-600 disabled:opacity-50 transition-colors">
+								className="px-3 py-1.5 text-xs rounded-lg bg-[var(--aura-secondary,#c6c6c7)] text-[var(--aura-on-secondary,#2f3132)] hover:bg-[var(--aura-secondary,#c6c6c7)]/90 disabled:opacity-50 transition-colors">
 								{t("admin.tableManagement.openAll", { defaultValue: "Open all", fallback: "Open all" })}
 							</button>
 							<button onClick={() => bulkSetStatus('Reserved')} disabled={updating === 'BULK'}
-								className="px-3 py-1.5 text-xs rounded-lg bg-amber-500 text-white hover:bg-amber-600 disabled:opacity-50 transition-colors">
+								className="px-3 py-1.5 text-xs rounded-lg bg-[var(--aura-primary,#b8c7e2)] text-[var(--aura-on-primary,#223146)] hover:bg-[var(--aura-primary,#b8c7e2)]/90 disabled:opacity-50 transition-colors">
 								{t("admin.tableManagement.bookAll", { defaultValue: "Book all", fallback: "Book all" })}
 							</button>
 							<button onClick={loadTables}
-								className="px-3 py-1.5 text-xs rounded-lg bg-surface border border-border text-foreground hover:bg-muted/20 transition-colors">
+								className="px-3 py-1.5 text-xs rounded-lg border border-[var(--aura-outline-variant,#44474d)] bg-[var(--aura-surface,#0b203a)]/5 text-[var(--aura-on-surface,#d4e3ff)] hover:bg-[var(--aura-surface,#0b203a)]/10 transition-colors">
 								{t("admin.tableManagement.refresh", { defaultValue: "Refresh", fallback: "Refresh" })}
 							</button>
 						</div>
@@ -212,24 +212,24 @@ function ScopedTableManagement({ session, canTransfer, feedbackKey }: {
 
 					{!loading && !ordersLoading && (
 						<div className="flex flex-wrap gap-3 mb-4 text-sm">
-							<span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
-								<span className="w-2 h-2 rounded-full bg-emerald-500" />
+							<span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--aura-secondary,#c6c6c7)]/15 text-[var(--aura-secondary,#c6c6c7)] border border-[var(--aura-secondary,#c6c6c7)]/30">
+								<span className="w-2 h-2 rounded-full bg-[var(--aura-secondary,#c6c6c7)]" />
 								{tables.filter((tb) => String(tb.status || '').toLowerCase() === 'available').length} {t('admin.tableManagement.availableShort')}
 							</span>
-							<span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
-								<span className="w-2 h-2 rounded-full bg-amber-500" />
+							<span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--aura-tertiary,#efbd8a)]/15 text-[var(--aura-tertiary,#efbd8a)] border border-[var(--aura-tertiary,#efbd8a)]/30">
+								<span className="w-2 h-2 rounded-full bg-[var(--aura-tertiary,#efbd8a)]" />
 								{tables.filter((tb) => String(tb.status || '').toLowerCase() === 'occupied').length} {t('admin.tableManagement.occupiedShort')}
 							</span>
-							<span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30">
-								<span className="w-2 h-2 rounded-full bg-sky-500" />
+							<span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--aura-primary,#b8c7e2)]/15 text-[var(--aura-primary,#b8c7e2)] border border-[var(--aura-primary,#b8c7e2)]/30">
+								<span className="w-2 h-2 rounded-full bg-[var(--aura-primary,#b8c7e2)]" />
 								{tables.filter((tb) => String(tb.status || '').toLowerCase() === 'reserved').length} {t('admin.tableManagement.reservedShort', { defaultValue: 'Reserved' })}
 							</span>
-							<span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-red-500/15 text-red-700 dark:text-red-300 border border-red-500/30">
-								<span className="w-2 h-2 rounded-full bg-red-500" />
+							<span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--aura-error,#ffb4ab)]/15 text-[var(--aura-error,#ffb4ab)] border border-[var(--aura-error,#ffb4ab)]/30">
+								<span className="w-2 h-2 rounded-full bg-[var(--aura-error,#ffb4ab)]" />
 								{tables.filter((tb) => String(tb.status || '').toLowerCase() === 'overdue').length} {t('admin.tableManagement.overdueShort', { defaultValue: 'Overdue' })}
 							</span>
-							<span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30">
-								<span className="w-2 h-2 rounded-full bg-indigo-500" />
+							<span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--aura-primary,#b8c7e2)]/15 text-[var(--aura-primary,#b8c7e2)] border border-[var(--aura-primary,#b8c7e2)]/30">
+								<span className="w-2 h-2 rounded-full bg-[var(--aura-primary,#b8c7e2)]" />
 								{Object.values(activeOrderCounts).reduce((s, v) => s + v, 0)} {t('admin.tableManagement.pendingOrdersShort')}
 							</span>
 						</div>
@@ -248,13 +248,13 @@ function ScopedTableManagement({ session, canTransfer, feedbackKey }: {
 						onZoneChange={setFilterZone} onStatusChange={setFilterStatus} statusLabel={statusLabel} />
 
 					{tables.length === 0 ? (
-						<p className="text-center text-muted py-12">{t("admin.tableManagement.noTables", { defaultValue: "No tables found", fallback: "No tables found" })}</p>
+						<p className="text-center text-[var(--aura-text-muted,#8a8e96)] py-12">{t("admin.tableManagement.noTables", { defaultValue: "No tables found", fallback: "No tables found" })}</p>
 					) : (
 						<div className="space-y-8">
 							{Object.entries(grouped).map(([zone, zoneTables]) => (
 								<section key={zone}>
-									<h2 className="text-lg font-semibold text-gray-500 mb-4 border-b pb-2">
-										{zone} <span className="text-xs text-gray-400 ml-2">({zoneTables.length})</span>
+									<h2 className="text-lg font-semibold text-[var(--aura-on-surface-variant,#c5c6cd)] mb-4 border-b border-[var(--aura-outline-variant,#44474d)] pb-2">
+										{zone} <span className="text-xs text-[var(--aura-text-muted,#8a8e96)] ml-2">({zoneTables.length})</span>
 									</h2>
 									<div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
 										{zoneTables.map((table) => (

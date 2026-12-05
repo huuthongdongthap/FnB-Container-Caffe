@@ -28,7 +28,7 @@ export function InventoryForecastTab({
       {isError && (
         <div
           role="alert"
-          className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-300 flex items-center justify-between gap-3"
+          className="rounded-xl border border-[var(--aura-error,#ffb4ab)]/30 bg-[var(--aura-error,#ffb4ab)]/10 px-4 py-3 text-xs text-[var(--aura-error,#ffb4ab)] flex items-center justify-between gap-3"
         >
           <span>
             {errorMessage || 'Không thể tải dữ liệu dự báo tiêu hao. Vui lòng kiểm tra quyền truy cập hoặc thử lại.'}
@@ -37,7 +37,7 @@ export function InventoryForecastTab({
             <button
               type="button"
               onClick={onRetry}
-              className="shrink-0 rounded-lg border border-rose-400/40 px-3 py-1 font-semibold text-rose-200 hover:bg-rose-500/20"
+              className="shrink-0 rounded-lg border border-[var(--aura-error,#ffb4ab)]/40 px-3 py-1 font-semibold text-[var(--aura-error,#ffb4ab)] hover:bg-[var(--aura-error,#ffb4ab)]/20"
             >
               Thử lại
             </button>
@@ -82,7 +82,7 @@ export function InventoryForecastTab({
               )}
               {!loading && isError && (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-rose-300">
+                  <td colSpan={7} className="py-8 text-center text-[var(--aura-error,#ffb4ab)]">
                     Không thể tải dự báo tiêu hao kho hàng.
                   </td>
                 </tr>
@@ -120,7 +120,7 @@ export function InventoryForecastTab({
                       </td>
                       <td className="py-3 px-4 text-right font-mono font-bold">
                         <span className={
-                          isCritical ? 'text-rose-400' : isWarning ? 'text-amber-400' : 'text-emerald-400'
+                          isCritical ? 'text-[var(--aura-error,#ffb4ab)]' : isWarning ? 'text-[var(--aura-tertiary,#efbd8a)]' : 'text-[var(--aura-secondary,#c6c6c7)]'
                         }>
                           {item.days_of_supply !== undefined && item.days_of_supply < 900
                             ? `${item.days_of_supply} ngày`
@@ -129,23 +129,23 @@ export function InventoryForecastTab({
                       </td>
                       <td className="py-3 px-4 text-center">
                         {isCritical ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-500/20 text-rose-300">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--aura-error,#ffb4ab)]/20 text-[var(--aura-error,#ffb4ab)]">
                             <AlertTriangle className="w-3 h-3" />
                             Nguy cấp (&le; 2 ngày)
                           </span>
                         ) : isWarning ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-300">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--aura-tertiary,#efbd8a)]/20 text-[var(--aura-tertiary,#efbd8a)]">
                             <AlertTriangle className="w-3 h-3" />
                             Cảnh báo (&le; 5 ngày)
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--aura-secondary,#c6c6c7)]/20 text-[var(--aura-secondary,#c6c6c7)]">
                             <CheckCircle2 className="w-3 h-3" />
                             An toàn
                           </span>
                         )}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono font-bold text-sky-400">
+                      <td className="py-3 px-4 text-right font-mono font-bold text-[var(--aura-primary,#b8c7e2)]">
                         {reorderQty
                           ? `+${reorderQty} ${item.unit || ''}`
                           : '—'}

@@ -40,11 +40,11 @@ export function ModifierLinkEditor({
     <Card className="mb-4 space-y-3 p-4">
       <div className="flex flex-wrap items-end gap-3">
         <label className="flex-1 min-w-[220px]">
-          <span className="mb-1 block text-xs font-medium uppercase tracking-wider text-muted">
+          <span className="mb-1 block text-xs font-medium uppercase tracking-wider text-[var(--aura-text-muted,#8a8e96)]">
             {t('adminMenu.productLinks')}
           </span>
           <select
-            className="w-full rounded-lg border border-border bg-transparent px-3 py-2 text-sm"
+            className="w-full rounded-lg border border-[var(--aura-outline-variant,#44474d)] bg-[var(--aura-bg-page,#00142c)] px-3 py-2 text-sm"
             value={productId}
             onChange={(e) => onProductChange(e.target.value)}
           >
@@ -57,7 +57,8 @@ export function ModifierLinkEditor({
           </select>
         </label>
         {productId && (
-          <p className="text-xs text-muted">
+          <p className="text-xs text-[var(--aura-text-muted,#8a8e96)]">
+
             {isLoadingLinks
               ? t('common.loading')
               : t('adminMenu.productLinksCount', { count: links.length })}
@@ -66,15 +67,15 @@ export function ModifierLinkEditor({
       </div>
 
       {error && (
-        <div className="rounded-lg bg-red-500/10 border border-red-500/30 p-3 text-sm text-red-300">
+        <div className="rounded-lg bg-[var(--aura-error,#ffb4ab)]/10 border border-[var(--aura-error,#ffb4ab)]/30 p-3 text-sm text-[var(--aura-error,#ffb4ab)]">
           {error}
         </div>
       )}
 
-      {!productId && <p className="text-sm text-muted">{t('adminMenu.productLinksHint')}</p>}
+      {!productId && <p className="text-sm text-[var(--aura-text-muted,#8a8e96)]">{t('adminMenu.productLinksHint')}</p>}
 
       {productId && (
-        <ul className="divide-y divide-border rounded-lg border border-border">
+        <ul className="divide-y divide-[var(--aura-outline-variant,#44474d)] rounded-lg border border-[var(--aura-outline-variant,#44474d)]">
           {groups.map((group) => {
             const linked = links.some((l) => l.group_id === group.id);
             return (
@@ -82,7 +83,7 @@ export function ModifierLinkEditor({
                 <span className="truncate">
                   {group.name}
                   {group.required === 1 && (
-                    <span className="ml-2 text-xs text-muted">{t('adminMenu.modifierRequired')}</span>
+                    <span className="ml-2 text-xs text-[var(--aura-text-muted,#8a8e96)]">{t('adminMenu.modifierRequired')}</span>
                   )}
                 </span>
                 <Button

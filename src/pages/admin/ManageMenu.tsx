@@ -54,7 +54,7 @@ export default function ManageMenuPage() {
         title={`${t('adminMenu.title')} — AURA CAFE`}
         description={t('adminMenu.subtitle')}
       />
-      <div className="min-h-screen bg-background p-6">
+      <div className="min-h-screen bg-[var(--aura-bg-page,#00142c)] p-6">
         <div className="mx-auto max-w-7xl">
           <div className="mb-6 flex items-center justify-between">
             <h1 className="text-2xl font-display font-bold">{t('adminMenu.title')}</h1>
@@ -63,7 +63,7 @@ export default function ManageMenuPage() {
           {activeBannerError && (
             <div
               role="alert"
-              className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300"
+              className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[var(--aura-error,#ffb4ab)]/30 bg-[var(--aura-error,#ffb4ab)]/10 px-4 py-3 text-sm text-[var(--aura-error,#ffb4ab)]"
             >
               <span>{activeBannerError}</span>
               <button

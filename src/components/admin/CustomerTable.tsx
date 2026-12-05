@@ -128,7 +128,7 @@ export function CustomerTable({
                           onClick={() => onDelete(customer)}
                           disabled={pending[customer.id]}
                           aria-label={`Xóa khách ${customer.name}`}
-                          className="p-1.5 rounded-md hover:bg-red-500/15 text-muted hover:text-red-400 transition-colors cursor-pointer"
+                          className="p-1.5 rounded-md hover:bg-[var(--aura-error,#ffb4ab)]/15 text-muted hover:text-[var(--aura-error,#ffb4ab)] transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>

@@ -58,7 +58,7 @@ export function HappyHourSection({
       <div className="flex items-center justify-between">
         <div>
           <h2 className="text-base font-semibold">Khung giờ vàng (Happy Hour — Giờ Việt Nam UTC+7)</h2>
-          <p className="text-xs text-muted">
+          <p className="text-xs text-[var(--aura-text-muted,#8a8e96)]">
             Tự động áp dụng giảm giá trên thực đơn và đơn hàng trong khung giờ cài đặt (hỗ trợ cả ca qua đêm).
           </p>
         </div>
@@ -72,7 +72,7 @@ export function HappyHourSection({
       </div>
 
       {isError && (
-        <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-sm text-rose-300 flex items-center justify-between">
+        <div role="alert" className="rounded-xl border border-[var(--aura-error,#ffb4ab)]/30 bg-[var(--aura-error,#ffb4ab)]/10 px-4 py-3 text-sm text-[var(--aura-error,#ffb4ab)] flex items-center justify-between">
           <span>Không thể tải danh sách khung giờ Happy Hour.</span>
           <button type="button" onClick={onRefetch} className="underline text-xs font-semibold">
             Thử lại
@@ -81,15 +81,15 @@ export function HappyHourSection({
       )}
 
       {isLoading ? (
-        <div className="py-10 text-center text-sm text-muted">Đang tải cấu hình Happy Hour...</div>
+        <div className="py-10 text-center text-sm text-[var(--aura-text-muted,#8a8e96)]">Đang tải cấu hình Happy Hour...</div>
       ) : windows.length === 0 ? (
-        <div className="rounded-xl border border-border p-8 text-center text-sm text-muted">
+        <div className="rounded-xl border border-[var(--aura-outline-variant,#44474d)] p-8 text-center text-sm text-[var(--aura-text-muted,#8a8e96)]">
           Chưa có khung giờ vàng nào. Nhấn &ldquo;+ Thêm khung giờ&rdquo; để tạo ưu đãi theo giờ.
         </div>
       ) : (
-        <div className="overflow-x-auto rounded-xl border border-border">
+        <div className="overflow-x-auto rounded-xl border border-[var(--aura-outline-variant,#44474d)]">
           <table className="w-full text-left text-sm">
-            <thead className="border-b border-border bg-muted/20 text-xs uppercase text-muted">
+            <thead className="border-b border-[var(--aura-outline-variant,#44474d)] bg-[var(--aura-surface,#0b203a)]/20 text-xs uppercase text-[var(--aura-text-muted,#8a8e96)]">
               <tr>
                 <th className="px-4 py-3">Tên ưu đãi</th>
                 <th className="px-4 py-3">Thứ</th>
@@ -111,8 +111,8 @@ export function HappyHourSection({
                     <td className="px-4 py-3 font-mono text-xs">
                       {w.start_time} – {w.end_time}
                     </td>
-                    <td className="px-4 py-3 font-semibold text-emerald-500">-{pct}%</td>
-                    <td className="px-4 py-3 text-xs text-muted">
+                    <td className="px-4 py-3 font-semibold text-[var(--aura-secondary,#c6c6c7)]">-{pct}%</td>
+                    <td className="px-4 py-3 text-xs text-[var(--aura-text-muted,#8a8e96)]">
                       {w.apply_to === 'all' ? 'Toàn bộ menu' : `${w.apply_to}: ${w.apply_ids ?? ''}`}
                     </td>
                     <td className="px-4 py-3">
@@ -122,8 +122,8 @@ export function HappyHourSection({
                         onClick={() => onToggleActive(w)}
                         className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
                           w.active === 1
-                            ? 'bg-emerald-500/20 text-emerald-400'
-                            : 'bg-zinc-500/20 text-zinc-400'
+                            ? 'bg-[var(--aura-secondary,#c6c6c7)]/20 text-[var(--aura-secondary,#c6c6c7)]'
+                            : 'bg-[var(--aura-outline-variant,#44474d)]/20 text-[var(--aura-outline-variant,#44474d)]'
                         }`}
                       >
                         {w.active === 1 ? 'Đang bật' : 'Tạm tắt'}
@@ -140,7 +140,7 @@ export function HappyHourSection({
                       <button
                         type="button"
                         onClick={() => onDelete(w.id)}
-                        className="text-xs font-medium text-rose-400 hover:underline"
+                        className="text-xs font-medium text-[var(--aura-error,#ffb4ab)] hover:underline"
                       >
                         Xoá
                       </button>
@@ -155,13 +155,13 @@ export function HappyHourSection({
 
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true">
-          <div className="w-full max-w-lg rounded-2xl border border-border bg-background p-6 space-y-4">
+          <div className="w-full max-w-lg rounded-2xl border border-[var(--aura-outline-variant,#44474d)] bg-[var(--aura-bg-surface,#0b203a)] p-6 space-y-4">
             <h3 className="text-lg font-bold">
               {editing ? 'Chỉnh sửa khung giờ vàng' : 'Thêm khung giờ vàng'}
             </h3>
 
             {errors._form && (
-              <div role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+              <div role="alert" className="rounded-lg border border-[var(--aura-error,#ffb4ab)]/30 bg-[var(--aura-error,#ffb4ab)]/10 px-3 py-2 text-xs text-[var(--aura-error,#ffb4ab)]">
                 {errors._form}
               </div>
             )}
@@ -174,9 +174,9 @@ export function HappyHourSection({
                   value={form.name}
                   onChange={(e) => onFormChange('name', e.target.value)}
                   placeholder="VD: Giờ vàng buổi chiều"
-                  className="w-full rounded-lg border border-border bg-transparent px-3 py-2"
+                  className="w-full rounded-lg border border-[var(--aura-outline-variant,#44474d)] bg-transparent px-3 py-2"
                 />
-                {errors.name && <p className="mt-1 text-xs text-rose-400">{errors.name}</p>}
+                {errors.name && <p className="mt-1 text-xs text-[var(--aura-error,#ffb4ab)]">{errors.name}</p>}
               </div>
 
               <div className="grid grid-cols-3 gap-3">
@@ -185,7 +185,7 @@ export function HappyHourSection({
                   <select
                     value={form.day_of_week}
                     onChange={(e) => onFormChange('day_of_week', e.target.value)}
-                    className="w-full rounded-lg border border-border bg-background px-3 py-2"
+                    className="w-full rounded-lg border border-[var(--aura-outline-variant,#44474d)] bg-[var(--aura-bg-surface,#0b203a)] px-3 py-2"
                   >
                     {Object.entries(DAY_LABELS).map(([k, label]) => (
                       <option key={k} value={k}>
@@ -200,9 +200,9 @@ export function HappyHourSection({
                     type="time"
                     value={form.start_time}
                     onChange={(e) => onFormChange('start_time', e.target.value)}
-                    className="w-full rounded-lg border border-border bg-transparent px-3 py-2"
+                    className="w-full rounded-lg border border-[var(--aura-outline-variant,#44474d)] bg-transparent px-3 py-2"
                   />
-                  {errors.start_time && <p className="mt-1 text-xs text-rose-400">{errors.start_time}</p>}
+                  {errors.start_time && <p className="mt-1 text-xs text-[var(--aura-error,#ffb4ab)]">{errors.start_time}</p>}
                 </div>
                 <div>
                   <label className="block text-xs font-medium mb-1">Kết thúc (ICT)</label>
@@ -210,9 +210,9 @@ export function HappyHourSection({
                     type="time"
                     value={form.end_time}
                     onChange={(e) => onFormChange('end_time', e.target.value)}
-                    className="w-full rounded-lg border border-border bg-transparent px-3 py-2"
+                    className="w-full rounded-lg border border-[var(--aura-outline-variant,#44474d)] bg-transparent px-3 py-2"
                   />
-                  {errors.end_time && <p className="mt-1 text-xs text-rose-400">{errors.end_time}</p>}
+                  {errors.end_time && <p className="mt-1 text-xs text-[var(--aura-error,#ffb4ab)]">{errors.end_time}</p>}
                 </div>
               </div>
 
@@ -225,9 +225,9 @@ export function HappyHourSection({
                     max={100}
                     value={form.discount_percent}
                     onChange={(e) => onFormChange('discount_percent', e.target.value)}
-                    className="w-full rounded-lg border border-border bg-transparent px-3 py-2"
+                    className="w-full rounded-lg border border-[var(--aura-outline-variant,#44474d)] bg-transparent px-3 py-2"
                   />
-                  {errors.discount_percent && <p className="mt-1 text-xs text-rose-400">{errors.discount_percent}</p>}
+                  {errors.discount_percent && <p className="mt-1 text-xs text-[var(--aura-error,#ffb4ab)]">{errors.discount_percent}</p>}
                 </div>
                 <div>
                   <label className="block text-xs font-medium mb-1">Độ ưu tiên</label>
@@ -235,7 +235,7 @@ export function HappyHourSection({
                     type="number"
                     value={form.priority}
                     onChange={(e) => onFormChange('priority', e.target.value)}
-                    className="w-full rounded-lg border border-border bg-transparent px-3 py-2"
+                    className="w-full rounded-lg border border-[var(--aura-outline-variant,#44474d)] bg-transparent px-3 py-2"
                   />
                 </div>
               </div>
@@ -245,7 +245,7 @@ export function HappyHourSection({
                 <select
                   value={form.apply_to}
                   onChange={(e) => onFormChange('apply_to', e.target.value as HappyHourFormData['apply_to'])}
-                  className="w-full rounded-lg border border-border bg-background px-3 py-2"
+                  className="w-full rounded-lg border border-[var(--aura-outline-variant,#44474d)] bg-[var(--aura-bg-surface,#0b203a)] px-3 py-2"
                 >
                   <option value="all">Toàn bộ menu</option>
                   <option value="category">Theo danh mục</option>
@@ -269,9 +269,9 @@ export function HappyHourSection({
                         ? categories.slice(0, 2).map((c) => c.slug || c.id).join(', ') || 'coffee, tea'
                         : products.slice(0, 2).map((p) => p.id).join(', ')
                     }
-                    className="w-full rounded-lg border border-border bg-transparent px-3 py-2"
+                    className="w-full rounded-lg border border-[var(--aura-outline-variant,#44474d)] bg-transparent px-3 py-2"
                   />
-                  {errors.apply_ids && <p className="mt-1 text-xs text-rose-400">{errors.apply_ids}</p>}
+                  {errors.apply_ids && <p className="mt-1 text-xs text-[var(--aura-error,#ffb4ab)]">{errors.apply_ids}</p>}
                 </div>
               )}
 

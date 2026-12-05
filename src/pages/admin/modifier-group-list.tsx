@@ -45,7 +45,7 @@ export function ModifierGroupList({
   return (
     <>
       <div className="mb-4 flex items-center justify-between">
-        <p className="text-sm text-muted">
+        <p className="text-sm text-[var(--aura-text-muted,#8a8e96)]">
           {isLoading ? t('common.loading') : t('adminMenu.modifierGroupCount', { count: groups.length })}
         </p>
         <Button onClick={onAdd}>{t('adminMenu.addModifierGroup')}</Button>
@@ -55,17 +55,17 @@ export function ModifierGroupList({
         <div className="overflow-x-auto">
           <table className="w-full">
             <thead>
-              <tr className="border-b border-border bg-muted/5">
-                <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-muted">{t('adminMenu.colName')}</th>
-                <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-muted">{t('adminMenu.colType')}</th>
-                <th className="px-4 py-3 text-right text-xs font-medium uppercase tracking-wider text-muted">{t('adminMenu.colActions')}</th>
+              <tr className="border-b border-[var(--aura-outline-variant,#44474d)] bg-[var(--aura-surface,#0b203a)]/20">
+                <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-[var(--aura-text-muted,#8a8e96)]">{t('adminMenu.colName')}</th>
+                <th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider text-[var(--aura-text-muted,#8a8e96)]">{t('adminMenu.colType')}</th>
+                <th className="px-4 py-3 text-right text-xs font-medium uppercase tracking-wider text-[var(--aura-text-muted,#8a8e96)]">{t('adminMenu.colActions')}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {isLoading && renderSkeletonRows()}
               {!isLoading && isError && (
                 <tr>
-                  <td colSpan={3} className="px-4 py-8 text-center text-sm text-destructive">
+                  <td colSpan={3} className="px-4 py-8 text-center text-sm text-[var(--aura-error,#ffb4ab)]">
                     {t('adminMenu.errorLoadingModifiers')}{' '}
                     <button onClick={onRefetch} className="underline">{t('common.retry')}</button>
                   </td>
@@ -73,14 +73,14 @@ export function ModifierGroupList({
               )}
               {!isLoading && !isError && groups.length === 0 && (
                 <tr>
-                  <td colSpan={3} className="px-4 py-8 text-center text-sm text-muted">
+                  <td colSpan={3} className="px-4 py-8 text-center text-sm text-[var(--aura-text-muted,#8a8e96)]">
                     {t('adminMenu.emptyModifiers')}
                   </td>
                 </tr>
               )}
               {!isLoading && !isError && groups.map((group) => {
                 return (
-                  <tr key={group.id} className="hover:bg-muted/5 transition-colors">
+                  <tr key={group.id} className="hover:bg-[var(--aura-surface,#0b203a)]/5 transition-colors">
                     <td className="px-4 py-3 text-sm font-medium">{group.name}</td>
                     <td className="px-4 py-3 text-sm text-muted">
                       {group.type === 'multiple' ? t('adminMenu.modifierTypeMultiple') : t('adminMenu.modifierTypeSingle')}
@@ -90,7 +90,7 @@ export function ModifierGroupList({
                         <Button variant="ghost" size="sm" onClick={() => onManageChoices(group)}>
                           {t('adminMenu.manageChoices')}
                         </Button>
-                        <Button variant="ghost" size="sm" className="text-destructive" onClick={() => onDelete(group)}>
+                        <Button variant="ghost" size="sm" className="text-[var(--aura-error,#ffb4ab)]" onClick={() => onDelete(group)}>
                           {t('adminMenu.deleteBtn')}
                         </Button>
                       </div>
