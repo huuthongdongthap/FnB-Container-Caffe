@@ -54,8 +54,10 @@ function stripSqlComments(sql) {
 }
 
 function normalizeIdentifier(raw) {
+  // Only double quotes, backticks, and brackets are SQLite identifier quotes.
+  // Single-quoted strings are literals and must not be mistaken for object names.
   return String(raw || '')
-    .replace(/^["'`[]+|["'`\]]+$/g, '')
+    .replace(/^["`[]+|["`\]]+$/g, '')
     .toLowerCase();
 }
 
