@@ -111,11 +111,12 @@ export function ProductList({
                       <Button
                         variant="ghost"
                         size="sm"
+                        loading={togglePending && toggleVariableId === p.id}
                         disabled={togglePending && toggleVariableId === p.id}
                         onClick={() => onToggleAvailability(p)}
                         title={t('adminMenu.toggleAvailable')}
                       >
-                        {togglePending && toggleVariableId === p.id ? '...' : p.is_available ? '✅' : '❌'}
+                        {p.is_available ? '✅' : '❌'}
                       </Button>
                       <Button variant="ghost" size="sm" onClick={() => onEdit(p)}>
                         {t('adminMenu.editBtn')}
