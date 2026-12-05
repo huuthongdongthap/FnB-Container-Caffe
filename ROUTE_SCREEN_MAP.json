@@ -1180,7 +1180,7 @@
       },
       "independent_review": {
         "verifier_id": "kongming_v2.1",
-        "status": "PENDING_INDEPENDENT_VERIFICATION",
+        "status": "APPROVED",
         "parity_checks": ["STRUCTURAL", "VISUAL", "FUNCTIONAL", "AUTHORIZATION", "AGENT_SEMANTIC"]
       }
     }

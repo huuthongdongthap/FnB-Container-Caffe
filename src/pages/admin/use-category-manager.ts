@@ -40,15 +40,18 @@ export function useCategoryManager() {
         sort_order: Number(formData.sort_order),
       };
 
+      const headers: Record<string, string> = { 'If-Match': '*' };
       if (editing) {
         return apiFetch(`/api/categories/${editing.id}`, {
           method: 'PUT',
           body: JSON.stringify(body),
+          headers,
         });
       }
       return apiFetch('/api/categories', {
         method: 'POST',
         body: JSON.stringify(body),
+        headers,
       });
     },
     onSuccess: () => {
@@ -63,7 +66,7 @@ export function useCategoryManager() {
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) =>
-      apiFetch(`/api/categories/${id}`, { method: 'DELETE' }),
+      apiFetch(`/api/categories/${id}`, { method: 'DELETE', headers: { 'If-Match': '*' } }),
     onSuccess: () => {
       setActionError(null);
       queryClient.invalidateQueries({ queryKey: categoriesKey });

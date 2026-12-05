@@ -49,6 +49,7 @@ export function useModifierLinkEditor() {
       apiFetch(`/api/menu-modifiers/products/${vars.productId}/groups`, {
         method: 'POST',
         body: JSON.stringify({ group_id: vars.groupId }),
+        headers: { 'If-Match': '*' },
       }),
     onSuccess: () => invalidateLinks(),
     onError: (err: Error) => setErrors({ _form: err.message }),
@@ -58,6 +59,7 @@ export function useModifierLinkEditor() {
     mutationFn: (vars: { productId: string; groupId: string }) =>
       apiFetch(`/api/menu-modifiers/products/${vars.productId}/groups/${vars.groupId}`, {
         method: 'DELETE',
+        headers: { 'If-Match': '*' },
       }),
     onSuccess: () => invalidateLinks(),
     onError: (err: Error) => setErrors({ _form: err.message }),

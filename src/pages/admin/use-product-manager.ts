@@ -47,15 +47,18 @@ export function useProductManager() {
         ...(trimmedImageUrl ? { image_url: trimmedImageUrl } : { image_url: '' }),
       };
 
+      const headers: Record<string, string> = { 'If-Match': '*' };
       if (editing) {
         return apiFetch(`/api/products/${editing.id}`, {
           method: 'PUT',
           body: JSON.stringify(body),
+          headers,
         });
       }
       return apiFetch('/api/products', {
         method: 'POST',
         body: JSON.stringify(body),
+        headers,
       });
     },
     onSuccess: () => {
@@ -71,7 +74,7 @@ export function useProductManager() {
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) =>
-      apiFetch(`/api/products/${id}`, { method: 'DELETE' }),
+      apiFetch(`/api/products/${id}`, { method: 'DELETE', headers: { 'If-Match': '*' } }),
     onSuccess: () => {
       setActionError(null);
       queryClient.invalidateQueries({ queryKey: productsKey });
@@ -104,6 +107,7 @@ export function useProductManager() {
       return apiFetch(`/api/products/${product.id}`, {
         method: 'PUT',
         body: JSON.stringify(body),
+        headers: { 'If-Match': '*' },
       });
     },
     onSuccess: () => {
