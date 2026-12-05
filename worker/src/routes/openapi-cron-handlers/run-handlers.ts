@@ -101,9 +101,6 @@ async function writeCronRunAudit(
           ).bind(userId, userId, action, 'cron_run', runId, metaStr, now).run().catch(() => {});
         }
       }
-      await db.prepare(
-        'UPDATE audit_logs SET tenant_id = ? WHERE (entity_id = ? OR resource_id = ?) AND action = ? AND created_at = ?'
-      ).bind(effectiveTenant, runId, runId, action, now).run().catch(() => {});
     }
   }
 }

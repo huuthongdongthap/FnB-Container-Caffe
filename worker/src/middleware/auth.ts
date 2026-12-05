@@ -9,7 +9,7 @@ export { authenticateRequest };
 
 export interface AuthUser {
   id: string; email: string; name: string;
-  role: 'customer' | 'staff' | 'waiter' | 'manager' | 'supervisor' | 'owner' | 'admin' | 'cashier' | 'kitchen' | 'barista' | 'chef' | 'shipper';
+  role: 'customer' | 'staff' | 'waiter' | 'manager' | 'supervisor' | 'owner' | 'admin' | 'cashier' | 'kitchen' | 'barista' | 'chef' | 'shipper' | 'warehouse';
   tenantId?: string; tier?: string; authVersion?: number;
   emailVerified?: boolean; email_verified?: boolean | number;
 }
@@ -33,7 +33,7 @@ export function toUser(payload: { id: string; email: string; name: string; role:
     ...(isVerified !== undefined ? { emailVerified: isVerified, email_verified: rawVerified } : {}) };
 }
 const DEFAULT_AUTHENTICATED_ROLES = [
-  'customer', 'staff', 'waiter', 'manager', 'supervisor', 'owner', 'admin', 'cashier', 'kitchen', 'barista', 'chef', 'shipper',
+  'customer', 'staff', 'waiter', 'manager', 'supervisor', 'owner', 'admin', 'cashier', 'kitchen', 'barista', 'chef', 'shipper', 'warehouse',
 ];
 export function requireAuth(allowedRoles: string[] = DEFAULT_AUTHENTICATED_ROLES): import('hono').MiddlewareHandler<{ Bindings: Env }> {
   return async (c, next) => {
@@ -67,7 +67,9 @@ export function requireAuth(allowedRoles: string[] = DEFAULT_AUTHENTICATED_ROLES
       if (!session) return c.json({ success: false, error: 'Unauthorized — vui lòng đăng nhập' }, 401);
       if ('blocked' in session) return c.json({ success: false, error: session.blocked }, 403);
       const user = toUser(session.payload);
-      if (!allowedRoles.includes(user.role)) return c.json({ success: false, error: 'Không đủ quyền truy cập' }, 403);
+      const normalizedRole = String(user.role || '').trim().toLowerCase();
+      const normalizedAllowed = allowedRoles.map((r) => r.toLowerCase());
+      if (!normalizedAllowed.includes(normalizedRole)) return c.json({ success: false, error: 'Không đủ quyền truy cập' }, 403);
       c.set('user', user);
       if (user.tier) c.set('userTier', user.tier);
       authenticatedUser = user;

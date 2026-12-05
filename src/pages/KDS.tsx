@@ -8,6 +8,7 @@ import {
 } from '@/components/stitch/StitchKDSNew';
 import { OVERDUE_THRESHOLD_MIN, calcElapsedSeconds } from './kds-types';
 import { useKdsAudio } from '@/hooks/use-kds-audio';
+import { useShiftAttendance } from '@/hooks/use-shift-attendance';
 
 /* ─── Re-export types for backward compatibility ─────────────── */
 export type { Ticket, TicketStatus } from './kds-types';
@@ -47,6 +48,20 @@ export default function KDSPage() {
   >('all');
 
   const { orders, isLoading, isError, error, updateStatus, pendingOrders = {}, mutationErrors = {} } = useKDS('all');
+
+  // Attendance gate: staff can only complete/start-pickup order mutations while clocked in.
+  // Scheduled / null-clock-in / unknown attendance blocks invalid mutations.
+  const {
+    attendance: shiftAttendance,
+    isClockedIn,
+    canClockOut,
+    isError: attendanceError,
+    error: attendanceErrorObj,
+    isLoading: attendanceLoading,
+  } = useShiftAttendance();
+
+  // When attendance state is unknown (loading), or attendance error, or user not clocked in, treat all mutations as blocked.
+  const attendanceBlocked = attendanceLoading || Boolean(attendanceError || attendanceErrorObj) || !isClockedIn;
 
   // A new order beeps through WebAudio: no static asset to 404, and no
   // <audio> element whose failed load looks like a silent feature.
@@ -145,29 +160,39 @@ export default function KDSPage() {
 
   const handleStartPrep = useCallback(
     (ticketId: string) => {
+      if (attendanceBlocked) return;
       const fullId = orderIdMap.get(ticketId);
       if (fullId) updateStatus(fullId, 'preparing');
     },
-    [orderIdMap, updateStatus],
+    [orderIdMap, updateStatus, attendanceBlocked],
   );
 
   const handleCompleteTicket = useCallback(
     (ticketId: string) => {
+      if (attendanceBlocked) return;
       const fullId = orderIdMap.get(ticketId);
       if (fullId) updateStatus(fullId, 'ready');
     },
-    [orderIdMap, updateStatus],
+    [orderIdMap, updateStatus, attendanceBlocked],
   );
 
   const handlePickupOrder = useCallback(
     (ticketId: string) => {
+      if (attendanceBlocked) return;
       const fullId = orderIdMap.get(ticketId);
       if (fullId) updateStatus(fullId, 'served');
     },
-    [orderIdMap, updateStatus],
+    [orderIdMap, updateStatus, attendanceBlocked],
   );
 
   const errorMessage = error?.message ?? 'Failed to load orders';
+  const attendanceStatusText = shiftAttendance?.status === 'active'
+    ? `🕒 ${shiftAttendance.checkIn ? new Date(shiftAttendance.checkIn).toLocaleTimeString() : 'IN'}`
+    : shiftAttendance?.status === 'scheduled'
+      ? '🕕 Scheduled'
+      : attendanceLoading
+        ? '⏳...'
+        : '⛔ Not clocked in';
 
   return (
     <>
@@ -194,6 +219,28 @@ export default function KDSPage() {
             </div>
           </div>
         )}
+        {/* Attendance status indicator */}
+        <div
+          role="status"
+          aria-label={`Attendance: ${attendanceStatusText}`}
+          className="mx-4 my-2 flex items-center gap-2 rounded-[var(--md-sys-shape-corner-medium)] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface)]/5 px-3 py-2 text-[11px] font-medium uppercase tracking-wider"
+        >
+          <span className="inline-flex items-center gap-1">
+            {shiftAttendance?.status === 'active' ? '🕒 ACTIVE' : shiftAttendance?.status === 'scheduled' ? '🕕 SCHEDULED' : attendanceLoading ? '⏳ LOADING' : attendanceError ? '❌ ERROR' : '⛔ NOT CLOCKED IN'}
+          </span>
+          {canClockOut && shiftAttendance?.status === 'active' && (
+            <span className="text-[10px] text-emerald-400/90">Can clock out</span>
+          )}
+        </div>
+        {attendanceError && (
+          <div
+            role="alert"
+            aria-live="polite"
+            className="mx-4 mt-1 text-center text-[11px] font-medium text-[var(--md-sys-color-error)]"
+          >
+            Không thể xác định trạng thái điểm danh / Failed to load attendance status
+          </div>
+        )}
         <StitchKDSNew
           tickets={tickets}
           pendingOrders={Object.fromEntries([...orderIdMap].map(([displayId, id]) => [displayId, pendingOrders[id] ?? false]))}
@@ -203,7 +250,7 @@ export default function KDSPage() {
           stationLocation="MAIN KITCHEN"
           stationLoad={stationLoadPct}
           avgPrepTime={`${avgTime}M`}
-          isLoading={isLoading}
+          isLoading={isLoading || attendanceLoading}
           error={isError ? errorMessage : null}
           onCompleteTicket={handleCompleteTicket}
           onStartPrep={handleStartPrep}

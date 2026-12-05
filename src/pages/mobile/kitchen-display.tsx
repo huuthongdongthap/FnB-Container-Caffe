@@ -5,6 +5,7 @@ import { apiFetch } from '@/lib/api-client';
 import { isSameSessionSnapshot, readSessionSnapshot, subscribeSessionChange } from '@/lib/client-session';
 import { KitchenOrder, KitchenStation } from './kitchen-display-types';
 import KitchenOrderCard from './kitchen-display-order-card';
+import { useShiftAttendance } from '@/hooks/use-shift-attendance';
 import {
   wrap, header, title, empty, kdsGrid, countRow,
   countBadge, retryBtn,
@@ -76,6 +77,19 @@ export default function KitchenDisplay() {
   const requestSeqRef = useRef(0);
   const inFlightRef = useRef(new Set<string>());
 
+  // Attendance status gate
+  const {
+    attendance: shiftAttendance,
+    isClockedIn,
+    isError: attendanceError,
+    error: attendanceErrorObj,
+    isLoading: attendanceLoading,
+  } = useShiftAttendance();
+
+  // When attendance state is known and user is not clocked in, or attendance fetch failed, treat mutations as blocked.
+  // Note: while loading, we allow mutations — the backend enforces authorization anyway.
+  const attendanceBlocked = (!attendanceLoading && !isClockedIn) || Boolean(attendanceError || attendanceErrorObj);
+
   const fetchOrders = useCallback(async () => {
     abortRef.current?.abort();
     const controller = new AbortController();
@@ -135,6 +149,7 @@ export default function KitchenDisplay() {
   }, [fetchOrders]);
 
   const updateStatus = useCallback(async (orderId: string, status: KitchenOrder['status']) => {
+    if (attendanceBlocked) return;
     if (inFlightRef.current.has(orderId)) return;
     const snap = readSessionSnapshot();
     inFlightRef.current.add(orderId);
@@ -186,12 +201,56 @@ export default function KitchenDisplay() {
 
   return (
     <div style={wrap}>
+      {/* Attendance status indicator */}
+      {attendanceError && (
+        <div style={{
+          padding: '10px 16px',
+          background: 'rgba(239, 68, 68, 0.15)',
+          borderBottom: '1px solid rgba(239, 68, 68, 0.3)',
+          color: '#FCA5A5',
+          fontSize: 13,
+          fontWeight: 500,
+        }}>
+          Không thể xác định trạng thái điểm danh / Failed to load attendance status
+      </div>
+      )}
       <div style={header}>
-        <h1 style={title}>KDS / Bếp</h1>
+        <div>
+          <h1 style={title}>KDS / Bếp</h1>
+          {attendanceError && (
+            <div style={{ fontSize: 11, color: '#FCA5A5', marginTop: 2 }}>
+              Attendance status unavailable
+            </div>
+          )}
+        </div>
         <div style={countRow}>
           <span style={{ ...countBadge, background: 'rgba(245, 158, 11, 0.2)', color: '#FCD34D' }}>{pendingCount} chờ</span>
           <span style={{ ...countBadge, background: 'rgba(59, 130, 246, 0.2)', color: '#93C5FD' }}>{preparingCount} làm</span>
         </div>
+      </div>
+
+      {/* Attendance status row */}
+      <div style={{
+        padding: '8px 16px',
+        background: '#0A1A2E',
+        borderBottom: '1px solid rgba(201, 214, 223, 0.15)',
+        color: '#C9D6DF',
+        fontSize: 13,
+        fontWeight: 600,
+      }}>
+        {shiftAttendance?.status === 'active' ? (
+          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            🕒 ACTIVE · {shiftAttendance.checkIn ? new Date(shiftAttendance.checkIn).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'IN'}
+          </span>
+        ) : shiftAttendance?.status === 'scheduled' ? (
+          '🕕 Scheduled — cannot clock out'
+        ) : attendanceLoading ? (
+          '⏳ Loading attendance...'
+        ) : attendanceError ? (
+          '❌ Attendance unavailable'
+        ) : (
+          '⛔ Not clocked in — mutations blocked'
+        )}
       </div>
 
       {/* Station filter tabs */}

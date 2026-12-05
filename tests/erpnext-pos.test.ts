@@ -23,6 +23,10 @@ vi.mock('../worker/src/clients/erpnext-client', () => ({
   ErpnextApiResponse: class {},
 }));
 
+vi.mock('../worker/src/lib/erpnext-credentials', () => ({
+  resolveTenantErpnextClient: vi.fn(async () => mockErpnextClient),
+}));
+
 // ── Mock erpnext-product-client ──────────────────────────────────────────
 const mockProductClient = {
   getProductAvailability: vi.fn(),
@@ -32,6 +36,11 @@ const mockProductClient = {
 
 vi.mock('../worker/src/clients/erpnext-product-client', () => ({
   createErpnextProductClient: vi.fn(() => mockProductClient),
+  ErpnextProductClient: class {
+    getProductAvailability = mockProductClient.getProductAvailability;
+    searchChangedProducts = mockProductClient.searchChangedProducts;
+    syncProductsToLocal = mockProductClient.syncProductsToLocal;
+  },
 }));
 
 let handleErpnextPosRequest: any;
@@ -85,8 +94,8 @@ describe('POST /sales-order', () => {
   });
 
   test('returns 503 when ERPNext not configured', async () => {
-    const clientMod = await import('../worker/src/clients/erpnext-client');
-    (clientMod.createErpnextClient as any).mockReturnValueOnce(null);
+    const credMod = await import('../worker/src/lib/erpnext-credentials');
+    (credMod.resolveTenantErpnextClient as any).mockResolvedValueOnce(null);
     await mountHandler();
 
     const req = new Request('https://test/api/erpnext-pos/sales-order', {
@@ -122,8 +131,8 @@ describe('GET /products/:code/availability', () => {
   });
 
   test('returns 503 when product client not configured', async () => {
-    const prodMod = await import('../worker/src/clients/erpnext-product-client');
-    (prodMod.createErpnextProductClient as any).mockReturnValueOnce(null);
+    const credMod = await import('../worker/src/lib/erpnext-credentials');
+    (credMod.resolveTenantErpnextClient as any).mockResolvedValueOnce(null);
     await mountHandler();
 
     const req = new Request('https://test/api/erpnext-pos/products/COFFEE/availability', { method: 'GET' });
@@ -181,8 +190,36 @@ describe('POST /products/sync', () => {
   });
 });
 
+async function signWebhook(body: string, secret: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(body));
+  return Array.from(new Uint8Array(sig))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 describe('POST /webhook', () => {
-  test('receives and stores ERPNext webhook', async () => {
+  const webhookSecret = 'test-webhook-secret';
+
+  test('fails closed with 503 when webhook secret is not configured', async () => {
+    await mountHandler();
+    const req = new Request('https://test/api/erpnext-pos/webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ doctype: 'Sales Order', docname: 'SAL-001', action: 'submit' }),
+    });
+    const res = await handleErpnextPosRequest(req, configuredEnv);
+    expect(res.status).toBe(503);
+  });
+
+  test('receives and stores ERPNext webhook with valid HMAC signature', async () => {
     const db = {
       prepare: vi.fn(() => ({
         bind: vi.fn(() => ({ run: vi.fn(async () => ({ success: true })) })),
@@ -190,16 +227,25 @@ describe('POST /webhook', () => {
     };
     await mountHandler();
 
+    const rawBody = JSON.stringify({
+      doctype: 'Sales Order',
+      docname: 'SAL-001',
+      action: 'submit',
+    });
+    const sig = await signWebhook(rawBody, webhookSecret);
     const req = new Request('https://test/api/erpnext-pos/webhook', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        doctype: 'Sales Order',
-        docname: 'SAL-001',
-        action: 'submit',
-      }),
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Frappe-Webhook-Signature': `sha256=${sig}`,
+      },
+      body: rawBody,
     });
-    const res = await handleErpnextPosRequest(req, { ...configuredEnv, AURA_DB: db });
+    const res = await handleErpnextPosRequest(req, {
+      ...configuredEnv,
+      ERPNEXT_WEBHOOK_SECRET: webhookSecret,
+      AURA_DB: db,
+    });
 
     expect(res.status).toBe(200);
     const body = await res.json();
@@ -210,12 +256,20 @@ describe('POST /webhook', () => {
 
   test('returns 400 for invalid webhook payload', async () => {
     await mountHandler();
+    const rawBody = JSON.stringify({ doctype: 123 }); // number where string expected
+    const sig = await signWebhook(rawBody, webhookSecret);
     const req = new Request('https://test/api/erpnext-pos/webhook', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ doctype: 123 }), // number where string expected
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Frappe-Webhook-Signature': `sha256=${sig}`,
+      },
+      body: rawBody,
     });
-    const res = await handleErpnextPosRequest(req, configuredEnv);
+    const res = await handleErpnextPosRequest(req, {
+      ...configuredEnv,
+      ERPNEXT_WEBHOOK_SECRET: webhookSecret,
+    });
     expect(res.status).toBe(400);
   });
 });

@@ -7,7 +7,7 @@
  * createErpnextClient returns null → endpoint returns a stub response.
  */
 
-import { createErpnextClient, createErpnextClientWithKv } from '../clients/erpnext-client';
+import { resolveTenantErpnextClient, resolveTenantErpnextCredentials } from '../lib/erpnext-credentials';
 import { requireAuth } from '../middleware/auth';
 import { getTenantId, matchesTenantRow } from '../lib/db';
 import { isHQSuperAdmin } from '../middleware/tenant';
@@ -290,15 +290,7 @@ export function erpnextSyncRoutes(app: import('hono').Hono<{ Bindings: Env }>): 
         transactions = tenantId === 'default' || tenantId === '*' ? (res.results || []) : [];
       }
 
-      const isNonDefaultTenant = Boolean(tenantId && tenantId !== 'default' && tenantId !== '*');
-      const envForKv = isNonDefaultTenant
-        ? { ...c.env, ERPNEXT_URL: undefined, ERPNEXT_API_KEY: undefined, ERPNEXT_API_SECRET: undefined }
-        : c.env;
-      const client =
-        c.env.AUTH_KV && typeof createErpnextClientWithKv === 'function'
-          ? (await createErpnextClientWithKv(envForKv, tenantId)) ??
-            (isNonDefaultTenant ? null : createErpnextClient(c.env))
-          : createErpnextClient(c.env);
+      const client = await resolveTenantErpnextClient(c.env, tenantId);
       let synced = 0;
       let failed = 0;
 
@@ -315,14 +307,14 @@ export function erpnextSyncRoutes(app: import('hono').Hono<{ Bindings: Env }>): 
 
       const effectiveTenant = tenantId && tenantId !== '*' ? tenantId : 'default';
       if (!client) {
-        // no real ERPNext bindings → mock / idle mode — log shapes for replay
+        // no real ERPNext bindings → idle mode — log shapes for replay
         const idleTenant =
           (uniqueTransactions[0]?.tenant_id && uniqueTransactions[0].tenant_id.trim() !== '*'
             ? uniqueTransactions[0].tenant_id.trim()
             : '') || effectiveTenant;
         await writeSyncLog(
           db,
-          'GET',
+          'POST',
           '/api/erpnext/sync/inventory',
           JSON.stringify({ count: uniqueTransactions.length, since: cutoff, tenant_id: idleTenant }),
           JSON.stringify({ mock: true, matched: uniqueTransactions.length }),
@@ -340,6 +332,7 @@ export function erpnextSyncRoutes(app: import('hono').Hono<{ Bindings: Env }>): 
         });
       }
 
+      const postingDate = new Date().toISOString().slice(0, 10);
       for (const txn of uniqueTransactions) {
         const itemCode = txn.sku || txn.item_id;
         const txnTenant =
@@ -356,19 +349,22 @@ export function erpnextSyncRoutes(app: import('hono').Hono<{ Bindings: Env }>): 
           continue;
         }
         const actualQty = parsedStock;
+        const reconciliationPayload = {
+          purpose: 'Stock Reconciliation',
+          posting_date: postingDate,
+          items: [{ item_code: itemCode, qty: actualQty }],
+        };
         try {
-          // target Bin/{item_code} with the item's current stock balance when available
-          const result = await client.put('Bin', itemCode, {
-            actual_qty: actualQty
-          });
+          // ERPNext Bin is read-only; reconcile inventory balances via Stock Reconciliation documents.
+          const result = await client.create('Stock Reconciliation', reconciliationPayload);
 
           if (result.error) {
             failed++;
             await writeSyncLog(
               db,
-              'PUT',
-              `Bin/${itemCode}`,
-              JSON.stringify({ actual_qty: actualQty, txnId: txn.item_id, tenant_id: txnTenant }),
+              'POST',
+              'Stock Reconciliation',
+              JSON.stringify({ ...reconciliationPayload, txnId: txn.item_id, tenant_id: txnTenant }),
               JSON.stringify(result.data ?? {}),
               String((result.data as Record<string, string> | undefined)?.message || result.error || 'Unknown error'),
               txnTenant
@@ -381,9 +377,9 @@ export function erpnextSyncRoutes(app: import('hono').Hono<{ Bindings: Env }>): 
           const msg = e instanceof Error ? e.message : String(e);
           await writeSyncLog(
             db,
-            'PUT',
-            `Bin/${itemCode}`,
-            JSON.stringify({ actual_qty: actualQty, tenant_id: txnTenant }),
+            'POST',
+            'Stock Reconciliation',
+            JSON.stringify({ ...reconciliationPayload, tenant_id: txnTenant }),
             null,
             msg,
             txnTenant
@@ -398,7 +394,13 @@ export function erpnextSyncRoutes(app: import('hono').Hono<{ Bindings: Env }>): 
     }
   };
 
-  app.get('/api/erpnext/sync/inventory', allow, handleInventorySync);
+  app.get('/api/erpnext/sync/inventory', allow, (c) => {
+    c.header('Allow', 'POST');
+    return c.json(
+      { success: false, error: 'Method Not Allowed. Use POST /api/erpnext/sync/inventory.' },
+      405
+    );
+  });
   app.post('/api/erpnext/sync/inventory', allow, handleInventorySync);
 
   // GET /api/admin/erpnext-sync/status — Admin ERPNext sync status widget
@@ -417,6 +419,7 @@ export function erpnextSyncRoutes(app: import('hono').Hono<{ Bindings: Env }>): 
       if (db) {
         try {
           let logRows: { results?: Array<Record<string, unknown>> } = { results: [] };
+          let scopedLogsFailed = false;
           if (tenantId !== '*') {
             try {
               logRows = await db
@@ -429,10 +432,11 @@ export function erpnextSyncRoutes(app: import('hono').Hono<{ Bindings: Env }>): 
                 .bind(tenantId, tenantId)
                 .all<Record<string, unknown>>();
             } catch {
+              scopedLogsFailed = true;
               logRows = { results: [] };
             }
           }
-          if (!logRows?.results?.length) {
+          if (tenantId === '*' || scopedLogsFailed || (tenantId === 'default' && (!logRows.results || logRows.results.length === 0))) {
             const selectSql = tenantId !== '*'
               ? 'SELECT id, method, endpoint, request_body, response_body, error, created_at, tenant_id FROM erpnext_sync_logs ORDER BY created_at DESC LIMIT 50'
               : 'SELECT id, method, endpoint, request_body, response_body, error, created_at FROM erpnext_sync_logs ORDER BY created_at DESC LIMIT 20';
@@ -460,6 +464,7 @@ export function erpnextSyncRoutes(app: import('hono').Hono<{ Bindings: Env }>): 
         } catch {
           try {
             let logRows: { results?: Array<Record<string, unknown>> } = { results: [] };
+            let legacyScopedLogsFailed = false;
             if (tenantId !== '*') {
               try {
                 logRows = await db
@@ -472,13 +477,20 @@ export function erpnextSyncRoutes(app: import('hono').Hono<{ Bindings: Env }>): 
                   .bind(tenantId, tenantId)
                   .all<Record<string, unknown>>();
               } catch {
+                legacyScopedLogsFailed = true;
                 logRows = { results: [] };
               }
             }
-            if (!logRows?.results?.length) {
-              logRows = await db
-                .prepare('SELECT id, method, endpoint, request_body, response_body, error, created_at FROM erpnext_sync_log ORDER BY created_at DESC LIMIT 20')
-                .all<Record<string, unknown>>();
+            if (tenantId === '*' || legacyScopedLogsFailed || (tenantId === 'default' && (!logRows.results || logRows.results.length === 0))) {
+              try {
+                logRows = await db
+                  .prepare('SELECT id, method, endpoint, request_body, response_body, error, created_at, tenant_id FROM erpnext_sync_log ORDER BY created_at DESC LIMIT 50')
+                  .all<Record<string, unknown>>();
+              } catch {
+                logRows = await db
+                  .prepare('SELECT id, method, endpoint, request_body, response_body, error, created_at FROM erpnext_sync_log ORDER BY created_at DESC LIMIT 20')
+                  .all<Record<string, unknown>>();
+              }
             }
             const filteredLogs = (logRows?.results || []).filter((r) => matchesSyncLogTenant(r, tenantId));
             if (filteredLogs.length > 0) {
@@ -519,6 +531,7 @@ export function erpnextSyncRoutes(app: import('hono').Hono<{ Bindings: Env }>): 
         }
       }
 
+      const creds = await resolveTenantErpnextCredentials(c.env, tenantId === '*' ? 'default' : tenantId);
       const status: 'synced' | 'pending' | 'error' = errorMessage
         ? 'error'
         : pendingItems > 0
@@ -530,41 +543,32 @@ export function erpnextSyncRoutes(app: import('hono').Hono<{ Bindings: Env }>): 
         status,
         pendingItems,
         logs,
+        configured: Boolean(creds),
+        manualSyncSupported: false,
         ...(errorMessage ? { errorMessage } : {}),
       });
     } catch {
-      return c.json({ lastSync: null, status: 'error', pendingItems: 0, logs: [], errorMessage: 'Failed to load sync status' }, 500);
+      return c.json({ lastSync: null, status: 'error', pendingItems: 0, logs: [], configured: false, manualSyncSupported: false, errorMessage: 'Failed to load sync status' }, 500);
     }
   });
 
-  // POST /api/admin/erpnext-sync/sync-all — Trigger full entity sync
+  // POST /api/admin/erpnext-sync/sync-all — Manual full entity sync is not implemented
   app.post('/api/admin/erpnext-sync/sync-all', adminTriggerAllow, async (c) => {
     const tenantId = resolveErpnextTenant(c);
     if (tenantId === FORBIDDEN_TENANT_SENTINEL) {
       return c.json({ success: false, error: 'Cross-tenant access denied' }, 403);
     }
-    const now = new Date().toISOString();
-    const effectiveTenant = tenantId === '*' ? 'default' : tenantId;
-    await writeSyncLog(
-      c.env.AURA_DB,
-      'POST',
-      '/api/admin/erpnext-sync/sync-all',
-      JSON.stringify({ entities: ['orders', 'products', 'customers', 'inventory', 'invoices'], tenant_id: effectiveTenant }),
-      JSON.stringify({ synced: true, timestamp: now }),
-      null,
-      effectiveTenant
+    return c.json(
+      {
+        success: false,
+        code: 'ERPNEXT_SYNC_NOT_IMPLEMENTED',
+        error: 'Manual ERPNext bulk sync is not implemented. Use order retry queue or POST /api/erpnext/sync/inventory.',
+      },
+      501
     );
-    return c.json({
-      success: true,
-      entity: 'all',
-      synced: 1,
-      failed: 0,
-      count: 1,
-      syncedAt: now,
-    });
   });
 
-  // POST /api/admin/erpnext-sync/:entity — Trigger single entity sync
+  // POST /api/admin/erpnext-sync/:entity — Manual single entity sync is not implemented
   app.post('/api/admin/erpnext-sync/:entity', adminTriggerAllow, async (c) => {
     const tenantId = resolveErpnextTenant(c);
     if (tenantId === FORBIDDEN_TENANT_SENTINEL) {
@@ -575,24 +579,14 @@ export function erpnextSyncRoutes(app: import('hono').Hono<{ Bindings: Env }>): 
     if (!allowedEntities.includes(entity)) {
       return c.json({ success: false, error: `Unsupported sync entity: ${entity}` }, 400);
     }
-    const now = new Date().toISOString();
-    const effectiveTenant = tenantId === '*' ? 'default' : tenantId;
-    await writeSyncLog(
-      c.env.AURA_DB,
-      'POST',
-      `/api/admin/erpnext-sync/${entity}`,
-      JSON.stringify({ entity, tenant_id: effectiveTenant }),
-      JSON.stringify({ synced: true, timestamp: now }),
-      null,
-      effectiveTenant
+    return c.json(
+      {
+        success: false,
+        code: 'ERPNEXT_SYNC_NOT_IMPLEMENTED',
+        entity,
+        error: `Manual ERPNext sync for "${entity}" is not implemented.`,
+      },
+      501
     );
-    return c.json({
-      success: true,
-      entity,
-      synced: 1,
-      failed: 0,
-      count: 1,
-      syncedAt: now,
-    });
   });
 }

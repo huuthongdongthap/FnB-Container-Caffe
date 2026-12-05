@@ -6,10 +6,11 @@ interface SyncEntityCardProps {
   entity: string;
   syncingEntity: string | null;
   syncLogs: SyncLogEntry[];
+  disabled?: boolean;
   onSync: (entity: string) => void;
 }
 
-export function SyncEntityCard({ entity, syncingEntity, syncLogs, onSync }: SyncEntityCardProps) {
+export function SyncEntityCard({ entity, syncingEntity, syncLogs, disabled = false, onSync }: SyncEntityCardProps) {
   const { t } = useTranslation('erpnextSync');
 
   const lastLog = syncLogs.find((l) => l.entity === entity);
@@ -26,7 +27,7 @@ export function SyncEntityCard({ entity, syncingEntity, syncLogs, onSync }: Sync
       <Button
         size="sm"
         loading={syncingEntity === entity}
-        disabled={syncingEntity === entity}
+        disabled={disabled || syncingEntity === entity}
         onClick={() => onSync(entity)}
       >
         &#8635; {t('sync')}

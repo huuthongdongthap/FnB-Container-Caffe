@@ -365,17 +365,18 @@ export async function provisionSelfServeTenant(
       db
         .prepare(
           `INSERT INTO inventory_items (
-            id, sku, tenant_id, name, category, unit, current_stock, min_stock, cost_per_unit, active, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, 'raw_materials', ?, ?, ?, ?, 1, ?, ?)`
+            id, sku, tenant_id, name, category, unit, current_stock, min_stock, cost_per_unit, unit_cost, active, is_active, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, 'raw_materials', ?, ?, ?, ?, ?, 1, 1, ?, ?)`
         )
         .bind(
-          `inv_${slug}_${ing.key}`,
+          ingId,
           sku,
           tenantId,
           ing.name,
           ing.unit,
           ing.initialStock,
           ing.minStock,
+          ing.costPerUnit,
           ing.costPerUnit,
           nowIso,
           nowIso

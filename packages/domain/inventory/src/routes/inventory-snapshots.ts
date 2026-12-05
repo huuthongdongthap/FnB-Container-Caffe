@@ -1,5 +1,11 @@
 import { Hono } from 'hono';
 import { getTenantId, matchesTenantRow } from 'worker/src/lib/db';
+import {
+  isSchemaCompatError,
+  runAtomicBatch,
+  type CanonicalD1Database,
+  type CanonicalD1Statement,
+} from '../policies/canonical-ledger';
 
 interface D1Database {
   prepare: (sql: string) => {
@@ -126,7 +132,7 @@ export function inventorySnapshots(app: Hono<AppContext>) {
     if (!tenantCheck.ok) {
       return c.json({ error: 'Cross-tenant snapshot access denied' }, 403);
     }
-    const db = c.env.AURA_DB;
+    const db: D1Database = c.env.AURA_DB;
     const tenantId = tenantCheck.tenantId;
     const rawLimit = parseInt(c.req.query('limit') || '50', 10);
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 200) : 50;
@@ -164,9 +170,183 @@ export function inventorySnapshots(app: Hono<AppContext>) {
     if (!tenantCheck.ok) {
       return c.json({ error: 'Cross-tenant snapshot generation denied' }, 403);
     }
-    const effectiveTenant = tenantCheck.tenantId === '*' ? 'default' : tenantCheck.tenantId;
+    const db: D1Database = c.env.AURA_DB;
+    const rawBody = await c.req.json().catch(() => ({}));
+    const bodyTenant =
+      rawBody && typeof rawBody === 'object'
+        ? String(rawBody.tenant_id ?? rawBody.tenantId ?? rawBody.store_id ?? rawBody.storeId ?? '').trim()
+        : '';
+    const effectiveTenant =
+      tenantCheck.tenantId === '*'
+        ? bodyTenant && bodyTenant !== '*' && bodyTenant.toLowerCase() !== 'hq'
+          ? bodyTenant
+          : 'default'
+        : tenantCheck.tenantId;
     const today = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
-    return c.json({ success: true, date: today, tenant_id: effectiveTenant }, 201);
+
+    let activeItems: Array<{ id: string; current_stock: number; tenant_id?: string | null }> = [];
+    const itemQueries: Array<{ sql: string; binds: unknown[]; requireDefault?: boolean }> = [
+      {
+        sql: "SELECT id, current_stock, tenant_id FROM inventory_items WHERE active = 1 AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?",
+        binds: [effectiveTenant],
+      },
+      {
+        sql: "SELECT id, current_stock, tenant_id FROM inventory_items WHERE is_active = 1 AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?",
+        binds: [effectiveTenant],
+      },
+      {
+        sql: "SELECT id, current_stock, tenant_id FROM inventory_items WHERE COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?",
+        binds: [effectiveTenant],
+      },
+      {
+        sql: "SELECT id, current_stock, tenant_id FROM ingredients WHERE is_active = 1 AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?",
+        binds: [effectiveTenant],
+      },
+      {
+        sql: 'SELECT id, current_stock FROM inventory_items WHERE active = 1',
+        binds: [],
+        requireDefault: true,
+      },
+    ];
+
+    for (const q of itemQueries) {
+      if (q.requireDefault && effectiveTenant !== 'default') continue;
+      try {
+        const res = await db
+          .prepare(q.sql)
+          .bind(...q.binds)
+          .all<{ id: string; current_stock: number; tenant_id?: string | null }>();
+        activeItems = (res.results || []).filter((r) =>
+          matchesTenantRow(r as unknown as Record<string, unknown>, effectiveTenant)
+        );
+        break;
+      } catch (err) {
+        if (!isSchemaCompatError(err)) {
+          throw err;
+        }
+      }
+    }
+
+    let existingTodayMap = new Map<string, { id: string; opening_stock: number }>();
+    let priorClosingMap = new Map<string, number>();
+    if (activeItems.length > 0) {
+      try {
+        const existingRes = await db
+          .prepare(
+            "SELECT id, item_id, opening_stock FROM inventory_snapshots WHERE date = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          )
+          .bind(today, effectiveTenant)
+          .all<{ id: string; item_id: string; opening_stock: number }>();
+        for (const row of existingRes.results || []) {
+          existingTodayMap.set(String(row.item_id), {
+            id: String(row.id),
+            opening_stock: Number(row.opening_stock ?? 0),
+          });
+        }
+      } catch (err) {
+        if (effectiveTenant === 'default' && isSchemaCompatError(err)) {
+          const existingRes = await db
+            .prepare('SELECT id, item_id, opening_stock FROM inventory_snapshots WHERE date = ?')
+            .bind(today)
+            .all<{ id: string; item_id: string; opening_stock: number }>()
+            .catch(() => ({ results: [] }));
+          for (const row of existingRes.results || []) {
+            existingTodayMap.set(String(row.item_id), {
+              id: String(row.id),
+              opening_stock: Number(row.opening_stock ?? 0),
+            });
+          }
+        }
+      }
+
+      try {
+        const priorRes = await db
+          .prepare(
+            `SELECT item_id, closing_stock FROM inventory_snapshots
+             WHERE date < ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+             ORDER BY date DESC`
+          )
+          .bind(today, effectiveTenant)
+          .all<{ item_id: string; closing_stock: number }>();
+        for (const row of priorRes.results || []) {
+          const key = String(row.item_id);
+          if (!priorClosingMap.has(key)) {
+            priorClosingMap.set(key, Number(row.closing_stock ?? 0));
+          }
+        }
+      } catch {
+        // Optional opening_stock lookback
+      }
+
+      const buildSnapshotStmts = (withTenant: boolean): CanonicalD1Statement[] => {
+        const stmts: CanonicalD1Statement[] = [];
+        for (const item of activeItems) {
+          const itemId = String(item.id);
+          const closing = Number(item.current_stock ?? 0);
+          const existingToday = existingTodayMap.get(itemId);
+          if (existingToday) {
+            if (withTenant) {
+              stmts.push(
+                db
+                  .prepare(
+                    "UPDATE inventory_snapshots SET closing_stock = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+                  )
+                  .bind(closing, existingToday.id, effectiveTenant) as unknown as CanonicalD1Statement
+              );
+            } else {
+              stmts.push(
+                db
+                  .prepare('UPDATE inventory_snapshots SET closing_stock = ? WHERE id = ?')
+                  .bind(closing, existingToday.id) as unknown as CanonicalD1Statement
+              );
+            }
+          } else {
+            const opening = priorClosingMap.has(itemId) ? priorClosingMap.get(itemId)! : closing;
+            const snapId = crypto.randomUUID();
+            if (withTenant) {
+              stmts.push(
+                db
+                  .prepare(
+                    'INSERT INTO inventory_snapshots (id, item_id, date, opening_stock, closing_stock, tenant_id) VALUES (?, ?, ?, ?, ?, ?)'
+                  )
+                  .bind(snapId, itemId, today, opening, closing, effectiveTenant) as unknown as CanonicalD1Statement
+              );
+            } else {
+              stmts.push(
+                db
+                  .prepare(
+                    'INSERT INTO inventory_snapshots (id, item_id, date, opening_stock, closing_stock) VALUES (?, ?, ?, ?, ?)'
+                  )
+                  .bind(snapId, itemId, today, opening, closing) as unknown as CanonicalD1Statement
+              );
+            }
+          }
+        }
+        return stmts;
+      };
+
+      try {
+        await runAtomicBatch(db as unknown as CanonicalD1Database, buildSnapshotStmts(true));
+      } catch (err) {
+        if (effectiveTenant === 'default' && isSchemaCompatError(err)) {
+          await runAtomicBatch(db as unknown as CanonicalD1Database, buildSnapshotStmts(false));
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    const generatedCount = activeItems.length;
+    return c.json(
+      {
+        success: true,
+        date: today,
+        tenant_id: effectiveTenant,
+        count: generatedCount,
+        data: { date: today, tenant_id: effectiveTenant, generated: generatedCount },
+      },
+      201
+    );
   };
 
   app.post('/generate', handleGenerateSnapshots);
@@ -177,7 +357,7 @@ export function inventorySnapshots(app: Hono<AppContext>) {
     if (!tenantCheck.ok) {
       return c.json({ error: 'Cross-tenant snapshot access denied' }, 403);
     }
-    const db = c.env.AURA_DB;
+    const db: D1Database = c.env.AURA_DB;
     const tenantId = tenantCheck.tenantId;
     const itemId = c.req.param('id');
     const rawLimit = parseInt(c.req.query('limit') || '30', 10);
@@ -247,7 +427,11 @@ export function inventorySnapshots(app: Hono<AppContext>) {
   });
 
   app.post('/:id/snapshots', async (c) => {
-    const userRole = (c as unknown as { get?: (k: string) => { role?: string } | undefined }).get?.('user')?.role;
+    const userRole = String(
+      (c as unknown as { get?: (k: string) => { role?: string } | undefined }).get?.('user')?.role || ''
+    )
+      .trim()
+      .toLowerCase();
     if (!userRole || !INVENTORY_MUTATION_ROLES.includes(userRole)) {
       return c.json({ error: 'Insufficient permissions to record inventory snapshot' }, 403);
     }
@@ -255,7 +439,7 @@ export function inventorySnapshots(app: Hono<AppContext>) {
     if (!tenantCheck.ok) {
       return c.json({ error: 'Cross-tenant snapshot mutation denied' }, 403);
     }
-    const db = c.env.AURA_DB;
+    const db: D1Database = c.env.AURA_DB;
     const tenantId = tenantCheck.tenantId;
     const itemId = c.req.param('id');
     let item = await db

@@ -8,8 +8,8 @@ import { withPrimarySession } from './lib/db';
 import type { Env } from './types/env';
 import {
   checkOverdueOrders,
+  checkInventoryAlerts,
   processErpnextRetryQueue,
-  processErpnextProductSync,
   syncMauticContacts,
   detectWinbackCandidates,
   detectBirthdayCandidates,
@@ -38,11 +38,11 @@ export async function handleScheduled(
     ctx.waitUntil(promise.catch(() => {}));
   };
 
-  safeWait(checkOverdueOrders(primaryEnv as unknown as Record<string, unknown>));
+  safeWait(checkOverdueOrders(primaryEnv as unknown as Record<string, unknown>, '*'));
+  safeWait(checkInventoryAlerts(primaryEnv as unknown as Record<string, unknown>, '*'));
   safeWait(runPaymentReconciliation(primaryEnv as unknown as Record<string, unknown>));
   safeWait(pruneOldMetrics(primaryDb, 7));
-  safeWait(processErpnextRetryQueue(primaryEnv as unknown as Record<string, unknown>));
-  safeWait(processErpnextProductSync(primaryEnv as unknown as Record<string, unknown>));
+  safeWait(processErpnextRetryQueue(primaryEnv as unknown as Record<string, unknown>, '*'));
   safeWait((async () => {
     try {
       await syncMauticContacts(primaryEnv as unknown as Record<string, unknown>);

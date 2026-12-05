@@ -364,9 +364,6 @@ export async function handleOpenApiUpdateOrder(c: Context<{ Bindings: Env }>) {
             .bind(actorId, actorId, 'order_update', 'order', id, metaStr, now).run().catch(() => {});
         }
       }
-      await db.prepare(
-        "UPDATE audit_logs SET tenant_id = ? WHERE (entity_id = ? OR resource_id = ?) AND action = 'order_update' AND created_at = ?"
-      ).bind(auditTenant, id, id, now).run().catch(() => {});
     }
   }
 

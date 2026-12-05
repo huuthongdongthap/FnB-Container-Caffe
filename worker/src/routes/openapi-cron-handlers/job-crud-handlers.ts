@@ -102,9 +102,6 @@ async function writeCronJobAuditLog(
           }
         }
       }
-      await db.prepare(
-        'UPDATE audit_logs SET tenant_id = ? WHERE (entity_id = ? OR resource_id = ?) AND action = ? AND created_at = ?'
-      ).bind(effectiveTenant, entityId, entityId, action, now).run().catch(() => {});
     }
   }
 }

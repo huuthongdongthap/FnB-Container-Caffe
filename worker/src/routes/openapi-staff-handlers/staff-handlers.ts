@@ -73,11 +73,6 @@ async function writeStaffAuditLog(
       }
     }
   }
-  await db
-    .prepare('UPDATE audit_logs SET tenant_id = ? WHERE id = ?')
-    .bind(effectiveTenant, auditId)
-    .run()
-    .catch(() => {});
 }
 
 function resolveOpenApiStaffTenant(c: any): {

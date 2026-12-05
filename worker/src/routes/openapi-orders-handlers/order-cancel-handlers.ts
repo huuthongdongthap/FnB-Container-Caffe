@@ -652,9 +652,6 @@ export async function handleCancelOrder(c: Context<{ Bindings: Env }>) {
             .bind(actor, actor, 'order_cancel', 'order', id, metaStr, now).run().catch(() => {});
         }
       }
-      await db.prepare(
-        "UPDATE audit_logs SET tenant_id = ? WHERE (entity_id = ? OR resource_id = ?) AND action = 'order_cancel' AND created_at = ?"
-      ).bind(auditTenant, id, id, now).run().catch(() => {});
     }
   }
 

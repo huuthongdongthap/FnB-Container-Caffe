@@ -5,7 +5,6 @@ import {
   SuccessResponseSchema,
   ErrorResponseSchema,
   DateTimeSchema,
-  MoneySchema,
   ReferenceSchema,
 } from '../common';
 
@@ -24,25 +23,31 @@ export const StockMovementRefTypeEnum = z.enum([
 
 export const StockMovementSchema = z.object({
   id: z.string().min(1),
-  ingredientId: z.string().min(1),
+  ingredient_id: z.string().min(1).optional(),
+  ingredientId: z.string().min(1).optional(),
   ingredient: ReferenceSchema.nullable().optional(),
-  type: z.enum(['in', 'out', 'adjustment', 'waste', 'transfer']),
+  type: z.enum(['in', 'out', 'adjustment', 'adjust', 'waste', 'transfer', 'purchase_receipt', 'consumption', 'usage']),
   quantity: z.number(),
-  unitCost: MoneySchema.nullable(),
-  referenceId: z.string().min(1).nullable(),
-  referenceType: StockMovementRefTypeEnum.nullable(),
-  notes: z.string().max(500).optional(),
-  performedBy: z.string().min(1).nullable(),
-  createdAt: DateTimeSchema,
-}).openapi('StockMovement');
+  unit_cost: z.number().nonnegative().nullable().optional(),
+  unitCost: z.number().nonnegative().nullable().optional(),
+  reference_id: z.string().min(1).nullable().optional(),
+  referenceId: z.string().min(1).nullable().optional(),
+  reference_type: StockMovementRefTypeEnum.nullable().optional(),
+  referenceType: StockMovementRefTypeEnum.nullable().optional(),
+  notes: z.string().max(500).nullable().optional(),
+  created_by: z.string().min(1).nullable().optional(),
+  performedBy: z.string().min(1).nullable().optional(),
+  created_at: DateTimeSchema.optional(),
+  createdAt: DateTimeSchema.optional(),
+}).passthrough().openapi('StockMovement');
 
 export const StockMovementCreateSchema = z.object({
   ingredientId: z.string().min(1).optional(),
   ingredient_id: z.string().min(1).optional(),
-  type: z.enum(['in', 'out', 'adjustment', 'adjust', 'waste', 'transfer', 'purchase_receipt']),
-  quantity: z.number(),
-  unitCost: MoneySchema.optional(),
-  unit_cost: MoneySchema.optional(),
+  type: z.enum(['in', 'out', 'adjustment', 'adjust', 'waste', 'transfer', 'purchase_receipt', 'consumption', 'usage']),
+  quantity: z.number().finite().refine((val) => val !== 0, { message: 'quantity must be non-zero' }),
+  unitCost: z.number().nonnegative().optional(),
+  unit_cost: z.number().nonnegative().optional(),
   referenceId: z.string().min(1).optional(),
   reference_id: z.string().min(1).optional(),
   referenceType: StockMovementRefTypeEnum.optional(),
@@ -72,9 +77,12 @@ export const movementRoutes = {
     request: {
       query: PaginationQuerySchema.extend({
         ingredientId: z.string().min(1).optional(),
-        type: z.enum(['in', 'out', 'adjustment', 'waste', 'transfer']).optional(),
+        ingredient_id: z.string().min(1).optional(),
+        type: z.enum(['in', 'out', 'adjustment', 'adjust', 'waste', 'transfer', 'purchase_receipt', 'consumption', 'usage']).optional(),
         dateFrom: z.string().date().optional(),
+        date_from: z.string().date().optional(),
         dateTo: z.string().date().optional(),
+        date_to: z.string().date().optional(),
       }),
     },
     responses: {

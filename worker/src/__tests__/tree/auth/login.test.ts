@@ -123,6 +123,19 @@ describe('loginUser', () => {
     expect(response.status).toBe(401);
   });
 
+  it('accepts mixed-case logins against canonical KV records', async() => {
+    const kv = createMockKV({ 'user:Test@Aura.com': JSON.stringify(SEEDED_USER) });
+    const request = mockRequest('POST', '/auth/login', {
+      email: ' Test@Aura.com ',
+      password: 'correct'
+    });
+    const env = createMockEnv({ AUTH_KV: kv });
+    const response = await loginUser(request, env);
+    expect(response.status).toBe(200);
+    expect(jwtCreds.lastPayload?.email).toBe('test@aura.com');
+    expect(await kv.get('user:Test@Aura.com')).toBeTruthy();
+  });
+
   it('returns 200 with JWT token on successful login', async() => {
     const kv = createMockKV({ 'user:test@aura.com': JSON.stringify(SEEDED_USER) });
     const request = mockRequest('POST', '/auth/login', {

@@ -10,7 +10,7 @@ import type { Env } from '../../types/env';
 import { requireAuth } from '../../middleware/auth';
 import { getTenantId, matchesTenantRow } from '../../lib/db';
 import { isHQSuperAdmin } from '../../middleware/tenant';
-import { createErpnextClient, createErpnextClientWithKv } from '../../clients/erpnext-client';
+import { resolveTenantErpnextClient } from '../../lib/erpnext-credentials';
 
 export const FORBIDDEN_TENANT_SENTINEL = '__forbidden_tenant_override__';
 
@@ -72,11 +72,12 @@ const VendorSyncSchema = z.object({
 });
 
 
-const allow = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin']);
+const allowRead = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin', 'warehouse']);
+const allowSync = requireAuth(['owner', 'admin', 'manager']);
 
 export function vendorRoutes(app: import('hono').Hono<{ Bindings: Env }>): void {
   // GET /api/erpnext/vendors — list vendors
-  app.get('/api/erpnext/vendors', allow, async(c) => {
+  app.get('/api/erpnext/vendors', allowRead, async(c) => {
     try {
       const tenantId = resolveErpnextTenant(c);
       if (tenantId === FORBIDDEN_TENANT_SENTINEL) {
@@ -101,13 +102,17 @@ export function vendorRoutes(app: import('hono').Hono<{ Bindings: Env }>): void 
               .all<Record<string, unknown>>();
             results = (res.results || []).filter((r) => matchesTenantRow(r, tenantId)).slice(0, limit);
           } catch {
-            const res = await db
-              .prepare(
-                'SELECT * FROM suppliers ORDER BY created_at DESC LIMIT ?'
-              )
-              .bind(500)
-              .all<Record<string, unknown>>();
-            results = (res.results || []).filter((r) => matchesTenantRow(r, tenantId)).slice(0, limit);
+            if (tenantId === 'default') {
+              const res = await db
+                .prepare(
+                  'SELECT * FROM suppliers ORDER BY created_at DESC LIMIT ?'
+                )
+                .bind(500)
+                .all<Record<string, unknown>>();
+              results = (res.results || []).filter((r) => matchesTenantRow(r, tenantId)).slice(0, limit);
+            } else {
+              throw new Error('suppliers table unavailable for tenant');
+            }
           }
         } else {
           const res = await db
@@ -130,13 +135,17 @@ export function vendorRoutes(app: import('hono').Hono<{ Bindings: Env }>): void 
                 .all<Record<string, unknown>>();
               results = (res.results || []).filter((r) => matchesTenantRow(r, tenantId)).slice(0, limit);
             } catch {
-              const res = await db
-                .prepare(
-                  'SELECT * FROM vendors ORDER BY created_at DESC LIMIT ?'
-                )
-                .bind(500)
-                .all<Record<string, unknown>>();
-              results = (res.results || []).filter((r) => matchesTenantRow(r, tenantId)).slice(0, limit);
+              if (tenantId === 'default') {
+                const res = await db
+                  .prepare(
+                    'SELECT * FROM vendors ORDER BY created_at DESC LIMIT ?'
+                  )
+                  .bind(500)
+                  .all<Record<string, unknown>>();
+                results = (res.results || []).filter((r) => matchesTenantRow(r, tenantId)).slice(0, limit);
+              } else {
+                results = [];
+              }
             }
           } else {
             const res = await db
@@ -159,7 +168,7 @@ export function vendorRoutes(app: import('hono').Hono<{ Bindings: Env }>): void 
   });
 
   // POST /api/erpnext/vendors/sync — create/update vendor in ERPNext
-  app.post('/api/erpnext/vendors/sync', allow, async(c) => {
+  app.post('/api/erpnext/vendors/sync', allowSync, async(c) => {
     try {
       const tenantId = resolveErpnextTenant(c);
       if (tenantId === FORBIDDEN_TENANT_SENTINEL) {
@@ -176,15 +185,7 @@ export function vendorRoutes(app: import('hono').Hono<{ Bindings: Env }>): void 
         return c.json({ success: true, data: { name: `mock-vendor-${Date.now()}`, mock: true, tax_id: data.tax_id, address: data.address, phone: data.phone }, synced: true });
       }
 
-      const isNonDefaultTenant = Boolean(tenantId && tenantId !== 'default' && tenantId !== '*');
-      const envForKv = isNonDefaultTenant
-        ? { ...c.env, ERPNEXT_URL: undefined, ERPNEXT_API_KEY: undefined, ERPNEXT_API_SECRET: undefined }
-        : c.env;
-      const client =
-        c.env.AUTH_KV && typeof createErpnextClientWithKv === 'function'
-          ? (await createErpnextClientWithKv(envForKv, tenantId)) ??
-            (isNonDefaultTenant ? null : createErpnextClient(c.env))
-          : createErpnextClient(c.env);
+      const client = await resolveTenantErpnextClient(c.env, tenantId);
       if (!client) {
         return c.json({ success: false, error: 'ERPNext not configured' }, 503);
       }

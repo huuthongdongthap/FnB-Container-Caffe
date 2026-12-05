@@ -139,14 +139,6 @@ export async function writeCanonicalAuditLog(
           record.actor_id, record.actor_name, record.action,
           record.resource_type, record.resource_id, record.details, record.ip_address, record.created_at
         ).run();
-        if (record.tenant_id) {
-          await db
-            .prepare('UPDATE audit_logs SET tenant_id = ? WHERE resource_id = ? AND action = ? AND created_at = ?')
-            .bind(record.tenant_id, record.resource_id, record.action, record.created_at)
-            .run()
-            .catch(() => {});
-        }
-
         return { ok: true, record };
       } catch (fallbackErr) {
         try {
@@ -156,14 +148,6 @@ export async function writeCanonicalAuditLog(
             record.id, record.action, record.actor_id, record.resource_type,
             record.resource_id, record.details, record.ip_address, record.created_at
           ).run();
-          if (record.tenant_id) {
-            await db
-              .prepare('UPDATE audit_logs SET tenant_id = ? WHERE id = ?')
-              .bind(record.tenant_id, record.id)
-              .run()
-              .catch(() => {});
-          }
-
           return { ok: true, record };
         } catch (canonicalErr) {
           if (policy === 'strict_fail_closed') {

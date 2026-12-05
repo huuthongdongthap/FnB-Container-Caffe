@@ -54,8 +54,6 @@ function useReorder() {
   const navigate = useNavigate();
 
   return (order: DashOrderItem) => {
-    // Canonical order lines carry no menu id; resolve by name when the cart is
-    // pushed to checkout, which re-prices against the live server menu anyway.
     const parsedRawItems: NonNullable<DashOrderItem['items']> =
       typeof order.rawItems === 'string'
         ? (() => {
@@ -83,14 +81,18 @@ function useReorder() {
           rawItem.product_id ??
           rawItem.productId ??
           rawItem.id ??
-          '',
+          item.name,
       ).trim();
+      const modifierNames = (item.modifiers ?? []).map((m) => String(m.name ?? m));
+      const priceCents = item.unitPriceCents ?? Number(rawItem.unit_price ?? rawItem.price ?? 0);
       for (let i = 0; i < item.quantity; i++) {
         addItem({
-          id: resolvedProductId || crypto.randomUUID(),
+          id: `${resolvedProductId}${modifierNames.join('-')}`,
           ...(resolvedProductId ? { productId: resolvedProductId } : {}),
           name: item.name || 'Item',
-          price: item.unitPriceCents >= 1000 ? item.unitPriceCents : item.unitPriceCents / 100,
+          price: priceCents,
+          modifiers: modifierNames,
+          notes: item.notes ?? undefined,
         });
       }
     }
