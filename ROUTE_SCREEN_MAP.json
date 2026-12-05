@@ -1013,6 +1013,176 @@
         "status": "PENDING_INDEPENDENT_VERIFICATION",
         "parity_checks": ["STRUCTURAL", "VISUAL", "FUNCTIONAL", "AUTHORIZATION", "AGENT_SEMANTIC"]
       }
+    },
+    {
+      "contract_version": "2.1.0",
+      "project_id": "fnb-container-caffe",
+      "design_dna_version": "v2.1.0",
+      "experience_type": "admin_control_plane",
+      "canonical_route": "/admin/manage-menu",
+      "section_anchor": "menu-grid",
+      "archetype_id": "A01",
+      "source_file": "src/pages/admin/ManageMenu.tsx",
+      "approved_artifact_id": "stitch_fnb_container_caffe_managemenu_20261204",
+      "approved_artifact_sha256": "4286fae29f7abc388aeeae878a19e5b9312e934f3f79f435871b3c70d49e3ae3",
+      "viewport": "desktop_1440",
+      "theme": "dark",
+      "locale": "vi-EN-dual",
+      "density_profile": {
+        "default_mode": "D3_DENSE",
+        "allowed_user_modes": ["D1_COMFORTABLE", "D2_PROFESSIONAL", "D3_DENSE"],
+        "touch_fallback_mode": "D1_COMFORTABLE",
+        "min_row_height_px": 32,
+        "min_target_size_px": 28
+      },
+      "typography_roles": {
+        "primary_sans_family": "Space Grotesk",
+        "primary_sans_has_tnum": false,
+        "mono_family": "JetBrains Mono",
+        "numeric_table_strategy": "calibrated_mono_override",
+        "vi_line_height_floor": 1.38
+      },
+      "layout_contract": {
+        "shell_id": "aura-cafe-managemenu-shell",
+        "regions": ["header", "rail", "tab-bar", "menu-grid", "modifier-grid", "happy-hour-section"],
+        "mobile_strategy": "single_column_menu_grid"
+      },
+      "visual_slots": [
+        {
+          "slot_id": "menu_item_card",
+          "component": "MenuItemCard",
+          "density_bound": true
+        },
+        {
+          "slot_id": "modifier_card",
+          "component": "ModifierCard",
+          "density_bound": true
+        },
+        {
+          "slot_id": "category_card",
+          "component": "CategoryCard",
+          "density_bound": true
+        },
+        {
+          "slot_id": "modal",
+          "component": "Modal",
+          "density_bound": false
+        }
+      ],
+      "semantic_entities": [
+        {
+          "entity_type": "MenuItem",
+          "id_prefix": "mnu_",
+          "schema_ref": "#/defs/MenuItem"
+        },
+        {
+          "entity_type": "Modifier",
+          "id_prefix": "mod_",
+          "schema_ref": "#/defs/Modifier"
+        },
+        {
+          "entity_type": "Category",
+          "id_prefix": "cat_",
+          "schema_ref": "#/defs/Category"
+        }
+      ],
+      "metric_definitions": [
+        {
+          "metric_id": "menu_item_count",
+          "definition": "Number of active menu items",
+          "unit": "count",
+          "period": "shift_day_Asia_Ho_Chi_Minh",
+          "source": "menu.read_model",
+          "freshness_sla_seconds": 30,
+          "calculation_basis": "COUNT(*) WHERE is_available = true",
+          "evidence_state": "PENDING",
+          "confidence": 1.0
+        },
+        {
+          "metric_id": "menu_avg_gross_margin",
+          "definition": "Average gross margin across menu items",
+          "unit": "percent",
+          "period": "shift_day_Asia_Ho_Chi_Minh",
+          "source": "menu.read_model",
+          "freshness_sla_seconds": 30,
+          "calculation_basis": "AVG((price - cost) / price) * 100",
+          "evidence_state": "PENDING",
+          "confidence": 1.0
+        }
+      ],
+      "data_sources": [
+        {
+          "source_id": "menu_items_read_model",
+          "transport": "rest_and_mcp_read_model"
+        },
+        {
+          "source_id": "menu_categories_read_model",
+          "transport": "rest_and_mcp_read_model"
+        },
+        {
+          "source_id": "menu_modifiers_read_model",
+          "transport": "rest_and_mcp_read_model"
+        }
+      ],
+      "provenance": {
+        "single_source_of_truth_uri": "/api/menu/items",
+        "freshness_field": "as_of_utc",
+        "trace_propagation": "w3c_traceparent"
+      },
+      "action_contracts": [
+        {
+          "action_id": "create_menu_item",
+          "lifecycle_stage": "EXECUTE",
+          "required_permission": "menu.create",
+          "tenant_scoped": true,
+          "risk_level": "MEDIUM",
+          "approval_requirement": "NONE",
+          "idempotency_required": true,
+          "concurrency_header": "If-Match",
+          "rollback_supported": true,
+          "audit_sink": "immutable_audit_log_v2"
+        },
+        {
+          "action_id": "update_menu_item",
+          "lifecycle_stage": "EXECUTE",
+          "required_permission": "menu.update",
+          "tenant_scoped": true,
+          "risk_level": "MEDIUM",
+          "approval_requirement": "NONE",
+          "idempotency_required": true,
+          "concurrency_header": "If-Match",
+          "rollback_supported": true,
+          "audit_sink": "immutable_audit_log_v2"
+        }
+      ],
+      "permission_contracts": {
+        "enforcement_layer": "server_side",
+        "allowed_roles": ["owner", "manager", "supervisor", "admin"],
+        "deny_by_default": true
+      },
+      "feature_gates": ["manage_menu", "menu_toggle_availability", "menu_modifiers"],
+      "state_machine": {
+        "states": ["IDLE", "LOADING", "READY", "EMPTY", "STALE", "ERROR", "DEGRADED"],
+        "initial_state": "LOADING"
+      },
+      "functional_contract": {
+        "existing_contract_ref": "contracts/admin-menu.v1.ts",
+        "lossless_binding": true
+      },
+      "visual_acceptance": {
+        "parity_level": "VISUAL_PARITY",
+        "approved_artifact_locked": true
+      },
+      "behavioral_acceptance": {
+        "wcag_level": "2.2_AA",
+        "inp_budget_ms": 200,
+        "optimistic_ui_forbidden_for": ["FINANCIAL", "SECURITY", "IRREVERSIBLE"]
+      },
+      "independent_review": {
+        "verifier_id": "kongming_v2.1",
+        "status": "PENDING_INDEPENDENT_VERIFICATION",
+        "parity_checks": ["STRUCTURAL", "VISUAL", "FUNCTIONAL", "AUTHORIZATION", "AGENT_SEMANTIC"]
+      }
     }
   ]
 }
