@@ -71,6 +71,7 @@ Cache: AUTH_KV (KV namespace)
 ### Client State & Offline Stores (`src/hooks/*`, `src/lib/*`)
 
 - `src/lib/client-session.ts` — Multi-tenant session snapshot isolation (`useClientSessionScope`, `subscribeSessionChange`)
+- `src/hooks/use-pos-checkout-recovery.ts` — Tenant/operator-scoped POS `sessionStorage` recovery holds only pending order references/totals and SHA-256 draft fingerprints/idempotency keys, never customer details or payment URLs. A shared in-memory store publishes late acceptance and preserves the in-flight checkout lock across same-operator session refreshes, including when browser storage is disabled. `POS.tsx` consumes an accepted cart before payment-link creation, blocks subsequent checkout until reconciliation/cancellation, and ignores stale payment responses after settlement or session replacement. This does not replace the existing IndexedDB offline queue.
 - `src/lib/guest-order-token.ts` — Session-scoped 192-bit guest `order_token` store (`sessionStorage` + memory fallback, URL query stripping, and post-login claim enumeration)
 - `src/hooks/stores/use-order-store.ts` & `src/hooks/use-order-observation.ts` — Order creation, SSE `EventSource` subscription, and IndexedDB offline flush (`quarantines` terminal `4xx` payloads via `offlineDb.markNeedsAttention`)
 - `public/sw.js` — Shell pre-cache (`aura-static-v5`), bypassing cache storage for `Authorization`, `X-Order-Token`, and URL capability tokens

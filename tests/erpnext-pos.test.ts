@@ -237,7 +237,7 @@ describe('POST /webhook', () => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Frappe-Webhook-Signature': sig,
+        'X-Frappe-Webhook-Signature': `sha256=${sig}`,
       },
       body: rawBody,
     });
@@ -262,7 +262,7 @@ describe('POST /webhook', () => {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Frappe-Webhook-Signature': sig,
+        'X-Frappe-Webhook-Signature': `sha256=${sig}`,
       },
       body: rawBody,
     });

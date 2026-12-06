@@ -78,6 +78,8 @@ export function OrderSuccessPage(_props: Readonly<OrderSuccessPageProps>) {
         localStorage.removeItem('aura_checkout_form');
         sessionStorage.removeItem('aura_last_order');
       } catch { /* storage unavailable */ }
+      // Clear cart only once the confirmed order has been acknowledged,
+      // so unrelated cart items from other sessions are not wiped.
       useCartStore.getState().clearCart();
     }
   }, [orderId, matchedOrder]);
@@ -102,17 +104,23 @@ export function OrderSuccessPage(_props: Readonly<OrderSuccessPageProps>) {
   const { showToast } = useToast();
   const handleReorder = useCallback(() => {
     if (!currentOrder?.items?.length) return;
-    acknowledgeCheckoutOrder(currentOrder.id);
     clearCart();
     currentOrder.items.forEach((item) => {
       const rawItem = item as unknown as Record<string, unknown>;
-      const resolvedProductId = String(rawItem.product_id ?? rawItem.productId ?? rawItem.id ?? item.name);
+      // Prefer catalog references so checkout can match back to the menu.
+      const resolvedProductId = String(
+        rawItem.menuItemId ?? rawItem.productId ?? rawItem.product_id ?? rawItem.id ?? item.name,
+      ).trim();
+      const modifierNames = (item.modifiers ?? []).map((m) => String(m.name));
+      const priceCents = item.unitPriceCents ?? Number(rawItem.unit_price ?? rawItem.price ?? 0);
       for (let i = 0; i < item.quantity; i++) {
         addItem({
-          id: resolvedProductId,
-          productId: resolvedProductId,
+          id: `${resolvedProductId}${modifierNames.join('-')}`,
+          productId: resolvedProductId || undefined,
           name: item.name,
-          price: item.unitPriceCents ?? Number(rawItem.price ?? rawItem.unit_price ?? 0),
+          price: priceCents,
+          modifiers: modifierNames,
+          notes: item.notes ?? undefined,
         });
       }
     });

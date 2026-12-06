@@ -64,8 +64,8 @@ interface AuthState {
   loading: boolean;
   error: string | null;
 
-  login: (email: string, password: string) => Promise<void>;
-  register: (name: string, email: string, phone: string, password: string) => Promise<RegisterOutcome>;
+  login: (loginId: string, password: string) => Promise<void>;
+  register: (name: string, email: string, phone: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   fetchMe: () => Promise<void>;
   clearError: () => void;
@@ -81,13 +81,13 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   loading: false,
   error: null,
 
-  login: async (email, password) => {
+  login: async (loginId, password) => {
     const attempt = beginClientLogin();
     set({ loading: true, error: null });
     try {
       const res = await apiFetch<AuthResponse>('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: loginId.trim(), password }),
       });
 
       if (!isCurrentLogin(attempt)) return;

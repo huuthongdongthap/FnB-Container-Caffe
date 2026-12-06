@@ -82,12 +82,8 @@ export async function createCanonicalPurchaseOrder(
   const poTenant = effectiveTenant && effectiveTenant !== '*' ? effectiveTenant : supplierTenant;
 
   const now = new Date().toISOString();
-  const poId = `po_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-  const yyyymmdd = now.slice(0, 10).replace(/-/g, '');
-  const randBytes = new Uint8Array(4);
-  crypto.getRandomValues(randBytes);
-  const randHex = Array.from(randBytes, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
-  const poNumber = `PO-${yyyymmdd}-${randHex}`;
+  const poId = `po_${crypto.randomUUID()}`;
+  const poNumber = `PO-${crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
 
   let subtotal = 0;
   const processedItems: Array<{
@@ -434,10 +430,6 @@ export async function receivePurchaseOrder(
       }
       if (opts.withGuard) {
         stmts.push(buildPoStateGuardStmt(db as unknown as CanonicalD1Database));
-      } else if (hasRealBatch) {
-        stmts.push(
-          db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END AS po_state_guard') as unknown as CanonicalD1Statement
-        );
       }
 
       if (opts.withSqlAtomic) {
@@ -596,10 +588,6 @@ export async function receivePurchaseOrder(
       }
       if (opts.withGuard) {
         stmts.push(buildPoStateGuardStmt(db as unknown as CanonicalD1Database));
-      } else if (hasRealBatch) {
-        stmts.push(
-          db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END AS po_state_guard') as unknown as CanonicalD1Statement
-        );
       }
     } else if (opts.withTenantCol) {
       stmts.push(
@@ -609,10 +597,6 @@ export async function receivePurchaseOrder(
       );
       if (opts.withGuard) {
         stmts.push(buildPoStateGuardStmt(db as unknown as CanonicalD1Database));
-      } else if (hasRealBatch) {
-        stmts.push(
-          db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END AS po_state_guard') as unknown as CanonicalD1Statement
-        );
       }
     } else {
       stmts.push(
@@ -622,10 +606,6 @@ export async function receivePurchaseOrder(
       );
       if (opts.withGuard) {
         stmts.push(buildPoStateGuardStmt(db as unknown as CanonicalD1Database));
-      } else if (hasRealBatch) {
-        stmts.push(
-          db.prepare('SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END AS po_state_guard') as unknown as CanonicalD1Statement
-        );
       }
     }
 

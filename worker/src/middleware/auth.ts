@@ -9,7 +9,7 @@ export { authenticateRequest };
 
 export interface AuthUser {
   id: string; email: string; name: string;
-  role: 'customer' | 'staff' | 'waiter' | 'phuc_vu' | 'manager' | 'supervisor' | 'owner' | 'admin' | 'cashier' | 'kitchen' | 'barista' | 'chef' | 'bep' | 'shipper' | 'rider';
+  role: 'customer' | 'staff' | 'waiter' | 'manager' | 'supervisor' | 'owner' | 'admin' | 'cashier' | 'kitchen' | 'barista' | 'chef' | 'shipper' | 'warehouse';
   tenantId?: string; tier?: string; authVersion?: number;
   emailVerified?: boolean; email_verified?: boolean | number;
   phoneVerified?: boolean; phone_verified?: boolean | number;
@@ -58,7 +58,7 @@ export function hasAllowedRole(userRole: string, allowedRoles: readonly string[]
 }
 
 const DEFAULT_AUTHENTICATED_ROLES = [
-  'customer', 'user', 'staff', 'waiter', 'phuc_vu', 'manager', 'supervisor', 'owner', 'admin', 'cashier', 'kitchen', 'barista', 'chef', 'bep', 'shipper', 'rider',
+  'customer', 'staff', 'waiter', 'manager', 'supervisor', 'owner', 'admin', 'cashier', 'kitchen', 'barista', 'chef', 'shipper', 'warehouse',
 ];
 export function requireAuth(allowedRoles: string[] = DEFAULT_AUTHENTICATED_ROLES): import('hono').MiddlewareHandler<{ Bindings: Env }> {
   const normalizedAllowed = allowedRoles.map((r) => r.trim().toLowerCase());
@@ -91,7 +91,9 @@ export function requireAuth(allowedRoles: string[] = DEFAULT_AUTHENTICATED_ROLES
       if (!session) return c.json({ success: false, error: 'Unauthorized — vui lòng đăng nhập' }, 401);
       if ('blocked' in session) return c.json({ success: false, error: session.blocked }, 403);
       const user = toUser(session.payload);
-      if (!hasAllowedRole(user.role, normalizedAllowed)) return c.json({ success: false, error: 'Không đủ quyền truy cập' }, 403);
+      const normalizedRole = String(user.role || '').trim().toLowerCase();
+      const normalizedAllowed = allowedRoles.map((r) => r.toLowerCase());
+      if (!normalizedAllowed.includes(normalizedRole)) return c.json({ success: false, error: 'Không đủ quyền truy cập' }, 403);
       c.set('user', user);
       if (user.tier) c.set('userTier', user.tier);
       authenticatedUser = user;

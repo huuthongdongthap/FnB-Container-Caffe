@@ -13,32 +13,8 @@ import { parseJSON } from './helpers';
 
 const log = createLogger({ route: 'auth' });
 
-function isErasedAccountRecord(
-  row: { name?: unknown; phone?: unknown; anonymized_at?: unknown; is_active?: unknown } | null | undefined,
-): boolean {
-  if (!row) return false;
-  if (row.is_active === 0 || row.is_active === false) return true;
-  if (typeof row.anonymized_at === 'string' ? row.anonymized_at.trim() !== '' : Boolean(row.anonymized_at)) {
-    return true;
-  }
-  const name = typeof row.name === 'string' ? row.name.trim() : '';
-  if (name === '[ERASED]') return true;
-  const phone = typeof row.phone === 'string' ? row.phone.trim().toLowerCase() : '';
-  if (phone.startsWith('erased_')) return true;
-  return false;
-}
-
-async function hasErasureEvent(
-  db: Env['AURA_DB'] | undefined,
-  customerId: string | undefined | null,
-): Promise<boolean> {
-  if (!db?.prepare || !customerId) return false;
-  const eraseEvent = await db
-    .prepare("SELECT event_type FROM customer_events WHERE customer_id = ? AND event_type = 'CustomerDataErased' LIMIT 1")
-    .bind(customerId)
-    .first<{ event_type?: string | null }>()
-    .catch(() => null);
-  return eraseEvent?.event_type === 'CustomerDataErased';
+function userEmailFromLogin(loginId: string, normalizedEmail: string) {
+  return loginId.includes('@') ? loginId : normalizedEmail;
 }
 
 export async function loginUser(request: Request, env: Record<string, unknown>, ctx?: { waitUntil?: (p: Promise<unknown>) => void }) {
@@ -49,11 +25,12 @@ export async function loginUser(request: Request, env: Record<string, unknown>, 
       const first = parsed.error.issues[0];
       return errorResponse(first.message, 400);
     }
-    const { email: rawEmail, password } = parsed.data;
-    const email = rawEmail.trim().toLowerCase();
-
+    const { password } = parsed.data;
+    const loginId = parsed.data.email.trim();
+    const normalizedEmail = loginId.toLowerCase();
+    let canonicalEmail = userEmailFromLogin(loginId, normalizedEmail);
     const authKV = env.AUTH_KV as import('@cloudflare/workers-types').KVNamespace;
-    const emailRateKey = `rl:login:email:${email.toLowerCase()}`;
+    const emailRateKey = `rl:login:email:${normalizedEmail}`;
     let failedAttempts = 0;
     try {
       if (authKV?.get) {
@@ -74,12 +51,10 @@ export async function loginUser(request: Request, env: Record<string, unknown>, 
       }
     };
 
-    const explicitReqTenant = String(
-      request.headers?.get?.('x-tenant-id') ||
-        request.headers?.get?.('X-Tenant-ID') ||
-        ''
-    ).trim();
-    const user = await findLoginUser(env as unknown as Env, email, explicitReqTenant || undefined);
+    const user = await findLoginUser(env as unknown as Env, loginId);
+    if (user?.email && String(user.email).includes('@')) {
+      canonicalEmail = String(user.email).trim();
+    }
     const failedPassword = async () => {
       await recordEmailFailure();
       const failedTenant = String(user?.tenant_id ?? '').trim();
@@ -116,7 +91,7 @@ export async function loginUser(request: Request, env: Record<string, unknown>, 
       const state = await loadStaffAccount(db, user.id);
       if (!state.ok) throw new StaffSessionError('SESSION_REVOKED');
       if (!await verifyStaffPassword(db, state.account, password, user.password)) return failedPassword();
-      const session = await issueStaffSession(env as unknown as Env, state.account, { email, sessionType: 'staff-web' });
+      const session = await issueStaffSession(env as unknown as Env, state.account, { email: normalizedEmail, sessionType: 'staff-web' });
       token = session.token;
       sessionUser = session.user;
       maxAge = session.expires_in;
@@ -124,7 +99,6 @@ export async function loginUser(request: Request, env: Record<string, unknown>, 
       user.name = state.account.name || state.account.id;
       user.tenant_id = state.account.tenant_id;
     } else {
-      if (isErasedAccountRecord(user)) return errorResponse('Invalid credentials', 401);
       if (!await verifyPassword(password, user.password)) return failedPassword();
       if (user.email_verified === false) {
         return jsonResponse(
@@ -138,7 +112,7 @@ export async function loginUser(request: Request, env: Record<string, unknown>, 
       }
       if (!String(user.password).startsWith('pbkdf2$')) {
         user.password = await hashPassword(password);
-        await authKV.put(`user:${email}`, JSON.stringify(user));
+        await authKV.put(`user:${canonicalEmail}`, JSON.stringify(user));
       }
       let tenantId: string | undefined;
       let tier: string | undefined;
@@ -157,13 +131,7 @@ export async function loginUser(request: Request, env: Record<string, unknown>, 
                 .catch(() => null),
             );
           if (userStateRow && (!userStateRow.id || String(userStateRow.id) === String(user.id))) {
-            if (isErasedAccountRecord(userStateRow)) {
-              return errorResponse('Invalid credentials', 401);
-            }
             tenantId = userStateRow.tenant_id || undefined;
-          }
-          if (await hasErasureEvent(db, user.id)) {
-            return errorResponse('Invalid credentials', 401);
           }
         }
         if (!tenantId && db?.prepare) {
@@ -187,47 +155,20 @@ export async function loginUser(request: Request, env: Record<string, unknown>, 
                WHERE (id = ? OR lower(email) = lower(?))
                  AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
                LIMIT 1`
-            ).bind(user.id, email, effectiveTenant).first<{ id: string; email?: string | null; name?: string | null; phone?: string | null; tenant_id?: string | null; anonymized_at?: string | null }>();
+            ).bind(user.id, normalizedEmail, effectiveTenant).first<{ id: string; email?: string | null; tenant_id?: string | null }>();
           } catch {
             try {
               existingCust = await db.prepare(
-                `SELECT id, email, name, phone, tenant_id FROM customers
-                 WHERE (id = ? OR lower(email) = lower(?))
-                   AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
-                 LIMIT 1`
-              ).bind(user.id, email, effectiveTenant).first<{ id: string; email?: string | null; name?: string | null; phone?: string | null; tenant_id?: string | null; anonymized_at?: string | null }>();
-            } catch {
-              try {
-                existingCust = await db.prepare(
-                  `SELECT id, email, tenant_id FROM customers
-                   WHERE (id = ? OR lower(email) = lower(?))
-                     AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
-                   LIMIT 1`
-                ).bind(user.id, email, effectiveTenant).first<{ id: string; email?: string | null; tenant_id?: string | null; anonymized_at?: string | null }>();
-              } catch {
-                if (effectiveTenant === 'default') {
-                  existingCust = await db.prepare(
-                    'SELECT id, email, anonymized_at FROM customers WHERE id = ? OR lower(email) = lower(?) LIMIT 1'
-                  ).bind(user.id, email).first<{ id: string; email?: string | null; tenant_id?: string | null; anonymized_at?: string | null }>().catch(() =>
-                    db.prepare(
-                      'SELECT id, email FROM customers WHERE id = ? OR lower(email) = lower(?) LIMIT 1'
-                    ).bind(user.id, email).first<{ id: string; email?: string | null; tenant_id?: string | null; anonymized_at?: string | null }>().catch(() => null),
-                  );
-                } else {
-                  canProvisionCustomer = false;
-                }
-              }
-            }
-          }
-          if (isErasedAccountRecord(existingCust) || (existingCust?.id && await hasErasureEvent(db, existingCust.id))) {
-            return errorResponse('Invalid credentials', 401);
+                'SELECT id, email FROM customers WHERE id = ? OR lower(email) = lower(?) LIMIT 1'
+              ).bind(user.id, normalizedEmail).first<{ id: string; email?: string | null; tenant_id?: string | null }>().catch(() => null);
+            } catch {}
           }
           const custTenant = String(existingCust?.tenant_id || '').trim() || effectiveTenant;
           const custEmail = String(existingCust?.email || '').trim().toLowerCase();
           const canBindCust = Boolean(
             existingCust?.id &&
             custTenant === effectiveTenant &&
-            (!custEmail || custEmail === email.trim().toLowerCase())
+            (!custEmail || custEmail === normalizedEmail)
           );
           if (canBindCust && existingCust) {
             user.id = existingCust.id;
@@ -238,12 +179,12 @@ export async function loginUser(request: Request, env: Record<string, unknown>, 
             try {
               await db.prepare(
                 'INSERT INTO customers (id, email, name, phone, loyalty_points, lifetime_points, loyalty_tier, tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, ?)'
-              ).bind(user.id, email, user.name || 'Thành viên', customerPhone, 'bronze', effectiveTenant, nowIso, nowIso).run();
+              ).bind(user.id, normalizedEmail, user.name || 'Thành viên', user.phone || '', 'bronze', effectiveTenant, nowIso, nowIso).run();
             } catch {
               if (effectiveTenant === 'default') {
                 await db.prepare(
                   'INSERT INTO customers (id, email, name, phone, loyalty_points, loyalty_tier, created_at) VALUES (?, ?, ?, ?, 0, ?, ?)'
-                ).bind(user.id, email, user.name || 'Thành viên', customerPhone, 'bronze', nowIso).run().catch(() => {});
+                ).bind(user.id, normalizedEmail, user.name || 'Thành viên', user.phone || '', 'bronze', nowIso).run().catch(() => {});
               }
             }
             const walletId = `wal_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -283,24 +224,8 @@ export async function loginUser(request: Request, env: Record<string, unknown>, 
       }
       const authVersion = Math.max(Number(user.auth_version || 1), d1AuthVer, kvAuthVer);
       user.auth_version = authVersion;
-      token = await generateJWT(
-        {
-          email,
-          name: user.name,
-          id: user.id,
-          role: 'customer',
-          tenantId,
-          tier,
-          sessionId: crypto.randomUUID(),
-          authVersion,
-          emailVerified: Boolean(user.email_verified),
-          ...(typeof env.JWT_AUDIENCE === 'string' && env.JWT_AUDIENCE ? { aud: env.JWT_AUDIENCE } : {}),
-          ...(typeof env.JWT_ISSUER === 'string' && env.JWT_ISSUER ? { iss: env.JWT_ISSUER } : {}),
-        },
-        env.JWT_SECRET as string,
-        env.JWT_EXPIRY_SECONDS as string
-      );
-      sessionUser = { id: user.id, email: user.email, name: user.name, phone: user.phone, role: 'customer', tenantId };
+      token = await generateJWT({ email: canonicalEmail, name: user.name, id: user.id, role: 'customer', tenantId, tier, sessionId: crypto.randomUUID(), authVersion, emailVerified: Boolean(user.email_verified) }, env.JWT_SECRET as string, env.JWT_EXPIRY_SECONDS as string);
+      sessionUser = { id: user.id, email: canonicalEmail, name: user.name, phone: user.phone, role: 'customer', tenantId };
     }
 
     user.last_login = new Date().toISOString();
@@ -312,8 +237,8 @@ export async function loginUser(request: Request, env: Record<string, unknown>, 
         // Ignore transient cleanup failure
       }
     }
-    if (user.role && user.role !== 'customer') await authKV.put(`user:${email}`, JSON.stringify(user)).catch(() => {});
-    else await authKV.put(`user:${email}`, JSON.stringify(user));
+    if (user.role && user.role !== 'customer') await authKV.put(`user:${canonicalEmail}`, JSON.stringify(user)).catch(() => {});
+    else await authKV.put(`user:${canonicalEmail}`, JSON.stringify(user));
 
     const db = env.AURA_DB as import('@cloudflare/workers-types').D1Database;
     const mc = createMetricsCollector(db);

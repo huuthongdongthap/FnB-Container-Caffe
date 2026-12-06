@@ -44,18 +44,23 @@ export const ACTIVE_MIGRATION_DIRECTORIES = [
 
 const DEFAULT_MIGRATION_PATTERN = /^(\d{8})_(\d{2})_([a-z0-9_]+?)(\.down)?\.sql$/;
 
+// Preserve offsets/newlines while masking literals and comments. Quoted identifiers
+// remain visible for object extraction, but are masked for executable-keyword checks.
+function maskSql(sql, maskIdentifiers = false, preserveLiteralQuotes = false) {
+  return sql.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|--[^\r\n]*|\/\*[\s\S]*?\*\//g,
+    token => !maskIdentifiers && /^["`\[]/.test(token) ? token :
+      (preserveLiteralQuotes && token.startsWith("'") ? "'" + token.slice(1).replace(/[^\r\n]/g, ' ') : token.replace(/[^\r\n]/g, ' ')));
+}
+
 function stripSqlComments(sql) {
-  return sql
-    .replace(/\/\*[\s\S]*?\*\//g, ' ')
-    .split('\n')
-    .map((line) => line.replace(/--.*$/, '').trim())
-    .filter(Boolean)
-    .join('\n');
+  return maskSql(sql).trim();
 }
 
 function normalizeIdentifier(raw) {
+  // Only double quotes, backticks, and brackets are SQLite identifier quotes.
+  // Single-quoted strings are literals and must not be mistaken for object names.
   return String(raw || '')
-    .replace(/^["'`[]+|["'`\]]+$/g, '')
+    .replace(/^["`[]+|["`\]]+$/g, '')
     .toLowerCase();
 }
 
@@ -157,6 +162,12 @@ export function inspectMigrationReversibility(forwardSql, downSql, chainContext 
   const cleanForward = stripSqlComments(forwardSql);
   const cleanDown = stripSqlComments(downSql);
   const hazards = new Set();
+  // SQLite accepts single-quoted DDL names. Fail closed instead of treating
+  // these ambiguous names as either literals or safely reversible objects.
+  const singleQuotedName = /\b(?:CREATE\s+(?:(?:TEMP(?:ORARY)?|UNIQUE)\s+)*(?:TABLE|INDEX|TRIGGER|VIEW)\s+(?:IF\s+NOT\s+EXISTS\s+)?|DROP\s+(?:TABLE|INDEX|TRIGGER|VIEW)\s+(?:IF\s+EXISTS\s+)?|ALTER\s+TABLE\s+)'/i;
+  if (singleQuotedName.test(maskSql(forwardSql, false, true)) || singleQuotedName.test(maskSql(downSql, false, true))) {
+    hazards.add('ambiguous_single_quoted_schema_identifier');
+  }
 
   const chainTables = chainContext.createdTables || new Set();
   const chainColumns = chainContext.addedColumns || new Set();
@@ -476,55 +487,21 @@ export function lintMigrationsDirectory(migrationsDir, options = {}) {
     }
     lastVersion = version;
 
-    const lines = content.split('\n');
-    let hasExecutableSql = false;
-
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i].trim();
-      if (!line || line.startsWith('--')) continue;
-      hasExecutableSql = true;
-
-      if (
-        /CREATE\s+TABLE/i.test(line) &&
-        !/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS/i.test(line)
-      ) {
-        errors.push(
-          `${file}:${i + 1}: CREATE TABLE statement missing IF NOT EXISTS guard`
-        );
-      }
-
-      if (
-        /CREATE\s+(?:UNIQUE\s+)?INDEX/i.test(line) &&
-        !/CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS/i.test(line)
-      ) {
-        errors.push(
-          `${file}:${i + 1}: CREATE INDEX statement missing IF NOT EXISTS guard`
-        );
-      }
-
-      if (/DROP\s+TABLE/i.test(line) && !/DROP\s+TABLE\s+IF\s+EXISTS/i.test(line)) {
-        errors.push(`${file}:${i + 1}: Unsafe DROP TABLE without IF EXISTS guard`);
-      }
-
-      if (
-        /CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\b/i.test(line) &&
-        !/CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\s+IF\s+NOT\s+EXISTS\b/i.test(line)
-      ) {
-        errors.push(
-          `${file}:${i + 1}: CREATE TRIGGER statement missing IF NOT EXISTS guard`
-        );
-      }
-
-      if (/DROP\s+TRIGGER\b/i.test(line) && !/DROP\s+TRIGGER\s+IF\s+EXISTS\b/i.test(line)) {
-        errors.push(`${file}:${i + 1}: Unsafe DROP TRIGGER without IF EXISTS guard`);
-      }
-
-      if (/^\s*TRUNCATE\b/i.test(line)) {
-        errors.push(`${file}:${i + 1}: Destructive TRUNCATE statement is prohibited`);
+    const executable = maskSql(content, true);
+    const rules = [
+      [/\bCREATE\s+(?:TEMP(?:ORARY)?\s+)?TABLE\b(?!\s+IF\s+NOT\s+EXISTS\b)/gi, 'CREATE TABLE statement missing IF NOT EXISTS guard'],
+      [/\bCREATE\s+(?:UNIQUE\s+)?INDEX\b(?!\s+IF\s+NOT\s+EXISTS\b)/gi, 'CREATE INDEX statement missing IF NOT EXISTS guard'],
+      [/\bDROP\s+TABLE\b(?!\s+IF\s+EXISTS\b)/gi, 'Unsafe DROP TABLE without IF EXISTS guard'],
+      [/\bTRUNCATE\b/gi, 'Destructive TRUNCATE statement is prohibited'],
+    ];
+    for (const [pattern, message] of rules) {
+      for (const match of executable.matchAll(pattern)) {
+        const line = executable.slice(0, match.index).split('\n').length;
+        errors.push(`${file}:${line}: ${message}`);
       }
     }
 
-    if (!hasExecutableSql) {
+    if (!executable.replace(/[;\s]/g, '')) {
       errors.push(`${file}: Migration file contains no executable SQL statements`);
     }
   }

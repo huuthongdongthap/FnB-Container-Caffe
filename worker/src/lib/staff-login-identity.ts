@@ -40,44 +40,23 @@ export async function findLoginUser(
 
   let legacy: Record<string, any> | null = null;
   let kvFailed = false;
-  try {
-    // Tenant-scoped KV reads first so staff emails shared across tenants do not
-    // clobber one another. Fall back to legacy global key only when no tenant
-    // is requested or the tenant-scoped read misses.
-    let tenantKvRaw: string | null = null;
-    if (requestedTenant) {
-      tenantKvRaw = await env.AUTH_KV.get(`user:${requestedTenant}:${normalizedEmail}`);
-    }
-    const rawKv = tenantKvRaw
-      || await env.AUTH_KV.get(`user:${normalizedEmail}`)
-      || (normalizedEmail !== email ? await env.AUTH_KV.get(`user:${email}`) : null);
-    legacy = JSON.parse(rawKv || 'null');
-  }
+  const kvEmail = email.trim().toLowerCase();
+  const kvLegacy = await env.AUTH_KV.get(`user:${kvEmail}`).catch(() => null);
+  const legacyRaw = kvLegacy ?? await env.AUTH_KV.get(`user:${email.trim()}`).catch(() => null);
+  try { legacy = JSON.parse(legacyRaw || 'null'); }
   catch { kvFailed = true; }
   try {
     let identity: { staff_id: string; tenant_id?: string | null } | null = null;
     if (requestedTenant) {
       identity = await env.AURA_DB.prepare(
-        `SELECT sli.staff_id, u.tenant_id
-         FROM staff_login_identities sli
-         JOIN users u ON u.id = sli.staff_id
-         WHERE LOWER(sli.email) = ?
-           AND (
-             COALESCE(NULLIF(TRIM(u.tenant_id), ''), 'default') = ?
-             OR (
-               LOWER(TRIM(COALESCE(u.role, ''))) IN ('owner', 'admin')
-               AND LOWER(TRIM(COALESCE(u.tenant_id, ''))) IN ('hq', '*')
-             )
-           )
-         ORDER BY CASE WHEN COALESCE(NULLIF(TRIM(u.tenant_id), ''), 'default') = ? THEN 0 ELSE 1 END
-         LIMIT 1`
+        "SELECT sli.staff_id, u.tenant_id FROM staff_login_identities sli JOIN users u ON u.id = sli.staff_id WHERE lower(sli.email) = lower(?) AND COALESCE(NULLIF(TRIM(u.tenant_id), ''), 'default') = ? LIMIT 1"
       )
         .bind(normalizedEmail, requestedTenant, requestedTenant)
         .first<{ staff_id: string; tenant_id?: string | null }>();
     }
     if (!identity && !requestedTenant) {
-      identity = await env.AURA_DB.prepare('SELECT staff_id FROM staff_login_identities WHERE LOWER(email) = ?')
-        .bind(normalizedEmail).first<{ staff_id: string }>();
+      identity = await env.AURA_DB.prepare('SELECT staff_id FROM staff_login_identities WHERE lower(email) = lower(?)')
+        .bind(email).first<{ staff_id: string }>();
     }
     if (identity?.staff_id) {
       return {
@@ -92,7 +71,7 @@ export async function findLoginUser(
     if (legacy?.role && legacy.role !== 'customer') {
       const canonical = await env.AURA_DB.prepare('SELECT email FROM staff_login_identities WHERE staff_id = ?')
         .bind(legacy.id).first<{ email: string }>();
-      if (canonical?.email && canonical.email.trim().toLowerCase() !== normalizedEmail) return null;
+      if (canonical?.email && canonical.email.toLowerCase() !== email.toLowerCase()) return null;
     }
   } catch {
     // Customer authentication keeps its existing optional-D1 contract. Staff
@@ -152,13 +131,20 @@ export async function loadStaffAccountForLogin(
     }
     return await db
       .prepare(
-        'SELECT u.* FROM staff_login_identities sli JOIN users u ON u.id = sli.staff_id WHERE LOWER(sli.email) = ? LIMIT 1'
+        "SELECT u.* FROM staff_login_identities sli JOIN users u ON u.id = sli.staff_id WHERE lower(sli.email) = lower(?) AND COALESCE(NULLIF(TRIM(u.tenant_id), ''), 'default') = ? LIMIT 1"
       )
       .bind(normalizedEmail)
       .first<Record<string, any>>();
   } catch {
     throw new SessionUnavailableError();
   }
+  return db
+    .prepare(
+      'SELECT u.* FROM staff_login_identities sli JOIN users u ON u.id = sli.staff_id WHERE lower(sli.email) = lower(?) LIMIT 1'
+    )
+    .bind(email)
+    .first<Record<string, any>>()
+    .catch(() => null);
 }
 
 export async function createStaffIdentity(env: Env, user: {

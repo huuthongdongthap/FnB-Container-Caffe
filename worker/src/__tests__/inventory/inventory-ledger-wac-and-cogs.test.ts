@@ -468,8 +468,8 @@ describe('Inventory ledger, WAC, CAS atomicity, BOM deduction, P&L COGS, and low
         )
         .all() as Array<{ ingredient_id: string; quantity: number }>;
       expect(wasteRows).toEqual([
-        { ingredient_id: 'ing_bean_bom', quantity: -18 },
-        { ingredient_id: 'ing_milk_bom', quantity: -150 },
+        { ingredient_id: 'ing_bean_bom', quantity: 18 },
+        { ingredient_id: 'ing_milk_bom', quantity: 150 },
       ]);
     } finally {
       sqlite.close();

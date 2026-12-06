@@ -278,6 +278,7 @@ describe('Phase 19: Mobile Staff, KDS Lifecycle & Admin Integrations Contracts',
       const statusData = await statusRes.json() as any;
       expect(statusData.status).toBe('pending');
       expect(statusData.pendingItems).toBe(2);
+      expect(statusData.manualSyncSupported).toBe(false);
 
       const syncAllRes = await app.fetch(
         new Request('https://test.aura/api/admin/erpnext-sync/sync-all', {
@@ -289,8 +290,7 @@ describe('Phase 19: Mobile Staff, KDS Lifecycle & Admin Integrations Contracts',
       expect(syncAllRes.status).toBe(501);
       const syncAllData = await syncAllRes.json() as any;
       expect(syncAllData.success).toBe(false);
-      expect(syncAllData.status).toBe('not_configured');
-      expect(syncAllData.entity).toBe('all');
+      expect(syncAllData.code).toBe('ERPNEXT_SYNC_NOT_IMPLEMENTED');
 
       const syncOrdersRes = await app.fetch(
         new Request('https://test.aura/api/admin/erpnext-sync/orders', {
@@ -302,8 +302,7 @@ describe('Phase 19: Mobile Staff, KDS Lifecycle & Admin Integrations Contracts',
       expect(syncOrdersRes.status).toBe(501);
       const syncOrdersData = await syncOrdersRes.json() as any;
       expect(syncOrdersData.success).toBe(false);
-      expect(syncOrdersData.status).toBe('not_configured');
-      expect(syncOrdersData.entity).toBe('orders');
+      expect(syncOrdersData.code).toBe('ERPNEXT_SYNC_NOT_IMPLEMENTED');
     });
   });
 });

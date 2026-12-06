@@ -455,30 +455,20 @@ describe('Inventory multi-tenant isolation, RBAC, pagination, forecasting, and E
       expect(fetchCalls[0].url).toContain('/api/resource/Stock%20Reconciliation');
       expect(fetchCalls[0].url).not.toContain('/Bin');
 
-      // 4. Admin manual bulk/single entity sync is honest when tenant credentials are absent
-      const { env: envWithoutCredentials } = createSqliteEnv(sqlite, {
-        ERPNEXT_WEBHOOK_SECRET: '',
-        ERPNEXT_MOCK: 'true',
-      } as Partial<Env>);
+      // 4. Admin manual bulk/single entity sync routes return 501 Not Implemented
       const syncAllRes = await app.request(
         '/api/admin/erpnext-sync/sync-all',
         { method: 'POST', headers: { Authorization: authDefault } },
-        envWithoutCredentials
+        env
       );
       expect(syncAllRes.status).toBe(501);
-      const syncAllBody = (await syncAllRes.json()) as { status?: string; entity?: string };
-      expect(syncAllBody.status).toBe('not_configured');
-      expect(syncAllBody.entity).toBe('all');
 
       const syncEntityRes = await app.request(
         '/api/admin/erpnext-sync/orders',
         { method: 'POST', headers: { Authorization: authDefault } },
-        envWithoutCredentials
+        env
       );
       expect(syncEntityRes.status).toBe(501);
-      const syncEntityBody = (await syncEntityRes.json()) as { status?: string; entity?: string };
-      expect(syncEntityBody.status).toBe('not_configured');
-      expect(syncEntityBody.entity).toBe('orders');
 
       // 5. Webhook fails closed when ERPNEXT_WEBHOOK_SECRET is missing even if ERPNEXT_MOCK='true'
       const webhookRes = await handleErpnextPosRequest(

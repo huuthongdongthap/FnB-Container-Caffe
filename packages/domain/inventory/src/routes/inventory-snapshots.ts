@@ -7,12 +7,6 @@ import {
   type CanonicalD1Statement,
 } from '../policies/canonical-ledger';
 
-interface D1StatementResult {
-  all: <T = Record<string, unknown>>() => Promise<{ results: T[] }>;
-  first: <T = Record<string, unknown>>() => Promise<T | null>;
-  run: () => Promise<{ meta: { changes: number } }>;
-}
-
 interface D1Database {
   prepare: (sql: string) => {
     bind: (...args: unknown[]) => D1StatementResult;
@@ -174,229 +168,165 @@ export function inventorySnapshots(app: Hono<AppContext>) {
     if (!tenantCheck.ok) {
       return c.json({ error: 'Cross-tenant snapshot generation denied' }, 403);
     }
-    const db = c.env.AURA_DB;
-    const targetScope = tenantCheck.tenantId;
-    const effectiveTenant = targetScope === '*' ? 'default' : targetScope;
-    let requestedDate = '';
-    try {
-      const body = (await c.req.json().catch(() => null)) as { date?: string } | null;
-      if (body?.date && /^\d{4}-\d{2}-\d{2}$/.test(body.date.trim())) {
-        requestedDate = body.date.trim();
-      }
-    } catch {
-      requestedDate = '';
-    }
-    const today = requestedDate || new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+    const db: D1Database = c.env.AURA_DB;
+    const rawBody = await c.req.json().catch(() => ({}));
+    const bodyTenant =
+      rawBody && typeof rawBody === 'object'
+        ? String(rawBody.tenant_id ?? rawBody.tenantId ?? rawBody.store_id ?? rawBody.storeId ?? '').trim()
+        : '';
+    const effectiveTenant =
+      tenantCheck.tenantId === '*'
+        ? bodyTenant && bodyTenant !== '*' && bodyTenant.toLowerCase() !== 'hq'
+          ? bodyTenant
+          : 'default'
+        : tenantCheck.tenantId;
+    const today = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
 
-    type CandidateItem = { id: string; current_stock?: number | null; quantity?: number | null; tenant_id?: string | null };
-    let items: CandidateItem[] = [];
-    try {
-      const res = await db
-        .prepare(
-          "SELECT id, current_stock, tenant_id FROM inventory_items WHERE COALESCE(active, 1) = 1 AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)"
-        )
-        .bind(targetScope, targetScope)
-        .all<CandidateItem>();
-      items = (res.results || []).filter((r) => matchesTenantRow(r as unknown as Record<string, unknown>, targetScope));
-    } catch {
+    let activeItems: Array<{ id: string; current_stock: number; tenant_id?: string | null }> = [];
+    const itemQueries: Array<{ sql: string; binds: unknown[]; requireDefault?: boolean }> = [
+      {
+        sql: "SELECT id, current_stock, tenant_id FROM inventory_items WHERE active = 1 AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?",
+        binds: [effectiveTenant],
+      },
+      {
+        sql: "SELECT id, current_stock, tenant_id FROM inventory_items WHERE is_active = 1 AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?",
+        binds: [effectiveTenant],
+      },
+      {
+        sql: "SELECT id, current_stock, tenant_id FROM inventory_items WHERE COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?",
+        binds: [effectiveTenant],
+      },
+      {
+        sql: "SELECT id, current_stock, tenant_id FROM ingredients WHERE is_active = 1 AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?",
+        binds: [effectiveTenant],
+      },
+      {
+        sql: 'SELECT id, current_stock FROM inventory_items WHERE active = 1',
+        binds: [],
+        requireDefault: true,
+      },
+    ];
+
+    for (const q of itemQueries) {
+      if (q.requireDefault && effectiveTenant !== 'default') continue;
       try {
         const res = await db
-          .prepare(
-            "SELECT id, current_stock, tenant_id FROM inventory_items WHERE COALESCE(is_active, 1) = 1 AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)"
-          )
-          .bind(targetScope, targetScope)
-          .all<CandidateItem>();
-        items = (res.results || []).filter((r) => matchesTenantRow(r as unknown as Record<string, unknown>, targetScope));
-      } catch {
-        if (targetScope === 'default' || targetScope === '*') {
-          const res = await db
-            .prepare('SELECT id, current_stock FROM inventory_items')
-            .bind()
-            .all<CandidateItem>()
-            .catch(() => ({ results: [] as CandidateItem[] }));
-          items = (res.results || []).filter((r) => matchesTenantRow(r as unknown as Record<string, unknown>, targetScope));
+          .prepare(q.sql)
+          .bind(...q.binds)
+          .all<{ id: string; current_stock: number; tenant_id?: string | null }>();
+        activeItems = (res.results || []).filter((r) =>
+          matchesTenantRow(r as unknown as Record<string, unknown>, effectiveTenant)
+        );
+        break;
+      } catch (err) {
+        if (!isSchemaCompatError(err)) {
+          throw err;
         }
       }
     }
 
-    if (items.length === 0) {
+    let existingTodayMap = new Map<string, { id: string; opening_stock: number }>();
+    let priorClosingMap = new Map<string, number>();
+    if (activeItems.length > 0) {
       try {
-        const ingRes = await db
+        const existingRes = await db
           .prepare(
-            "SELECT id, current_stock, tenant_id FROM ingredients WHERE COALESCE(is_active, 1) = 1 AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)"
+            "SELECT id, item_id, opening_stock FROM inventory_snapshots WHERE date = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
           )
-          .bind(targetScope, targetScope)
-          .all<CandidateItem>();
-        items = (ingRes.results || []).filter((r) => matchesTenantRow(r as unknown as Record<string, unknown>, targetScope));
-      } catch {
-        if (targetScope === 'default' || targetScope === '*') {
-          const ingRes = await db
-            .prepare('SELECT id, current_stock FROM ingredients WHERE COALESCE(is_active, 1) = 1')
-            .bind()
-            .all<CandidateItem>()
-            .catch(() => ({ results: [] as CandidateItem[] }));
-          items = (ingRes.results || []).filter((r) => matchesTenantRow(r as unknown as Record<string, unknown>, targetScope));
+          .bind(today, effectiveTenant)
+          .all<{ id: string; item_id: string; opening_stock: number }>();
+        for (const row of existingRes.results || []) {
+          existingTodayMap.set(String(row.item_id), {
+            id: String(row.id),
+            opening_stock: Number(row.opening_stock ?? 0),
+          });
         }
-      }
-    }
-
-    const snapshots: Array<{
-      id: string;
-      item_id: string;
-      date: string;
-      opening_stock: number;
-      closing_stock: number;
-      tenant_id: string;
-    }> = [];
-    const activeItems = items.filter((item) => String(item.id || '').trim());
-    const scopedTenant = targetScope === '*' ? null : effectiveTenant;
-    const snapshotKey = (tenant: string, itemId: string) => `${tenant}\u0000${itemId}`;
-    const resolveItemTenant = (item: CandidateItem): string => {
-      if (scopedTenant) return scopedTenant;
-      const rawItemTenant = typeof item.tenant_id === 'string' ? item.tenant_id.trim() : '';
-      return rawItemTenant && rawItemTenant !== '*' && rawItemTenant.toLowerCase() !== 'hq' ? rawItemTenant : 'default';
-    };
-    const resolveRowTenant = (rowTenant: string | null | undefined): string => {
-      if (scopedTenant) return scopedTenant;
-      const raw = typeof rowTenant === 'string' ? rowTenant.trim() : '';
-      return raw && raw !== '*' && raw.toLowerCase() !== 'hq' ? raw : 'default';
-    };
-
-    type ExistingSnapshotRow = { id: string; item_id: string; opening_stock: number; tenant_id?: string | null };
-    type PriorSnapshotRow = { item_id: string; closing_stock: number; tenant_id?: string | null };
-
-    const loadExistingToday = async (withTenant: boolean): Promise<ExistingSnapshotRow[]> => {
-      const res = withTenant
-        ? await db
-            .prepare(
-              "SELECT id, item_id, opening_stock, tenant_id FROM inventory_snapshots WHERE date = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-            )
-            .bind(today, scopedTenant)
-            .all<ExistingSnapshotRow>()
-        : await db
+      } catch (err) {
+        if (effectiveTenant === 'default' && isSchemaCompatError(err)) {
+          const existingRes = await db
             .prepare('SELECT id, item_id, opening_stock FROM inventory_snapshots WHERE date = ?')
             .bind(today)
-            .all<ExistingSnapshotRow>();
-      return res.results || [];
-    };
-
-    const loadPriorClosing = async (withTenant: boolean): Promise<PriorSnapshotRow[]> => {
-      const res = withTenant
-        ? await db
-            .prepare(
-              `SELECT item_id, closing_stock, tenant_id FROM inventory_snapshots
-               WHERE date < ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
-               ORDER BY date DESC`
-            )
-            .bind(today, scopedTenant)
-            .all<PriorSnapshotRow>()
-        : await db
-            .prepare('SELECT item_id, closing_stock FROM inventory_snapshots WHERE date < ? ORDER BY date DESC')
-            .bind(today)
-            .all<PriorSnapshotRow>();
-      return res.results || [];
-    };
-
-    const existingTodayMap = new Map<string, { id: string; opening_stock: number }>();
-    const priorClosingMap = new Map<string, number>();
-    if (activeItems.length > 0) {
-      let existingRows: ExistingSnapshotRow[] = [];
-      try {
-        existingRows = await loadExistingToday(scopedTenant !== null);
-      } catch (err) {
-        if (scopedTenant === null || scopedTenant === 'default') {
-          existingRows = await loadExistingToday(false).catch(() => []);
-        } else if (!isSchemaCompatError(err)) {
-          throw err;
-        }
-      }
-      for (const row of existingRows) {
-        existingTodayMap.set(snapshotKey(resolveRowTenant(row.tenant_id), String(row.item_id)), {
-          id: String(row.id),
-          opening_stock: Number(row.opening_stock ?? 0),
-        });
-      }
-
-      let priorRows: PriorSnapshotRow[] = [];
-      try {
-        priorRows = await loadPriorClosing(scopedTenant !== null);
-      } catch (err) {
-        if (scopedTenant === null || scopedTenant === 'default') {
-          priorRows = await loadPriorClosing(false).catch(() => []);
-        } else if (!isSchemaCompatError(err)) {
-          throw err;
-        }
-      }
-      for (const row of priorRows) {
-        const key = snapshotKey(resolveRowTenant(row.tenant_id), String(row.item_id));
-        if (!priorClosingMap.has(key)) {
-          priorClosingMap.set(key, Number(row.closing_stock ?? 0));
-        }
-      }
-    }
-
-    const buildSnapshotStmts = (withTenant: boolean): CanonicalD1Statement[] => {
-      const stmts: CanonicalD1Statement[] = [];
-      const seen = new Set<string>();
-      for (const item of activeItems) {
-        const itemId = String(item.id).trim();
-        const itemTenant = resolveItemTenant(item);
-        const key = snapshotKey(itemTenant, itemId);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const closing = Number(item.current_stock ?? item.quantity ?? 0);
-        const existingToday = existingTodayMap.get(key);
-        const opening = existingToday?.opening_stock ?? priorClosingMap.get(key) ?? closing;
-        const snapId = existingToday?.id ?? crypto.randomUUID();
-        snapshots.push({
-          id: snapId,
-          item_id: itemId,
-          date: today,
-          opening_stock: Number(opening),
-          closing_stock: closing,
-          tenant_id: itemTenant,
-        });
-        if (existingToday) {
-          if (withTenant) {
-            stmts.push(
-              db
-                .prepare(
-                  "UPDATE inventory_snapshots SET closing_stock = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-                )
-                .bind(closing, snapId, itemTenant) as unknown as CanonicalD1Statement
-            );
-          } else {
-            stmts.push(
-              db
-                .prepare('UPDATE inventory_snapshots SET closing_stock = ? WHERE id = ?')
-                .bind(closing, snapId) as unknown as CanonicalD1Statement
-            );
+            .all<{ id: string; item_id: string; opening_stock: number }>()
+            .catch(() => ({ results: [] }));
+          for (const row of existingRes.results || []) {
+            existingTodayMap.set(String(row.item_id), {
+              id: String(row.id),
+              opening_stock: Number(row.opening_stock ?? 0),
+            });
           }
-        } else if (withTenant) {
-          stmts.push(
-            db
-              .prepare(
-                'INSERT INTO inventory_snapshots (id, item_id, date, opening_stock, closing_stock, tenant_id) VALUES (?, ?, ?, ?, ?, ?)'
-              )
-              .bind(snapId, itemId, today, Number(opening), closing, itemTenant) as unknown as CanonicalD1Statement
-          );
-        } else {
-          stmts.push(
-            db
-              .prepare('INSERT INTO inventory_snapshots (id, item_id, date, opening_stock, closing_stock) VALUES (?, ?, ?, ?, ?)')
-              .bind(snapId, itemId, today, Number(opening), closing) as unknown as CanonicalD1Statement
-          );
         }
       }
-      return stmts;
-    };
 
-    if (activeItems.length > 0) {
+      try {
+        const priorRes = await db
+          .prepare(
+            `SELECT item_id, closing_stock FROM inventory_snapshots
+             WHERE date < ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+             ORDER BY date DESC`
+          )
+          .bind(today, effectiveTenant)
+          .all<{ item_id: string; closing_stock: number }>();
+        for (const row of priorRes.results || []) {
+          const key = String(row.item_id);
+          if (!priorClosingMap.has(key)) {
+            priorClosingMap.set(key, Number(row.closing_stock ?? 0));
+          }
+        }
+      } catch {
+        // Optional opening_stock lookback
+      }
+
+      const buildSnapshotStmts = (withTenant: boolean): CanonicalD1Statement[] => {
+        const stmts: CanonicalD1Statement[] = [];
+        for (const item of activeItems) {
+          const itemId = String(item.id);
+          const closing = Number(item.current_stock ?? 0);
+          const existingToday = existingTodayMap.get(itemId);
+          if (existingToday) {
+            if (withTenant) {
+              stmts.push(
+                db
+                  .prepare(
+                    "UPDATE inventory_snapshots SET closing_stock = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+                  )
+                  .bind(closing, existingToday.id, effectiveTenant) as unknown as CanonicalD1Statement
+              );
+            } else {
+              stmts.push(
+                db
+                  .prepare('UPDATE inventory_snapshots SET closing_stock = ? WHERE id = ?')
+                  .bind(closing, existingToday.id) as unknown as CanonicalD1Statement
+              );
+            }
+          } else {
+            const opening = priorClosingMap.has(itemId) ? priorClosingMap.get(itemId)! : closing;
+            const snapId = crypto.randomUUID();
+            if (withTenant) {
+              stmts.push(
+                db
+                  .prepare(
+                    'INSERT INTO inventory_snapshots (id, item_id, date, opening_stock, closing_stock, tenant_id) VALUES (?, ?, ?, ?, ?, ?)'
+                  )
+                  .bind(snapId, itemId, today, opening, closing, effectiveTenant) as unknown as CanonicalD1Statement
+              );
+            } else {
+              stmts.push(
+                db
+                  .prepare(
+                    'INSERT INTO inventory_snapshots (id, item_id, date, opening_stock, closing_stock) VALUES (?, ?, ?, ?, ?)'
+                  )
+                  .bind(snapId, itemId, today, opening, closing) as unknown as CanonicalD1Statement
+              );
+            }
+          }
+        }
+        return stmts;
+      };
+
       try {
         await runAtomicBatch(db as unknown as CanonicalD1Database, buildSnapshotStmts(true));
       } catch (err) {
-        if ((scopedTenant === null || scopedTenant === 'default') && isSchemaCompatError(err)) {
-          snapshots.length = 0;
+        if (effectiveTenant === 'default' && isSchemaCompatError(err)) {
           await runAtomicBatch(db as unknown as CanonicalD1Database, buildSnapshotStmts(false));
         } else {
           throw err;
@@ -411,7 +341,6 @@ export function inventorySnapshots(app: Hono<AppContext>) {
         date: today,
         tenant_id: effectiveTenant,
         count: generatedCount,
-        snapshots,
         data: { date: today, tenant_id: effectiveTenant, generated: generatedCount },
       },
       201

@@ -9,7 +9,6 @@ import { createMetricsCollector } from 'worker/src/lib/metrics-collector';
 import { generateId } from '../model/helpers';
 import { notifyTelegram } from '../notifications/telegram';
 import { deductInventoryForOrder } from '@aura/domain-inventory';
-import { isHeldOutOfKds } from '@aura/domain-kitchen';
 import { resolveTenantErpnextCredentials } from 'worker/src/lib/erpnext-credentials';
 import { syncOrderToERPNext } from 'worker/src/tree/erpnext/sync.js';
 import type { OrderSnapshotResult } from '../policies/order-snapshot';
@@ -215,23 +214,12 @@ export async function runPostOrderSideEffects(params: PostOrderParams): Promise<
     })());
   }
 
-  const isInitiallyPaid = ['paid', 'completed'].includes(String(params.initialPaymentStatus || '').trim().toLowerCase());
-
-  if (ctx?.waitUntil && isInitiallyPaid) {
+  if (ctx?.waitUntil) {
     ctx.waitUntil((async () => {
       const creds = await resolveTenantErpnextCredentials(env, effectiveTenant);
       if (!creds) {
         return;
       }
-      const mappedErpItems = snapshot.items.map((it) => ({
-        item_code: it.menuItemId,
-        product_id: it.menuItemId,
-        quantity: it.quantity,
-        unit_price: it.unitPriceCents,
-        rate: it.unitPriceCents,
-        subtotal: it.subtotalCents,
-        amount: it.subtotalCents,
-      }));
       await syncOrderToERPNext(
         {
           ERPNEXT_URL: creds.url,
@@ -242,7 +230,7 @@ export async function runPostOrderSideEffects(params: PostOrderParams): Promise<
         {
           customer_name: data.customer_name, customer_phone: data.customer_phone,
           customer_id: undefined, table_id: resolvedTableId,
-          items: mappedErpItems,
+          items: snapshot.items as unknown as Record<string, unknown>[],
           total: snapshot.total, payment_method: validatedMethod, notes: data.notes ?? undefined
         }
       );

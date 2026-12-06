@@ -8,6 +8,27 @@ function normalizePhone(phone: string): string {
   return String(phone || '').replace(/^\+?84/, '').replace(/^0/, '');
 }
 
+function getConfiguredTemplateId(
+  templateKey: string,
+  env: Record<string, unknown>
+): string | null {
+  const normalizedKey = String(templateKey || '').trim();
+  if (!normalizedKey) return null;
+  const envKey = `ZALO_ZNS_TEMPLATE_${normalizedKey.toUpperCase()}`;
+  const envVal = env[envKey];
+  if (typeof envVal === 'string') {
+    const trimmed = envVal.trim();
+    if (trimmed && !trimmed.startsWith('YOUR_')) {
+      return trimmed;
+    }
+  }
+  const fallback = TEMPLATE_IDS[normalizedKey];
+  if (fallback && !fallback.startsWith('YOUR_')) {
+    return fallback;
+  }
+  return null;
+}
+
 export interface ZnsSenderEnv {
   ZALO_ACCESS_TOKEN?: string;
   ZALO_ZNS_TEMPLATE_GENERAL_PROMOTION?: string;
@@ -29,7 +50,7 @@ export async function sendZNS(
     return { ok: false, channel: 'zalo', reason: 'no_token' };
   }
 
-  const template_id = resolveTemplateId(
+  const template_id = getConfiguredTemplateId(
     params.template_key,
     env as unknown as Record<string, unknown>
   );

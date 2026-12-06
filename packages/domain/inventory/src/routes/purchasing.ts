@@ -41,7 +41,7 @@ const PURCHASING_READ_ROLES = new Set([
   'admin',
   'manager',
   'supervisor',
-  'staff',
+  'warehouse',
   'kitchen',
   'chef',
   'bep',
@@ -131,9 +131,8 @@ function verifyPurchasingTenant(
   return { ok: true, tenantId: userTenant === '*' ? resolvedTenant : userTenant };
 }
 
-function checkPurchasingReadAccess(c: RequestLikeContext): Response | null {
-  const user = c.get?.('user') as { role?: string } | undefined;
-  const userRole = user?.role;
+function checkPurchasingReadAccess(c: any): Response | null {
+  const userRole = normalizePurchasingRole(c.get?.('user')?.role);
   if (userRole) {
     if (!PURCHASING_READ_ROLES.has(userRole)) {
       return c.json({ success: false, error: 'Insufficient permissions' }, 403);

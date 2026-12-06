@@ -63,8 +63,16 @@ export function saveClientSession(token: string, user: ClientSessionUser, device
     const previous = readSessionSnapshot();
     const next = readSessionSnapshot({ token, user, deviceToken: null, error: null });
     if (!isSameAccountScope(previous, next)) {
-      accountScopedKeys.forEach(key => localStorage.removeItem(key));
-      try { sessionStorage.removeItem('aura_checkout_intent_v1'); } catch { /* ignore */ }
+      // During active checkout, preserve cart so guest login during checkout doesn't lose items.
+      // Cart will be cleared after order is acknowledged (see acknowledgeCheckoutOrder in checkout-intent.ts).
+      const hasActiveCheckoutIntent = typeof sessionStorage !== 'undefined' && sessionStorage.getItem('aura_checkout_intent_v1');
+      const keysToClear = hasActiveCheckoutIntent
+        ? accountScopedKeys.filter(k => !cartScopedKeys.includes(k))
+        : accountScopedKeys;
+      keysToClear.forEach(key => localStorage.removeItem(key));
+      if (!hasActiveCheckoutIntent) {
+        try { sessionStorage.removeItem('aura_checkout_intent_v1'); } catch { /* ignore */ }
+      }
       void offlineDb.clearCachesAndSynced().catch(() => {});
     }
     for (const key of ['aura_auth_user', 'aura_user_data', 'mobile_user']) localStorage.setItem(key, JSON.stringify(user));

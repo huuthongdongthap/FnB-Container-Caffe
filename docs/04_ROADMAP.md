@@ -15,16 +15,16 @@ status: stable
 
 ---
 
-## UAT End-to-End Hardening & Production Rollout — 2026-11-23
+## POS checkout recovery & migration integrity — 2026-12-06
 
-**Status:** Deployed to production (`main` `27a04144`, PRs `#108`–`#146` merged, post-merge CI `45137756849` green).
+**Status:** Implemented and locally verified on `feat/inventory-integrity-wip`; repository rerun after D1 CLI hardening: 637 files/6,511 tests; final Worker-specific suite: 336 files/3,730 tests. Final lint/typecheck/migration lint/build all pass. POS/migration independent re-review: zero remaining confirmed findings; D1 CLI review tracked separately. Not deployed.
 
-- Consolidated 6-flow UAT hardening across orders, tables, shifts, loyalty, KDS, POS, and Playwright smoke specs (`#108`–`#146`), including cancel refunds, voucher ownership checks, table occupancy guards, shift payout/reconciliation actor & tenant boundaries, customer spend query hardening, and pre-existing Playwright spec alignment.
-- **Production rollout (2026-11-23, 0 D1 migrations):**
-  - Cloudflare Worker `aura-space-worker`: deployed `97385200-3bd6-474d-83ee-9965ab819070` (`27a04144`, 100% traffic; rollback baseline `44babe91-1e5f-42fd-b3cb-a6590b0c74fb` / `37e9b80b`).
-  - Cloudflare Pages `fnb-caffe-container` (`https://auraspace.cafe`): deployed `dc5dc3b5-9bb3-4deb-b709-be7dcd978d31` (`27a04144`; rollback baseline `32a30b2e-f0f8-41f7-907e-1fe8f4b5608e` / `37e9b80b`).
-  - Live read-only smoke passed across `/api/health`, `/api/health?ready=1` (D1 latency `24ms`), `/api/version`, `/version.json`, `/api/products`, `/api/tables`, unauthenticated `401` guards, and SPA/static routes.
-- **Remaining operational gates:** Witnessed shop UAT at Aura Café and explicit operator attestation in `refund_tenant_readiness` for `'default'` (currently fail-closed with 0 rows); SaaS commercial secrets (`TENANT_SECRETS_KEY`, dedicated `SAAS_PAYOS_*`) and wildcard DNS (`*.auraspace.cafe`) remain deferred until SaaS activation phase.
+- POS P0: accepted-order/cart separation, per-operator pending PayOS recovery, stable draft idempotency, synchronous checkout/retry/cancel locks, and server-state reconciliation without clearing the next cart.
+- POS validation/receipts: repeated invalid-field focus, delivery validation, and consistent shipping/cashback/minimum PayOS remainder calculations.
+- Migration integrity: real populated SQLite forward/down/forward coverage, dependency/schema-drift guards, preserved rollback constraints and sequences, safe runtime resume and ERPNext text-ID compatibility.
+- D1 operational tooling: explicit mode/database, strict argument rejection, local-only exports without Time Travel, private unique backup directories and exact mode/target SQL-import confirmation implemented locally. Offline command-capture tests are the acceptance boundary; live recovery, scheduling and encrypted artifact retention are not established by this change.
+- **Release blockers:** `npm run verify:gates` remains fail-closed on the historical Worker migration inventory (43 missing down files; conservative hazards on all 26 existing downs) and 6 absent staging environment variables. Guarded SQLite roundtrip tests do not establish whole-history rollback readiness or remote D1 compatibility.
+- **External gates deferred:** Cash-drawer device integration and witnessed shop UAT; remote D1 staging/production migration and deployment require explicit authorization. No commit, push or merge performed.
 
 ---
 

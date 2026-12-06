@@ -2469,58 +2469,16 @@ CREATE INDEX IF NOT EXISTS idx_refund_transfers_payment ON payment_refund_transf
 -- VALUES ('<tenant>', datetime('now'), '<operator-id>', '<immutable evidence reference>');
 -- Never seed readiness from application startup, migration, audit logs, or fixture logic.
 
--- Multi-tenant newsletter and promotional leads capture
-CREATE TABLE IF NOT EXISTS leads (
-  id TEXT PRIMARY KEY,
-  tenant_id TEXT NOT NULL DEFAULT 'default',
-  email TEXT,
-  phone TEXT,
-  source TEXT NOT NULL DEFAULT 'promotions_newsletter',
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-  UNIQUE (tenant_id, email),
-  UNIQUE (tenant_id, phone)
-);
-CREATE INDEX IF NOT EXISTS idx_leads_tenant_created_at
-  ON leads(tenant_id, created_at DESC);
-
--- Append-only immutability triggers for audit_logs and saas_audit_logs (SOC2 CC7.2 / ISO 27001 A.8.15)
-DROP TRIGGER IF EXISTS trg_audit_logs_sync;
-
-CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_update
-BEFORE UPDATE ON audit_logs
-BEGIN
-  SELECT RAISE(ABORT, 'audit_logs is append-only and cannot be updated');
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_delete
-BEFORE DELETE ON audit_logs
-BEGIN
-  SELECT RAISE(ABORT, 'audit_logs is append-only and cannot be deleted');
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_saas_audit_logs_no_update
-BEFORE UPDATE ON saas_audit_logs
-BEGIN
-  SELECT RAISE(ABORT, 'saas_audit_logs is append-only and cannot be updated');
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_saas_audit_logs_no_delete
-BEFORE DELETE ON saas_audit_logs
-BEGIN
-  SELECT RAISE(ABORT, 'saas_audit_logs is append-only and cannot be deleted');
-END;
-
 -- Inventory guards and tenant-scoped idempotency indexes
 CREATE TABLE IF NOT EXISTS inventory_mutation_guards (
   stock_ok INTEGER NOT NULL DEFAULT 1 CONSTRAINT inv_stock_cas_conflict CHECK (stock_ok = 1),
   po_state_ok INTEGER NOT NULL DEFAULT 1 CONSTRAINT inv_po_state_conflict CHECK (po_state_ok = 1)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_order_dedup
-  ON stock_movements(COALESCE(NULLIF(TRIM(tenant_id), ''), 'default'), reference_type, reference_id, ingredient_id, type)
-  WHERE reference_type = 'order' AND reference_id IS NOT NULL AND type = 'consumption';
+  ON stock_movements(tenant_id, reference_type, reference_id, ingredient_id, type)
+  WHERE reference_type = 'order' AND reference_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_receipt_key_uniq
-  ON stock_movements(COALESCE(NULLIF(TRIM(tenant_id), ''), 'default'), receipt_key)
+  ON stock_movements(tenant_id, receipt_key)
   WHERE receipt_key IS NOT NULL AND receipt_key != '';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ingredients_tenant_sku
   ON ingredients(tenant_id, sku);

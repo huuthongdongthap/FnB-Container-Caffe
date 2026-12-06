@@ -11,8 +11,10 @@ import {
   verifyInventoryAccess,
 } from './inventory-auth';
 import {
+  buildPoStateGuardStmt,
   calculateWeightedAverageCost,
   escapeLikePattern,
+  isCasConflictError,
   isSchemaCompatError,
   isUniqueConstraintError,
   runAtomicBatch,
@@ -34,6 +36,17 @@ async function getTableColumns(db: any, tableName: string): Promise<Set<string>>
     return cols;
   } catch {
     return new Set<string>();
+  }
+}
+
+async function hasMutationGuardsTable(db: any): Promise<boolean> {
+  try {
+    const row = (await db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'inventory_mutation_guards'")
+      .first()) as { name?: string } | null;
+    return row?.name === 'inventory_mutation_guards';
+  } catch {
+    return false;
   }
 }
 
@@ -1947,6 +1960,12 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
       return c.json({ success: false, error: 'At least one item must have receivedQuantity > 0' }, 400);
     }
 
+    const smCols = await getTableColumns(db, 'stock_movements');
+    const ingCols = await getTableColumns(db, 'ingredients');
+    const invCols = await getTableColumns(db, 'inventory_items');
+    const itxCols = await getTableColumns(db, 'inventory_transactions');
+    const poCols = await getTableColumns(db, 'purchase_orders');
+
     const allItemsFullyReceived =
       poItems.length > 0
         ? poItems.every((pi) => {
@@ -1960,46 +1979,498 @@ export function registerPurchaseOrderHandlers(app: OpenAPIHono<{ Bindings: Env }
         : true;
     const nextPoStatus = allItemsFullyReceived ? 'received' : 'partially_received';
 
-    if (typeof (db as { batch?: unknown }).batch !== 'function') {
-      throw new Error('Purchase order receipt requires atomic D1 batch support');
-    }
-    const statements = await buildReceiveStatements({
-      db,
-      poId: id,
-      po: existing,
-      tenant: effectiveTenant,
-      nextPoStatus,
-      now,
-      userId: user.id,
-      poItems,
-      lines: resolvedItems
-        .filter((r) => r.receiveQty > 0)
-        .map(({ item, orderedItem, receiveQty, ingredient, usingCanonical, receiptUnitCost, receiptKey }) => ({
-          ingredientId: String(item.ingredientId),
-          receiveQty,
-          unitCost: receiptUnitCost,
-          receiptKey,
-          orderedItem,
-          ingredient,
-          usingCanonical,
-        })),
-    });
-    try {
-      await db.batch(statements);
-    } catch (err) {
-      if (rawReceiptKey && isUniqueConstraintError(err)) {
-        const po = (await db.prepare('SELECT * FROM purchase_orders WHERE id = ?').bind(id).first()) as any;
-        const items = await fetchTenantScopedPoItems(db, id, effectiveTenant);
-        if (po) po.items = items;
-        return c.json({ success: true, data: po, idempotent: true });
+    const buildIngUpdateStmt = (
+      ingredientId: string,
+      receiveQty: number,
+      newCostPerUnit: number,
+      receiptUnitCost: number,
+      hasIngTenantCol: boolean,
+      useSqlWac: boolean
+    ): CanonicalD1Statement => {
+      const costCol = ingCols.size === 0 || ingCols.has('cost_per_unit') ? 'cost_per_unit' : ingCols.has('unit_cost') ? 'unit_cost' : null;
+      let setClause: string;
+      let binds: unknown[];
+      if (costCol && useSqlWac) {
+        setClause =
+          `${costCol} = ROUND((1.0 * ((MAX(0, COALESCE(current_stock, 0)) * MAX(0, COALESCE(${costCol}, 0))) + (? * ?))) / (MAX(0, COALESCE(current_stock, 0)) + ?), 2), ` +
+          'current_stock = COALESCE(current_stock, 0) + ?, updated_at = ?';
+        binds = [receiveQty, receiptUnitCost, receiveQty, receiveQty, now, ingredientId];
+      } else if (costCol) {
+        setClause = `current_stock = COALESCE(current_stock, 0) + ?, ${costCol} = ?, updated_at = ?`;
+        binds = [receiveQty, newCostPerUnit, now, ingredientId];
+      } else {
+        setClause = 'current_stock = COALESCE(current_stock, 0) + ?, updated_at = ?';
+        binds = [receiveQty, now, ingredientId];
       }
-      if (RECEIVE_CONFLICT_ERROR.test(String((err as Error)?.message ?? err))) {
-        return c.json(
-          { success: false, error: 'Concurrent receive conflict: purchase order changed since it was read, reload and retry' },
-          409
+      const useTenantScope = Boolean(effectiveTenant && effectiveTenant !== '*' && (ingCols.size === 0 ? hasIngTenantCol : ingCols.has('tenant_id')));
+      if (useTenantScope) {
+        return db
+          .prepare(`UPDATE ingredients SET ${setClause} WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`)
+          .bind(...binds, effectiveTenant) as unknown as CanonicalD1Statement;
+      }
+      return db.prepare(`UPDATE ingredients SET ${setClause} WHERE id = ?`).bind(...binds) as unknown as CanonicalD1Statement;
+    };
+
+    const buildInvUpdateStmt = (
+      ingredientId: string,
+      receiveQty: number,
+      newCostPerUnit: number,
+      receiptUnitCost: number,
+      useSqlWac: boolean
+    ): CanonicalD1Statement => {
+      const hasCostPerUnit = invCols.size === 0 || invCols.has('cost_per_unit');
+      const hasUnitCost = invCols.has('unit_cost');
+      const priorCostExpr =
+        hasCostPerUnit && hasUnitCost
+          ? 'MAX(0, COALESCE(cost_per_unit, unit_cost, 0))'
+          : hasCostPerUnit
+            ? 'MAX(0, COALESCE(cost_per_unit, 0))'
+            : 'MAX(0, COALESCE(unit_cost, 0))';
+      const sqlWacExpr = `ROUND((1.0 * ((MAX(0, COALESCE(current_stock, 0)) * ${priorCostExpr}) + (? * ?))) / (MAX(0, COALESCE(current_stock, 0)) + ?), 2)`;
+
+      const setParts: string[] = [];
+      const binds: unknown[] = [];
+      if (hasCostPerUnit) {
+        if (useSqlWac) {
+          setParts.push(`cost_per_unit = ${sqlWacExpr}`);
+          binds.push(receiveQty, receiptUnitCost, receiveQty);
+        } else {
+          setParts.push('cost_per_unit = ?');
+          binds.push(newCostPerUnit);
+        }
+      }
+      if (hasUnitCost) {
+        if (useSqlWac) {
+          setParts.push(`unit_cost = ${sqlWacExpr}`);
+          binds.push(receiveQty, receiptUnitCost, receiveQty);
+        } else {
+          setParts.push('unit_cost = ?');
+          binds.push(newCostPerUnit);
+        }
+      }
+      setParts.push('current_stock = COALESCE(current_stock, 0) + ?');
+      binds.push(receiveQty);
+      if (invCols.has('last_restocked_at')) {
+        setParts.push('last_restocked_at = ?');
+        binds.push(now);
+      }
+      setParts.push('updated_at = ?');
+      binds.push(now, ingredientId);
+      const useTenantScope = Boolean(effectiveTenant && effectiveTenant !== '*' && (invCols.size === 0 || invCols.has('tenant_id')));
+      if (useTenantScope) {
+        return db
+          .prepare(`UPDATE inventory_items SET ${setParts.join(', ')} WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`)
+          .bind(...binds, effectiveTenant) as unknown as CanonicalD1Statement;
+      }
+      return db.prepare(`UPDATE inventory_items SET ${setParts.join(', ')} WHERE id = ?`).bind(...binds) as unknown as CanonicalD1Statement;
+    };
+
+    const buildSmInsertStmt = (
+      movId: string,
+      ingredientId: string,
+      receiveQty: number,
+      receiptUnitCost: number,
+      receiptKey: string | null
+    ): CanonicalD1Statement => {
+      const baseCols: Array<[string, unknown]> = [
+        ['id', movId],
+        ['ingredient_id', ingredientId],
+        ['type', 'purchase_receipt'],
+        ['quantity', receiveQty],
+        ['reference_id', id],
+        ['reference_type', 'purchase_order'],
+        ['notes', `Received from PO ${id}`],
+        ['created_by', user.id],
+        ['created_at', now],
+      ];
+      if (smCols.size === 0 || smCols.has('tenant_id')) {
+        baseCols.push(['tenant_id', effectiveTenant || 'default']);
+      }
+      if (smCols.has('unit_cost')) {
+        baseCols.push(['unit_cost', receiptUnitCost]);
+      }
+      if (smCols.has('receipt_key')) {
+        baseCols.push(['receipt_key', receiptKey]);
+      }
+      const cols = baseCols.map(([col]) => col);
+      const placeholders = cols.map(() => '?').join(', ');
+      const vals = baseCols.map(([, v]) => v);
+      return db
+        .prepare(`INSERT INTO stock_movements (${cols.join(', ')}) VALUES (${placeholders})`)
+        .bind(...vals) as unknown as CanonicalD1Statement;
+    };
+
+    const buildItxInsertStmt = (
+      movId: string,
+      ingredientId: string,
+      receiveQty: number,
+      canonicalOnly: boolean
+    ): CanonicalD1Statement => {
+      const hasTenant = itxCols.size === 0 || itxCols.has('tenant_id');
+      if (canonicalOnly) {
+        if (hasTenant) {
+          return db
+            .prepare(
+              `INSERT INTO inventory_transactions (
+                id, item_id, type, quantity, reference_type, reference_id, notes, tenant_id, created_at
+              ) VALUES (?, ?, 'in', ?, 'purchase', ?, ?, ?, ?)`
+            )
+            .bind(movId, ingredientId, receiveQty, id, `Received from PO ${id}`, effectiveTenant || 'default', now) as unknown as CanonicalD1Statement;
+        }
+        return db
+          .prepare(
+            `INSERT INTO inventory_transactions (
+              id, item_id, type, quantity, reference_type, reference_id, notes, created_at
+            ) VALUES (?, ?, 'in', ?, 'purchase', ?, ?, ?)`
+          )
+          .bind(movId, ingredientId, receiveQty, id, `Received from PO ${id}`, now) as unknown as CanonicalD1Statement;
+      }
+      if (hasTenant) {
+        return db
+          .prepare(
+            `INSERT OR IGNORE INTO inventory_transactions (
+              id, item_id, type, quantity, reference_type, reference_id, notes, tenant_id, created_at
+            )
+            SELECT ?, ?, 'in', ?, 'purchase', ?, ?, ?, ?
+            WHERE EXISTS (SELECT 1 FROM inventory_items WHERE id = ?)`
+          )
+          .bind(movId, ingredientId, receiveQty, id, `Received from PO ${id}`, effectiveTenant || 'default', now, ingredientId) as unknown as CanonicalD1Statement;
+      }
+      return db
+        .prepare(
+          `INSERT OR IGNORE INTO inventory_transactions (
+            id, item_id, type, quantity, reference_type, reference_id, notes, created_at
+          )
+          SELECT ?, ?, 'in', ?, 'purchase', ?, ?, ?
+          WHERE EXISTS (SELECT 1 FROM inventory_items WHERE id = ?)`
+        )
+        .bind(movId, ingredientId, receiveQty, id, `Received from PO ${id}`, now, ingredientId) as unknown as CanonicalD1Statement;
+    };
+
+    const useAtomicGuards = await hasMutationGuardsTable(db);
+
+    if (useAtomicGuards) {
+      const batchStmts: CanonicalD1Statement[] = [];
+      const poHasTenant = poCols.size === 0 || poCols.has('tenant_id');
+
+      for (const entry of resolvedItems) {
+        const { item, orderedItem, receiveQty, ingredient, usingCanonical, receiptUnitCost, newCostPerUnit, receiptKey } = entry;
+        if (receiveQty <= 0) continue;
+        const movId = `mov_${crypto.randomUUID()}`;
+        const hasIngTenantCol = Boolean(ingredient && typeof ingredient === 'object' && 'tenant_id' in ingredient);
+        const poItemId = orderedItem?.id ? String(orderedItem.id) : undefined;
+
+        if (poItemId) {
+          batchStmts.push(
+            db
+              .prepare(
+                'UPDATE purchase_order_items SET received_quantity = COALESCE(received_quantity, 0) + ? WHERE id = ? AND purchase_order_id = ? AND (quantity IS NULL OR COALESCE(received_quantity, 0) + ? <= quantity)'
+              )
+              .bind(receiveQty, poItemId, id, receiveQty) as unknown as CanonicalD1Statement
+          );
+          batchStmts.push(buildPoStateGuardStmt(db as unknown as CanonicalD1Database));
+        } else if (poHasScheduledItemsTable) {
+          batchStmts.push(
+            db
+              .prepare(
+                'UPDATE purchase_order_items SET received_quantity = COALESCE(received_quantity, 0) + ? WHERE purchase_order_id = ? AND ingredient_id = ? AND (quantity IS NULL OR COALESCE(received_quantity, 0) + ? <= quantity)'
+              )
+              .bind(receiveQty, id, item.ingredientId, receiveQty) as unknown as CanonicalD1Statement
+          );
+          batchStmts.push(buildPoStateGuardStmt(db as unknown as CanonicalD1Database));
+        }
+
+        if (!usingCanonical) {
+          batchStmts.push(buildIngUpdateStmt(item.ingredientId, receiveQty, newCostPerUnit, receiptUnitCost, hasIngTenantCol, true));
+          batchStmts.push(buildSmInsertStmt(movId, item.ingredientId, receiveQty, receiptUnitCost, receiptKey));
+          if (invCols.size > 0) {
+            batchStmts.push(buildInvUpdateStmt(item.ingredientId, receiveQty, newCostPerUnit, receiptUnitCost, true));
+          }
+          if (itxCols.size > 0) {
+            batchStmts.push(buildItxInsertStmt(movId, item.ingredientId, receiveQty, false));
+          }
+        } else {
+          batchStmts.push(buildInvUpdateStmt(item.ingredientId, receiveQty, newCostPerUnit, receiptUnitCost, true));
+          batchStmts.push(buildItxInsertStmt(movId, item.ingredientId, receiveQty, true));
+        }
+      }
+
+      // Compute final PO status in SQL after line item increments so concurrent partial receipts
+      // transition accurately to 'received' once all ordered quantities are fulfilled.
+      const statusExpr = poHasScheduledItemsTable
+        ? `CASE WHEN NOT EXISTS (
+            SELECT 1 FROM purchase_order_items
+            WHERE purchase_order_id = ?
+              AND quantity IS NOT NULL
+              AND quantity > 0
+              AND COALESCE(received_quantity, 0) < quantity
+          ) THEN 'received' ELSE 'partially_received' END`
+        : '?';
+      const statusBinds: unknown[] = poHasScheduledItemsTable ? [id, now, id] : [nextPoStatus, now, id];
+      if (effectiveTenant && effectiveTenant !== '*' && poHasTenant) {
+        batchStmts.push(
+          db
+            .prepare(
+              `UPDATE purchase_orders SET status = ${statusExpr}, updated_at = ? WHERE id = ? AND status NOT IN ('draft', 'received', 'cancelled') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+            )
+            .bind(...statusBinds, effectiveTenant) as unknown as CanonicalD1Statement
+        );
+      } else {
+        batchStmts.push(
+          db
+            .prepare(
+              `UPDATE purchase_orders SET status = ${statusExpr}, updated_at = ? WHERE id = ? AND status NOT IN ('draft', 'received', 'cancelled')`
+            )
+            .bind(...statusBinds) as unknown as CanonicalD1Statement
         );
       }
-      throw err;
+      batchStmts.push(buildPoStateGuardStmt(db as unknown as CanonicalD1Database));
+
+      try {
+        await runAtomicBatch(db as unknown as CanonicalD1Database, batchStmts);
+      } catch (err) {
+        if (rawReceiptKey && isUniqueConstraintError(err)) {
+          const po = (await db.prepare('SELECT * FROM purchase_orders WHERE id = ?').bind(id).first()) as any;
+          const items = await fetchTenantScopedPoItems(db, id, effectiveTenant);
+          if (po) po.items = items;
+          return c.json({ success: true, data: po, idempotent: true });
+        }
+        if (isCasConflictError(err)) {
+          return c.json({ success: false, error: 'Concurrent receive conflict or purchase order already received' }, 409);
+        }
+        throw err;
+      }
+    } else {
+      const appliedUpdates: Array<{
+        poItemId?: string;
+        ingredientId: string;
+        receiveQty: number;
+        prevCost: number;
+        movId: string;
+        usingCanonical: boolean;
+      }> = [];
+
+      const rollbackAppliedUpdates = async () => {
+        for (const applied of [...appliedUpdates].reverse()) {
+          if (applied.poItemId) {
+            await db
+              .prepare('UPDATE purchase_order_items SET received_quantity = MAX(0, COALESCE(received_quantity, 0) - ?) WHERE id = ?')
+              .bind(applied.receiveQty, applied.poItemId)
+              .run()
+              .catch(() => null);
+          } else {
+            await db
+              .prepare('UPDATE purchase_order_items SET received_quantity = MAX(0, COALESCE(received_quantity, 0) - ?) WHERE purchase_order_id = ? AND ingredient_id = ?')
+              .bind(applied.receiveQty, id, applied.ingredientId)
+              .run()
+              .catch(() => null);
+          }
+          if (!applied.usingCanonical) {
+            const costResetCol = ingCols.size === 0 || ingCols.has('cost_per_unit') ? 'cost_per_unit' : ingCols.has('unit_cost') ? 'unit_cost' : null;
+            const ingRollbackSet = costResetCol
+              ? `current_stock = MAX(0, COALESCE(current_stock, 0) - ?), ${costResetCol} = ?, updated_at = ?`
+              : 'current_stock = MAX(0, COALESCE(current_stock, 0) - ?), updated_at = ?';
+            const ingRollbackBinds = costResetCol
+              ? [applied.receiveQty, applied.prevCost, now, applied.ingredientId]
+              : [applied.receiveQty, now, applied.ingredientId];
+            if (effectiveTenant && effectiveTenant !== '*') {
+              await db
+                .prepare(`UPDATE ingredients SET ${ingRollbackSet} WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`)
+                .bind(...ingRollbackBinds, effectiveTenant)
+                .run()
+                .catch(() => {
+                  if (effectiveTenant !== 'default') return null;
+                  return db
+                    .prepare(`UPDATE ingredients SET ${ingRollbackSet} WHERE id = ?`)
+                    .bind(...ingRollbackBinds)
+                    .run()
+                    .catch(() => null);
+                });
+            } else {
+              await db
+                .prepare(`UPDATE ingredients SET ${ingRollbackSet} WHERE id = ?`)
+                .bind(...ingRollbackBinds)
+                .run()
+                .catch(() => null);
+            }
+            await db.prepare('DELETE FROM stock_movements WHERE id = ?').bind(applied.movId).run().catch(() => null);
+          }
+          const invCostResetCol = invCols.size === 0 || invCols.has('cost_per_unit') ? 'cost_per_unit' : invCols.has('unit_cost') ? 'unit_cost' : null;
+          const invRollbackSet = invCostResetCol
+            ? `current_stock = MAX(0, COALESCE(current_stock, 0) - ?), ${invCostResetCol} = ?, updated_at = ?`
+            : 'current_stock = MAX(0, COALESCE(current_stock, 0) - ?), updated_at = ?';
+          const invRollbackBinds = invCostResetCol
+            ? [applied.receiveQty, applied.prevCost, now, applied.ingredientId]
+            : [applied.receiveQty, now, applied.ingredientId];
+          if (effectiveTenant && effectiveTenant !== '*') {
+            await db
+              .prepare(`UPDATE inventory_items SET ${invRollbackSet} WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`)
+              .bind(...invRollbackBinds, effectiveTenant)
+              .run()
+              .catch(() => {
+                if (effectiveTenant !== 'default') return null;
+                return db
+                  .prepare(`UPDATE inventory_items SET ${invRollbackSet} WHERE id = ?`)
+                  .bind(...invRollbackBinds)
+                  .run()
+                  .catch(() => null);
+              });
+          } else {
+            await db
+              .prepare(`UPDATE inventory_items SET ${invRollbackSet} WHERE id = ?`)
+              .bind(...invRollbackBinds)
+              .run()
+              .catch(() => null);
+          }
+          await db.prepare('DELETE FROM inventory_transactions WHERE id = ?').bind(applied.movId).run().catch(() => null);
+        }
+      };
+
+      for (const { item, orderedItem, receiveQty, ingredient, usingCanonical, prevCost, receiptUnitCost, newCostPerUnit, receiptKey } of resolvedItems) {
+        if (receiveQty <= 0) continue;
+        const movId = `mov_${crypto.randomUUID()}`;
+        const hasIngTenantCol = Boolean(ingredient && typeof ingredient === 'object' && 'tenant_id' in ingredient);
+        const poItemId = orderedItem?.id ? String(orderedItem.id) : undefined;
+        let itemUpdate: any = null;
+        if (poItemId) {
+          itemUpdate = await db
+            .prepare('UPDATE purchase_order_items SET received_quantity = COALESCE(received_quantity, 0) + ? WHERE id = ? AND purchase_order_id = ? AND (quantity IS NULL OR COALESCE(received_quantity, 0) + ? <= quantity)')
+            .bind(receiveQty, poItemId, id, receiveQty)
+            .run()
+            .catch((err: unknown) => {
+              if (effectiveTenant !== 'default') throw err;
+              return db
+                .prepare('UPDATE purchase_order_items SET received_quantity = COALESCE(received_quantity, 0) + ? WHERE id = ? AND (quantity IS NULL OR COALESCE(received_quantity, 0) + ? <= quantity)')
+                .bind(receiveQty, poItemId, receiveQty)
+                .run()
+                .catch(() =>
+                  db
+                    .prepare('UPDATE purchase_order_items SET received_quantity = COALESCE(received_quantity, 0) + ? WHERE purchase_order_id = ? AND ingredient_id = ? AND COALESCE(received_quantity, 0) + ? <= quantity')
+                    .bind(receiveQty, id, item.ingredientId, receiveQty)
+                    .run()
+                    .catch(() => null)
+                );
+            });
+        } else {
+          itemUpdate = await db
+            .prepare('UPDATE purchase_order_items SET received_quantity = COALESCE(received_quantity, 0) + ? WHERE purchase_order_id = ? AND ingredient_id = ? AND (quantity IS NULL OR COALESCE(received_quantity, 0) + ? <= quantity)')
+            .bind(receiveQty, id, item.ingredientId, receiveQty)
+            .run()
+            .catch((err: unknown) => {
+              if (effectiveTenant !== 'default') throw err;
+              return db
+                .prepare('UPDATE purchase_order_items SET received_quantity = COALESCE(received_quantity, 0) + ? WHERE purchase_order_id = ? AND ingredient_id = ? AND COALESCE(received_quantity, 0) + ? <= quantity')
+                .bind(receiveQty, id, item.ingredientId, receiveQty)
+                .run()
+                .catch(() => null);
+            });
+        }
+        if (itemUpdate?.meta && typeof itemUpdate.meta.changes === 'number' && itemUpdate.meta.changes === 0) {
+          await rollbackAppliedUpdates();
+          return c.json({ success: false, error: `Concurrent receive conflict or over-receive for ingredient ${item.ingredientId}` }, 409);
+        }
+
+        if (!usingCanonical) {
+          try {
+            await buildIngUpdateStmt(item.ingredientId, receiveQty, newCostPerUnit, receiptUnitCost, hasIngTenantCol, false).run?.();
+          } catch (err) {
+            if (effectiveTenant !== 'default' || !isSchemaCompatError(err)) throw err;
+            await db
+              .prepare('UPDATE ingredients SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ?')
+              .bind(receiveQty, now, item.ingredientId)
+              .run();
+          }
+
+          try {
+            await buildSmInsertStmt(movId, item.ingredientId, receiveQty, receiptUnitCost, receiptKey).run?.();
+          } catch (err) {
+            if (rawReceiptKey && isUniqueConstraintError(err)) {
+              await rollbackAppliedUpdates();
+              const po = (await db.prepare('SELECT * FROM purchase_orders WHERE id = ?').bind(id).first()) as any;
+              const items = await fetchTenantScopedPoItems(db, id, effectiveTenant);
+              if (po) po.items = items;
+              return c.json({ success: true, data: po, idempotent: true });
+            }
+            if (!isSchemaCompatError(err) || effectiveTenant !== 'default') throw err;
+            await db
+              .prepare(
+                `INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_by, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              )
+              .bind(movId, item.ingredientId, 'purchase_receipt', receiveQty, id, 'purchase_order', `Received from PO ${id}`, user.id, now)
+              .run();
+          }
+
+          await buildInvUpdateStmt(item.ingredientId, receiveQty, newCostPerUnit, receiptUnitCost, false).run?.().catch((err: unknown) => {
+            if (!isSchemaCompatError(err)) throw err;
+          });
+          await buildItxInsertStmt(movId, item.ingredientId, receiveQty, false).run?.().catch((err: unknown) => {
+            if (!isSchemaCompatError(err)) throw err;
+          });
+        } else {
+          try {
+            await buildInvUpdateStmt(item.ingredientId, receiveQty, newCostPerUnit, receiptUnitCost, false).run?.();
+          } catch (err) {
+            if (effectiveTenant !== 'default' || !isSchemaCompatError(err)) throw err;
+            await db
+              .prepare('UPDATE inventory_items SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ?')
+              .bind(receiveQty, now, item.ingredientId)
+              .run();
+          }
+          try {
+            await buildItxInsertStmt(movId, item.ingredientId, receiveQty, true).run?.();
+          } catch (err) {
+            if (effectiveTenant !== 'default' || !isSchemaCompatError(err)) throw err;
+            await db
+              .prepare(
+                `INSERT INTO inventory_transactions (id, item_id, type, quantity, reference_type, reference_id, notes, created_at)
+                 VALUES (?, ?, 'in', ?, 'purchase', ?, ?, ?)`
+              )
+              .bind(movId, item.ingredientId, receiveQty, id, `Received from PO ${id}`, now)
+              .run();
+          }
+        }
+
+        appliedUpdates.push({
+          poItemId,
+          ingredientId: String(item.ingredientId),
+          receiveQty,
+          prevCost,
+          movId,
+          usingCanonical,
+        });
+      }
+
+      let casRes: any;
+      if (effectiveTenant && effectiveTenant !== '*') {
+        try {
+          casRes = await db
+            .prepare(
+              "UPDATE purchase_orders SET status = ?, updated_at = ? WHERE id = ? AND status NOT IN ('draft', 'received', 'cancelled') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+            )
+            .bind(nextPoStatus, now, id, effectiveTenant)
+            .run();
+        } catch (err) {
+          if (effectiveTenant !== 'default') throw err;
+          casRes = await db
+            .prepare(
+              "UPDATE purchase_orders SET status = ?, updated_at = ? WHERE id = ? AND status NOT IN ('draft', 'received', 'cancelled')"
+            )
+            .bind(nextPoStatus, now, id)
+            .run();
+        }
+      } else {
+        casRes = await db
+          .prepare(
+            "UPDATE purchase_orders SET status = ?, updated_at = ? WHERE id = ? AND status NOT IN ('draft', 'received', 'cancelled')"
+          )
+          .bind(nextPoStatus, now, id)
+          .run();
+      }
+      if (casRes && casRes.meta && typeof casRes.meta.changes === 'number' && casRes.meta.changes === 0) {
+        await rollbackAppliedUpdates();
+        return c.json({ success: false, error: 'Purchase order already received' }, 409);
+      }
     }
 
     await writePoAuditLog(db, user.id, 'purchase_order_receive', id, JSON.stringify({ ...body, tenant_id: effectiveTenant }), now, effectiveTenant);

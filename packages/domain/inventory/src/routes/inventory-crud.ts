@@ -618,31 +618,6 @@ export function inventoryCRUD(app: Hono<AppContext>) {
       }
     }
 
-    // Best-effort mirror to canonical `ingredients` table to avoid split-brain with /admin/inventory & BOM
-    try {
-      await db
-        .prepare(
-          `INSERT OR IGNORE INTO ingredients
-           (id, sku, name, category, unit, current_stock, min_stock, max_stock, cost_per_unit, is_active, tenant_id, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, datetime('now'), datetime('now'))`
-        )
-        .bind(
-          id,
-          input.sku,
-          input.name,
-          input.category,
-          input.unit,
-          input.current_stock,
-          input.min_stock,
-          input.max_stock,
-          input.cost_per_unit,
-          tenantId
-        )
-        .run();
-    } catch {
-      // Optional table/columns in partial test mocks
-    }
-
     return c.json({ success: true, data: { id, ...input } }, 201);
   });
 
@@ -809,6 +784,64 @@ export function inventoryCRUD(app: Hono<AppContext>) {
         }
       }
     }
+    if (ingSets.length > 0) {
+      ingSets.push('updated_at = ?');
+      ingParams.push(now, id);
+    }
+
+    const buildPutStmts = (withTenant: boolean, withCanonical: boolean): CanonicalD1Statement[] => {
+      const stmts: CanonicalD1Statement[] = [];
+      if (withTenant) {
+        stmts.push(
+          db
+            .prepare(
+              `UPDATE inventory_items SET ${sets.join(', ')} WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+            )
+            .bind(...params, effectiveRowTenant) as unknown as CanonicalD1Statement
+        );
+      } else {
+        stmts.push(
+          db.prepare(`UPDATE inventory_items SET ${sets.join(', ')} WHERE id = ?`).bind(...params) as unknown as CanonicalD1Statement
+        );
+      }
+      if (withCanonical && ingSets.length > 0) {
+        if (withTenant) {
+          stmts.push(
+            db
+              .prepare(
+                `UPDATE ingredients SET ${ingSets.join(', ')} WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+              )
+              .bind(...ingParams, effectiveRowTenant) as unknown as CanonicalD1Statement
+          );
+        } else {
+          stmts.push(
+            db.prepare(`UPDATE ingredients SET ${ingSets.join(', ')} WHERE id = ?`).bind(...ingParams) as unknown as CanonicalD1Statement
+          );
+        }
+      }
+      return stmts;
+    };
+
+    const putAttempts: Array<{ withTenant: boolean; withCanonical: boolean }> = [
+      { withTenant: true, withCanonical: true },
+      { withTenant: true, withCanonical: false },
+    ];
+    if (effectiveRowTenant === 'default') {
+      putAttempts.push({ withTenant: false, withCanonical: false });
+    }
+    for (let i = 0; i < putAttempts.length; i++) {
+      try {
+        await runAtomicBatch(
+          db as unknown as CanonicalD1Database,
+          buildPutStmts(putAttempts[i].withTenant, putAttempts[i].withCanonical)
+        );
+        break;
+      } catch (err) {
+        if (!isSchemaCompatError(err) || i === putAttempts.length - 1) {
+          throw err;
+        }
+      }
+    }
 
     return c.json({ success: true, data: { id, ...input } });
   });
@@ -904,31 +937,6 @@ export function inventoryCRUD(app: Hono<AppContext>) {
       } catch (err) {
         if (!isSchemaCompatError(err) || i === deleteAttempts.length - 1) {
           throw err;
-        }
-      }
-    }
-
-    // Best-effort mirror soft-delete to canonical ingredients table
-    const hasMirroredIngredient = await db
-      .prepare('SELECT id FROM ingredients WHERE id = ? LIMIT 1')
-      .bind(id)
-      .first<Record<string, unknown>>()
-      .catch(() => null);
-    if (hasMirroredIngredient) {
-      try {
-        await db
-          .prepare(
-            "UPDATE ingredients SET is_active = 0, updated_at = datetime('now') WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-          )
-          .bind(id, effectiveRowTenant)
-          .run();
-      } catch {
-        if (effectiveRowTenant === 'default') {
-          await db
-            .prepare("UPDATE ingredients SET is_active = 0, updated_at = datetime('now') WHERE id = ?")
-            .bind(id)
-            .run()
-            .catch(() => undefined);
         }
       }
     }
