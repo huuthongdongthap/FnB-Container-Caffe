@@ -15,6 +15,19 @@ status: stable
 
 ---
 
+## POS checkout recovery & migration integrity — 2026-12-06
+
+**Status:** Implemented and locally verified on `feat/inventory-integrity-wip`; repository rerun after D1 CLI hardening: 637 files/6,511 tests; final Worker-specific suite: 336 files/3,730 tests. Final lint/typecheck/migration lint/build all pass. POS/migration independent re-review: zero remaining confirmed findings; D1 CLI review tracked separately. Not deployed.
+
+- POS P0: accepted-order/cart separation, per-operator pending PayOS recovery, stable draft idempotency, synchronous checkout/retry/cancel locks, and server-state reconciliation without clearing the next cart.
+- POS validation/receipts: repeated invalid-field focus, delivery validation, and consistent shipping/cashback/minimum PayOS remainder calculations.
+- Migration integrity: real populated SQLite forward/down/forward coverage, dependency/schema-drift guards, preserved rollback constraints and sequences, safe runtime resume and ERPNext text-ID compatibility.
+- D1 operational tooling: explicit mode/database, strict argument rejection, local-only exports without Time Travel, private unique backup directories and exact mode/target SQL-import confirmation implemented locally. Offline command-capture tests are the acceptance boundary; live recovery, scheduling and encrypted artifact retention are not established by this change.
+- **Release blockers:** `npm run verify:gates` remains fail-closed on the historical Worker migration inventory (43 missing down files; conservative hazards on all 26 existing downs) and 6 absent staging environment variables. Guarded SQLite roundtrip tests do not establish whole-history rollback readiness or remote D1 compatibility.
+- **External gates deferred:** Cash-drawer device integration and witnessed shop UAT; remote D1 staging/production migration and deployment require explicit authorization. No commit, push or merge performed.
+
+---
+
 ## Financial integrity & issues remediation — 2026-11-22
 
 **Status:** Deployed to production (`main` `37e9b80b`, PR `#106` merged, PRs `#103`/`#105` closed, issues `#79`, `#82`, `#90`–`#102` closed, post-merge CI `44981478525` green).

@@ -58,23 +58,8 @@ BEGIN
   UPDATE subscriptions SET next_billing_date = NEW.current_period_end WHERE id = NEW.id;
 END;
 
-ALTER TABLE stock_movements ADD COLUMN unit_cost REAL DEFAULT 0;
-ALTER TABLE stock_movements ADD COLUMN receipt_key TEXT;
-CREATE TABLE IF NOT EXISTS inventory_mutation_guards (
-  stock_ok INTEGER NOT NULL DEFAULT 1 CONSTRAINT inv_stock_cas_conflict CHECK (stock_ok = 1),
-  po_state_ok INTEGER NOT NULL DEFAULT 1 CONSTRAINT inv_po_state_conflict CHECK (po_state_ok = 1)
-);
-
--- Colliding existing business keys abort the transaction; never rename live data.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_order_dedup
-  ON stock_movements(COALESCE(NULLIF(TRIM(tenant_id), ''), 'default'), reference_type, reference_id, ingredient_id, type)
-  WHERE reference_type = 'order' AND reference_id IS NOT NULL AND type = 'consumption';
-CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_receipt_key_uniq
-  ON stock_movements(COALESCE(NULLIF(TRIM(tenant_id), ''), 'default'), receipt_key)
-  WHERE receipt_key IS NOT NULL AND receipt_key != '';
-CREATE UNIQUE INDEX IF NOT EXISTS idx_ingredients_tenant_sku ON ingredients(tenant_id, sku);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_items_tenant_sku ON inventory_items(tenant_id, sku);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_po_tenant_number ON purchase_orders(tenant_id, po_number);
+-- Inventory columns, guards and indexes are owned by 20261123_01.
+-- Do not re-add, shadow with different expressions, or remove them on rollback.
 
 CREATE TABLE IF NOT EXISTS customer_favorites (
   tenant_id TEXT NOT NULL DEFAULT 'default',

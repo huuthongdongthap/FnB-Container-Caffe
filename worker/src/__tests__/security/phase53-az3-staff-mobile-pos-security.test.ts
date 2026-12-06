@@ -435,8 +435,9 @@ describe('Staff Tips Ledger, OpenAPI Staff Management, Mobile Device Auth & Mobi
       expect(insertedUserTenant).toBe('store-a');
     });
 
-    it('scopes fallback UPDATE audit_logs by auditId in writeStaffAuditLog and blocks unscoped fallback for non-default tenants', async () => {
+    it.each(['default', 'store-a'])('confines legacy staff audit fallback to default tenant (%s)', async (tenantId) => {
       const executedStatements: Array<{ sql: string; args: unknown[] }> = [];
+      const attemptedAuditInserts: Array<{ sql: string; args: unknown[] }> = [];
 
       const db = {
         prepare(sql: string) {
@@ -453,14 +454,15 @@ describe('Staff Tips Ledger, OpenAPI Staff Management, Mobile Device Auth & Mobi
                       role: 'waiter',
                       is_active: 1,
                       auth_version: 1,
-                      tenant_id: 'default',
+                      tenant_id: tenantId,
                       created_at: '2026-11-01T00:00:00Z',
                     };
                   }
                   return null;
                 },
                 async run() {
-                  // Simulate legacy schema where INSERT INTO audit_logs (..., tenant_id, ...) fails
+                  // Legacy schemas cannot store an explicit tenant column.
+                  if (sql.includes('INSERT INTO audit_logs')) attemptedAuditInserts.push({ sql, args });
                   if (sql.includes('INSERT INTO audit_logs') && sql.includes('tenant_id')) {
                     throw new Error('table audit_logs has no column named tenant_id');
                   }
@@ -475,8 +477,8 @@ describe('Staff Tips Ledger, OpenAPI Staff Management, Mobile Device Auth & Mobi
 
       const app = new OpenAPIHono<{ Bindings: Env }>();
       app.use('*', async (c, next) => {
-        c.set('user' as never, { id: 'owner-def', role: 'owner', tenantId: 'default' } as never);
-        c.set('tenantId' as never, 'default' as never);
+        c.set('user' as never, { id: 'owner-def', role: 'owner', tenantId } as never);
+        c.set('tenantId' as never, tenantId as never);
         await next();
       });
       registerStaffHandlers(app);
@@ -492,10 +494,22 @@ describe('Staff Tips Ledger, OpenAPI Staff Management, Mobile Device Auth & Mobi
       );
       expect(patchRes.status).toBe(200);
 
+      expect(attemptedAuditInserts).toHaveLength(tenantId === 'default' ? 3 : 2);
       const fallbackAuditInsert = executedStatements.find(s => s.sql.includes('INSERT INTO audit_logs'));
-      expect(fallbackAuditInsert).toBeDefined();
-      const generatedAuditId = fallbackAuditInsert!.args[0];
-      expect(typeof generatedAuditId).toBe('string');
+      if (tenantId === 'default') {
+        expect(fallbackAuditInsert).toBeDefined();
+        expect(fallbackAuditInsert!.args[0]).toEqual(expect.stringMatching(/^audit_/));
+        expect(JSON.parse(String(fallbackAuditInsert!.args[5]))).toMatchObject({ tenant_id: 'default' });
+        expect(fallbackAuditInsert!.sql).not.toMatch(/\btenant_id\b/);
+      } else {
+        expect(fallbackAuditInsert).toBeUndefined();
+        for (const statement of attemptedAuditInserts) {
+          expect(statement.sql).toMatch(/\btenant_id\b/);
+          expect(statement.args).toContain(tenantId);
+        }
+      }
+      // A missing tenant column cannot be repaired by an unscoped UPDATE.
+      expect(executedStatements.some(s => /UPDATE audit_logs/i.test(s.sql))).toBe(false);
     });
   });
 

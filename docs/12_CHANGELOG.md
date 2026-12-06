@@ -4,6 +4,16 @@ Tất cả các thay đổi đáng kể của dự án F&B Caffe Container đư�
 
 ## [Unreleased]
 
+### POS checkout recovery & migration integrity — local branch (2026-12-06)
+
+- **fix(pos, high)** — Separate accepted orders from payment-link creation. Consume the accepted cart once, persist only tenant/operator-scoped opaque order references and draft hashes, and reuse the order-create `Idempotency-Key` after uncertain network outcomes. Missing WebCrypto blocks submission instead of sending an unprotected order.
+- **fix(pos-payment)** — Restore and reconcile pending PayOS orders on mount, focus and polling even with the QR dialog minimized. Shared recovery publishes late acceptance and preserves submission locks across same-operator session refreshes even without browser storage. Link retry/cancellation share a synchronous lock; paid, terminal and missing orders clear recovery state without erasing the next cart or customer. Stale responses after settlement or a session change cannot reopen QR.
+- **fix(pos-validation)** — Repeated delivery validation refocuses the first invalid field; checkout locks prevent duplicate submissions. Receipt shipping, service fee and cashback use the same checkout calculation, including the PayOS minimum remainder.
+- **fix(migrations, high)** — Guard catalog/integration rebuilds and rollbacks against schema drift, unknown dependencies, incompatible legacy keys and row loss. Preserve populated child rows, exact rollback metadata and allocator high-water marks; generate text IDs for new ERPNext mappings. Runtime rollback retains append-only audit enforcement, inventory-owned schema and customer-facing table data. See `runbook-d1-backup-restore.md` for explicit rollback boundaries.
+- **fix(migration-tools)** — Mask SQL literals/comments when identifying executable DDL, reject ambiguous single-quoted schema identifiers, and validate checksum-pinned runtime trigger definitions before preparing residual resume SQL. ERPNext accounting accepts both legacy numeric and new text mapping IDs and keeps successful scoped misses tenant-scoped.
+- **fix(d1-tools, high)** — Require explicit mode/database and reject ambiguous CLI arguments before Wrangler. Local backups never call Time Travel; exports use unique private directories and remote bookmark JSON is validated. SQL imports require exact mode/target confirmation, pin config/state and preserve invocation failures. Offline CLI tests validate routing only; remote recovery remains unverified.
+- **Release boundary:** Local changes only. Remote D1 migrations, production deployment, commit, push and merge have not been performed. Cash-drawer hardware wiring remains outside this change.
+
 ### POS currency display consistency & safe explicit D1 migration resume (2026-11-22)
 
 - **fix(pos)** — Format POS amounts consistently as VND, including empty-cart totals and amounts below 1,000; remove amount-based switching to USD (`src/components/stitch/StitchPOSNew-types.ts`). Display-only correction; checkout calculations remain unchanged.

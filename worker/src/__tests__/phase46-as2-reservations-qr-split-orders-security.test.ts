@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Hono } from 'hono';
 import { reservationsRouter } from '@aura/domain-reservation';
 import {
@@ -257,6 +257,11 @@ function createReservationApp() {
 }
 
 describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split Orders Security', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-05T03:00:00Z'));
+  });
+  afterEach(() => vi.useRealTimers());
   describe('1. Reservation & Table Availability Inactive/Maintenance Filtering', () => {
     it('excludes Maintenance and OutOfOrder tables from GET /api/reservations/availability and rejects booking them in POST /api/reservations', async () => {
       const state = createStatefulMockDb({

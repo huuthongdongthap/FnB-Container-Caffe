@@ -116,6 +116,12 @@ export interface StitchPOSNewProps {
   cartResetKey?: number;
   /** Whether "Complete Order" is in flight (shows loading state beside the button) */
   isCompleting?: boolean;
+  /** Delivery validation errors keyed by field */
+  deliveryErrors?: { address?: string; name?: string; phone?: string };
+  /** First invalid delivery field to focus */
+  firstInvalidField?: 'address' | 'name' | 'phone' | null;
+  /** Incremented for every invalid submission, even when the first field is unchanged. */
+  invalidFocusSeq?: number;
 }
 
 /* ─── Helpers & Constants ───────────────────────────────────────────── */

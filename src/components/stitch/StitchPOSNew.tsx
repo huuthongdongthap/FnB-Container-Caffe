@@ -10,7 +10,7 @@
  */
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Loader2, AlertCircle } from 'lucide-react';
 
@@ -67,6 +67,9 @@ export function StitchPOSNew({
   onEndShift,
   cartResetKey = 0,
   isCompleting = false,
+  deliveryErrors,
+  firstInvalidField,
+  invalidFocusSeq,
 }: Readonly<StitchPOSNewProps>) {
   const { t } = useTranslation();
   const [searchQuery, setSearchQuery] = useState('');
@@ -74,6 +77,9 @@ export function StitchPOSNew({
   const [cart, setCart] = useState<POSNewCartItem[]>([]);
   const [cartOpen, setCartOpen] = useState(true);
   const [internalPaymentMethod, setInternalPaymentMethod] = useState<'payos' | 'cod'>('payos');
+  const completingRef = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
+  const checkoutBusy = isCompleting || submitting;
   const activePaymentMethod = externalPaymentMethod ?? internalPaymentMethod;
 
   useEffect(() => {
@@ -110,6 +116,7 @@ export function StitchPOSNew({
     cart.find((c) => c.id === id)?.quantity ?? 0;
 
   const addToCart = (item: { id: string; name: string; price: number; category?: string }) => {
+    if (isCompleting || completingRef.current) return;
     setCart((prev) => {
       const existing = prev.find((c) => c.id === item.id);
       if (existing) {
@@ -125,6 +132,7 @@ export function StitchPOSNew({
   };
 
   const removeFromCart = (id: string) => {
+    if (isCompleting || completingRef.current) return;
     setCart((prev) => {
       const existing = prev.find((c) => c.id === id);
       if (existing && existing.quantity <= 1) {
@@ -148,6 +156,9 @@ export function StitchPOSNew({
   };
 
   const handleCompleteOrder = async (completedCart: POSNewCartItem[], completedTotal: number) => {
+    if (isCompleting || completingRef.current) return;
+    completingRef.current = true;
+    setSubmitting(true);
     try {
       const result = await onCompleteOrder?.(completedCart, completedTotal, selectedTableId);
       if (result !== false) {
@@ -155,6 +166,9 @@ export function StitchPOSNew({
       }
     } catch {
       // Keep cart items if order completion fails
+    } finally {
+      completingRef.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -237,6 +251,9 @@ export function StitchPOSNew({
           deliveryRecipientPhone={deliveryRecipientPhone}
           onDeliveryRecipientPhoneChange={onDeliveryRecipientPhoneChange}
           hasSelectedCustomer={Boolean(customer?.name && customer?.phone)}
+          deliveryErrors={deliveryErrors}
+          firstInvalidField={firstInvalidField}
+          invalidFocusSeq={invalidFocusSeq}
         />
 
         {/* Mobile Cart Toggle */}
@@ -277,7 +294,7 @@ export function StitchPOSNew({
           setCartOpen={setCartOpen}
           onCompleteOrder={handleCompleteOrder}
           onPayment={handlePaymentSelect}
-          isCompleting={isCompleting}
+          isCompleting={checkoutBusy}
           customer={customer}
           onCustomerFound={onCustomerFound}
           onClearCustomer={onClearCustomer}

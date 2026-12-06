@@ -16338,6 +16338,8 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       const { registerRewardHandlers } = await import('../../routes/openapi-loyalty-handlers/reward-handlers');
       const { registerAccountHandlers } = await import('../../routes/openapi-loyalty-handlers/account-handlers');
 
+      const vietnamMonth = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Ho_Chi_Minh', month: '2-digit' }).format(new Date());
+      const birthdayThisMonth = `1995-${vietnamMonth}-15`;
       const loyaltyAuditInserts: Array<{ sql: string; args: unknown[] }> = [];
       const txDualWrites: Array<{ sql: string; args: unknown[] }> = [];
 
@@ -16369,16 +16371,16 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                       tier: 'bronze',
                       current_points: 500,
                       lifetime_points: 500,
-                      birthday: '1995-12-15',
-                      created_at: '2026-12-10T12:00:00.000Z',
-                      updated_at: '2026-12-10T12:00:00.000Z',
+                      birthday: birthdayThisMonth,
+                      created_at: '2026-11-04T12:00:00.000Z',
+                      updated_at: '2026-11-04T12:00:00.000Z',
                     };
                   }
                   if (sql.includes('FROM customers WHERE id = ?')) {
                     return {
                       id: String(args[0]),
                       tenant_id: 'sadec',
-                      birthday: '1995-11-15',
+                      birthday: birthdayThisMonth,
                     };
                   }
                   if (sql.includes('FROM loyalty_transactions')) {

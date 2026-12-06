@@ -16,32 +16,23 @@ SELECT CASE WHEN
     AND name NOT IN ('update_categories_timestamp','update_products_timestamp')) AND
   NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='index' AND tbl_name='categories' AND sql IS NOT NULL
     AND name NOT IN ('idx_categories_slug','idx_categories_sort_order','idx_categories_tenant_id')) AND
+  NOT EXISTS (SELECT 1 FROM sqlite_schema s JOIN pragma_foreign_key_list(s.name) fk
+    WHERE s.type='table' AND lower(fk."table") IN ('categories','products','order_items') AND NOT (
+      (s.name='products' AND lower(fk."table")='categories') OR (s.name='order_items' AND lower(fk."table")='products'))) AND
   (SELECT COUNT(*) FROM pragma_table_info('categories')) = 13 AND
   (SELECT COUNT(*) FROM pragma_table_info('products')) = 17 AND
   (SELECT COUNT(*) FROM pragma_table_info('order_items')) = 10 AND
-  NOT EXISTS (SELECT 1 FROM categories GROUP BY slug HAVING COUNT(*) > 1) AND
-  -- Reject populated cascading dependents before destructive rollback.
-  -- Deleting a category/product/order would silently delete child rows via ON DELETE CASCADE,
-  -- losing data that rollback must never destroy.
-  NOT EXISTS (SELECT 1 FROM order_items oi WHERE EXISTS (SELECT 1 FROM categories c WHERE c.id = oi.category_id)) AND
-  NOT EXISTS (SELECT 1 FROM products p WHERE EXISTS (SELECT 1 FROM categories c WHERE c.id = p.category_id))
+  NOT EXISTS (SELECT name,type,tbl_name,sql FROM sqlite_schema WHERE tbl_name IN ('categories','products','order_items') OR name='idx_cafe_tables_tenant_num'
+    EXCEPT SELECT name,type,tbl_name,sql FROM _skip_catalog_schema) AND
+  NOT EXISTS (SELECT name,type,tbl_name,sql FROM _skip_catalog_schema EXCEPT
+    SELECT name,type,tbl_name,sql FROM sqlite_schema WHERE tbl_name IN ('categories','products','order_items') OR name='idx_cafe_tables_tenant_num') AND
+  NOT EXISTS (SELECT 1 FROM categories GROUP BY slug HAVING COUNT(*) > 1)
 THEN 1 ELSE 0 END;
 
 DROP INDEX IF EXISTS idx_cafe_tables_tenant_num;
 DROP TRIGGER IF EXISTS update_categories_timestamp;
 
--- Preflight guard: reject rollback if cascading dependent child data exists.
--- After forward migration, products/order_items may hold rows referencing categories(id).
--- Rolling back would delete them silently. Fail closed instead.
-CREATE TABLE IF NOT EXISTS _skip_catalog_down_dependency_guard (
-  ok INTEGER NOT NULL DEFAULT 1 CONSTRAINT catalog_rollback_no_dependent_rows CHECK (ok = 1)
-);
-INSERT INTO _skip_catalog_down_dependency_guard
-SELECT CASE WHEN
-  NOT EXISTS (SELECT 1 FROM products WHERE category_id IS NOT NULL) AND
-  NOT EXISTS (SELECT 1 FROM order_items WHERE product_id IS NOT NULL)
-THEN 1 ELSE 0 END;
-
+-- Child rows are staged and restored below; known populated dependencies are supported.
 CREATE TABLE IF NOT EXISTS _skip_catalog_products_down AS
 SELECT rowid AS original_rowid,id,category_id,name,price,description,image_url,tags,badge,is_available,created_at,updated_at,slug,compare_at_price,sort_order,available,category,tenant_id FROM products;
 CREATE TABLE IF NOT EXISTS _skip_catalog_order_items_down AS
@@ -104,4 +95,5 @@ THEN 1 ELSE 0 END;
 
 DROP TABLE IF EXISTS _skip_catalog_order_items_down;
 DROP TABLE IF EXISTS _skip_catalog_products_down;
+DROP TABLE IF EXISTS _skip_catalog_schema;
 DROP TABLE IF EXISTS _skip_catalog_down_guard;

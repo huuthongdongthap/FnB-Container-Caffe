@@ -42,7 +42,7 @@ interface D1Result {
 }
 
 export interface ErpnextMapping {
-  id: number;
+  id: string | number;
   erpnext_id: string;
   sync_status?: string;
 }
@@ -50,7 +50,7 @@ export interface ErpnextMapping {
 export interface InvoiceResult {
   success: boolean;
   fromCache?: boolean;
-  mappingId?: number | null;
+  mappingId?: ErpnextMapping['id'] | null;
   erpnextInvoiceId?: string;
   invoiceNumber?: string;
   message: string;
@@ -196,7 +196,7 @@ export class ErpnextAccountingClient {
     }
   }
 
-  private async _createMapping(orderId: string, erpnextId: string, status: string, db: D1Database | null, tenantId?: string): Promise<number | null> {
+  private async _createMapping(orderId: string, erpnextId: string, status: string, db: D1Database | null, tenantId?: string): Promise<ErpnextMapping['id'] | null> {
     if (!db) {
       return null;
     }
@@ -220,11 +220,9 @@ export class ErpnextAccountingClient {
 
     try {
       const scopedResult = await db.prepare(
-        "SELECT id FROM erpnext_mappings WHERE local_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? ORDER BY created_at DESC LIMIT 1"
-      ).bind(orderId, effectiveTenant).first<{ id: number }>();
-      if (scopedResult?.id) {
-        return scopedResult.id;
-      }
+        "SELECT id FROM erpnext_mappings WHERE local_type = ? AND local_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? ORDER BY created_at DESC LIMIT 1"
+      ).bind('order', orderId, effectiveTenant).first<Pick<ErpnextMapping, 'id'>>();
+      return scopedResult?.id ?? null;
     } catch {
       if (effectiveTenant !== 'default') {
         return null;
@@ -232,10 +230,10 @@ export class ErpnextAccountingClient {
     }
 
     const result = await db.prepare(
-      'SELECT id FROM erpnext_mappings WHERE local_id = ? ORDER BY created_at DESC LIMIT 1'
-    ).bind(orderId).first<{ id: number }>();
+      'SELECT id FROM erpnext_mappings WHERE local_type = ? AND local_id = ? ORDER BY created_at DESC LIMIT 1'
+    ).bind('order', orderId).first<Pick<ErpnextMapping, 'id'>>();
 
-    return result?.id || null;
+    return result?.id ?? null;
   }
 
   private async _markMappingFailed(orderId: string, error: string, db: D1Database | null, tenantId?: string): Promise<void> {

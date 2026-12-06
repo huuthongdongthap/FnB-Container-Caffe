@@ -10,7 +10,7 @@ SELECT CASE WHEN
   (SELECT COUNT(*) FROM pragma_table_info('categories')) = 13 AND
   (SELECT COUNT(*) FROM pragma_table_info('products')) = 17 AND
   (SELECT COUNT(*) FROM pragma_table_info('order_items')) = 10 AND
-  NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name IN ('_rb_categories_forward', '_skip_catalog_products', '_skip_catalog_order_items')) AND
+  NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name IN ('_rb_categories_forward', '_skip_catalog_products', '_skip_catalog_order_items', '_skip_catalog_schema')) AND
   NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type IN ('table','view','trigger')
     AND lower(sql) LIKE '%categories%' AND name NOT IN ('categories','products','kds_stations','update_categories_timestamp')) AND
   NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type IN ('table','view','trigger')
@@ -20,48 +20,23 @@ SELECT CASE WHEN
   NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='trigger'
     AND tbl_name IN ('categories','products','order_items') AND name NOT IN ('update_categories_timestamp','update_products_timestamp')) AND
   NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='index' AND tbl_name='categories' AND sql IS NOT NULL
-    AND name NOT IN ('idx_categories_slug','idx_categories_sort_order','idx_categories_tenant_id')) AND
+    AND replace(replace(replace(replace(replace(sql,' ',''),char(9),''),char(10),''),char(13),''),'"','') NOT IN (
+      'CREATEINDEXidx_categories_slugONcategories(slug)',
+      'CREATEINDEXidx_categories_sort_orderONcategories(sort_order)',
+      'CREATEINDEXidx_categories_tenant_idONcategories(tenant_id)')) AND
+  NOT EXISTS (SELECT 1 FROM sqlite_schema s JOIN pragma_foreign_key_list(s.name) fk
+    WHERE s.type='table' AND lower(fk."table") IN ('categories','products','order_items') AND NOT (
+      (s.name='products' AND lower(fk."table")='categories') OR (s.name='order_items' AND lower(fk."table")='products'))) AND
   NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type='index' AND tbl_name='cafe_tables' AND name='idx_cafe_tables_tenant_num') AND
   NOT EXISTS (SELECT 1 FROM categories WHERE tenant_id IS NULL OR trim(tenant_id)='' OR tenant_id='*') AND
   NOT EXISTS (SELECT 1 FROM cafe_tables WHERE tenant_id IS NULL OR trim(tenant_id)='' OR tenant_id='*') AND
   NOT EXISTS (SELECT 1 FROM cafe_tables GROUP BY tenant_id, table_number HAVING COUNT(*) > 1) AND
-  (SELECT replace(replace(replace(replace(replace(sql, ' ', ''), char(9), ''), char(10), ''), char(13), ''), 'CREATETABLE"categories"(', 'CREATETABLEcategories(') FROM sqlite_schema WHERE name='categories') =
-    replace(replace(replace(replace('CREATE TABLE categories (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    slug TEXT UNIQUE NOT NULL,
-    description TEXT,
-    sort_order INTEGER DEFAULT 0,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
-, display_name_vi TEXT, display_name_en TEXT, image_url TEXT, is_active INTEGER NOT NULL DEFAULT 1, location_id TEXT, tenant_id TEXT NOT NULL DEFAULT ''default'')', ' ', ''), char(9), ''), char(10), ''), char(13), '') AND
-  (SELECT replace(replace(replace(replace(sql, ' ', ''), char(9), ''), char(10), ''), char(13), '') FROM sqlite_schema WHERE name='products') =
-    replace(replace(replace(replace('CREATE TABLE products (
-    id TEXT PRIMARY KEY,
-    category_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    price INTEGER NOT NULL,
-    description TEXT,
-    image_url TEXT,
-    tags TEXT,
-    badge TEXT,
-    is_available BOOLEAN DEFAULT 1,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, slug TEXT DEFAULT '''', compare_at_price INTEGER, sort_order INTEGER DEFAULT 0, available INTEGER DEFAULT 1, category TEXT, tenant_id TEXT NOT NULL DEFAULT ''default'',
-    FOREIGN KEY (category_id) REFERENCES categories(id)
-)', ' ', ''), char(9), ''), char(10), ''), char(13), '') AND
-  (SELECT replace(replace(replace(replace(sql, ' ', ''), char(9), ''), char(10), ''), char(13), '') FROM sqlite_schema WHERE name='order_items') =
-    replace(replace(replace(replace('CREATE TABLE order_items (
-    id TEXT PRIMARY KEY,
-    order_id TEXT NOT NULL,
-    product_id TEXT NOT NULL,
-    quantity INTEGER NOT NULL DEFAULT 1,
-    subtotal INTEGER NOT NULL,
-    modifiers TEXT,
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP, status TEXT DEFAULT ''pending'', updated_at TEXT, tenant_id TEXT NOT NULL DEFAULT ''default'',
-    FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
-    FOREIGN KEY (product_id) REFERENCES products(id)
-)', ' ', ''), char(9), ''), char(10), ''), char(13), '') AND
+  (SELECT group_concat(name||':'||type||':'||"notnull"||':'||coalesce(dflt_value,'')||':'||pk, ',') AS sig FROM (SELECT name,type,"notnull",dflt_value,pk FROM pragma_table_info('categories') ORDER BY cid)) =
+    'id:TEXT:0::1,name:TEXT:1::0,slug:TEXT:1::0,description:TEXT:0::0,sort_order:INTEGER:0:0:0,created_at:DATETIME:0:CURRENT_TIMESTAMP:0,updated_at:DATETIME:0:CURRENT_TIMESTAMP:0,display_name_vi:TEXT:0::0,display_name_en:TEXT:0::0,image_url:TEXT:0::0,is_active:INTEGER:1:1:0,location_id:TEXT:0::0,tenant_id:TEXT:1:''default'':0' AND
+  (SELECT group_concat(name||':'||type||':'||"notnull"||':'||coalesce(dflt_value,'')||':'||pk, ',') AS sig FROM (SELECT name,type,"notnull",dflt_value,pk FROM pragma_table_info('products') ORDER BY cid)) =
+    'id:TEXT:0::1,category_id:TEXT:1::0,name:TEXT:1::0,price:INTEGER:1::0,description:TEXT:0::0,image_url:TEXT:0::0,tags:TEXT:0::0,badge:TEXT:0::0,is_available:BOOLEAN:0:1:0,created_at:DATETIME:0:CURRENT_TIMESTAMP:0,updated_at:DATETIME:0:CURRENT_TIMESTAMP:0,slug:TEXT:0:'''':0,compare_at_price:INTEGER:0::0,sort_order:INTEGER:0:0:0,available:INTEGER:0:1:0,category:TEXT:0::0,tenant_id:TEXT:1:''default'':0' AND
+  (SELECT group_concat(name||':'||type||':'||"notnull"||':'||coalesce(dflt_value,'')||':'||pk, ',') AS sig FROM (SELECT name,type,"notnull",dflt_value,pk FROM pragma_table_info('order_items') ORDER BY cid)) =
+    'id:TEXT:0::1,order_id:TEXT:1::0,product_id:TEXT:1::0,quantity:INTEGER:1:1:0,subtotal:INTEGER:1::0,modifiers:TEXT:0::0,created_at:DATETIME:0:CURRENT_TIMESTAMP:0,status:TEXT:0:''pending'':0,updated_at:TEXT:0::0,tenant_id:TEXT:1:''default'':0' AND
   (SELECT replace(replace(replace(replace(sql, ' ', ''), char(9), ''), char(10), ''), char(13), '') FROM sqlite_schema WHERE name='update_categories_timestamp') =
     replace(replace(replace(replace('CREATE TRIGGER update_categories_timestamp
 AFTER UPDATE ON categories
@@ -130,6 +105,11 @@ SELECT CASE WHEN
   NOT EXISTS (SELECT original_rowid,id,order_id,product_id,quantity,subtotal,modifiers,created_at,status,updated_at,tenant_id FROM _skip_catalog_order_items EXCEPT SELECT rowid,id,order_id,product_id,quantity,subtotal,modifiers,created_at,status,updated_at,tenant_id FROM order_items)
 THEN 1 ELSE 0 END;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_cafe_tables_tenant_num ON cafe_tables(tenant_id,table_number);
+-- Exact post-cutover DDL is the rollback drift boundary, including constraints,
+-- index definitions and trigger bodies (column counts alone cannot prove parity).
+CREATE TABLE IF NOT EXISTS _skip_catalog_schema AS
+SELECT name,type,tbl_name,sql FROM sqlite_schema
+WHERE tbl_name IN ('categories','products','order_items') OR name='idx_cafe_tables_tenant_num';
 DROP TABLE IF EXISTS _skip_catalog_order_items;
 DROP TABLE IF EXISTS _skip_catalog_products;
 DROP TABLE IF EXISTS _skip_catalog_key_guard;

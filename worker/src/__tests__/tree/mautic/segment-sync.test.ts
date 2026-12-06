@@ -4,7 +4,7 @@
  * contact lookups. Mock MauticClient + D1-free.
  */
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { syncSegments } from '../../../tree/mautic/segment-sync.js';
 
 // ---------------------------------------------------------------------------
@@ -58,7 +58,10 @@ describe('syncSegments', () => {
   beforeEach(() => {
     vi.resetModules();
     vi.unstubAllGlobals();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-05T03:00:00Z'));
   });
+  afterEach(() => vi.useRealTimers());
 
   it('returns 0 when no customers provided', async() => {
     const client = makeMockClient();
@@ -241,7 +244,8 @@ describe('syncSegments', () => {
       MAUTIC_SEGMENT_INACTIVE: '0',
       MAUTIC_SEGMENT_BIRTHDAY_THIS_MONTH: '13'
     };
-    const customers = [makeCustomer({ birthday: '1990-01-15', last_order_date: null })];
+    const otherMonth = String((new Date().getMonth() + 1) % 12 + 1).padStart(2, '0');
+    const customers = [makeCustomer({ birthday: `1990-${otherMonth}-15`, last_order_date: null })];
     const contactIdMap: Record<string, number> = { 'cust@example.com': 42 };
     await syncSegments(env, client as never, customers, contactIdMap);
     const calls = (client.addContactToSegment.mock.calls as Array<[number, number]>).map((c) => c[1]);

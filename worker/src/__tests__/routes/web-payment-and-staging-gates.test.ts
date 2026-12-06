@@ -794,6 +794,41 @@ exit 0
 });
 
 describe('Priority 3: Migration Source of Truth, Multi-Directory Linting & Simulated Wrangler Deploy Execution', () => {
+  it.each([
+    "SELECT 'CREATE TABLE literal (id TEXT); DROP TABLE literal;';",
+    "SELECT 'escaped '' quote -- CREATE INDEX fake ON t(id)';",
+    "SELECT 'multiline\nCREATE TABLE literal(id)\n';",
+    '/* CREATE TABLE ignored(id); */ SELECT 1; -- DROP TABLE ignored',
+    'SELECT "CREATE TABLE identifier", `DROP TABLE identifier`, [CREATE INDEX identifier];',
+    'CREATE /* inline */ TABLE IF NOT EXISTS real_table(id TEXT);',
+  ])('lexes literals, quoted identifiers and inline comments without false DDL findings: %s', source => {
+    const root = mkdtempSync(join(tmpdir(), 'migration-lexer-'));
+    try {
+      writeFileSync(join(root, '20261206_01_lexer.sql'), source);
+      expect(lintMigrationsDirectory(root).errors).toEqual([]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it.each([
+    "SELECT 'CREATE TABLE fake(id)'; CREATE TABLE real_table(id TEXT);",
+    'CREATE -- inline comment\nTABLE real_table(id TEXT);',
+    "CREATE TABLE 'single_quoted_table'(id TEXT);",
+    'DROP /* inline */ TABLE real_table;',
+  ])('detects executable unsafe DDL after strings and comments: %s', source => {
+    const root = mkdtempSync(join(tmpdir(), 'migration-lexer-'));
+    try {
+      writeFileSync(join(root, '20261206_01_lexer.sql'), source);
+      expect(lintMigrationsDirectory(root).valid).toBe(false);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('fails closed for single-quoted object names and ignores DDL-looking literal contents in reversibility', () => {
+    expect(inspectMigrationReversibility("CREATE TABLE IF NOT EXISTS 'real_table'(id TEXT);", "DROP TABLE IF EXISTS 'other_table';").safeReversible).toBe(false);
+    expect(inspectMigrationReversibility("SELECT 'CREATE TABLE IF NOT EXISTS fake(id TEXT)';", 'SELECT 1;').safeReversible).toBe(true);
+    expect(inspectMigrationReversibility('CREATE TABLE IF NOT EXISTS "real_table"(id TEXT);', 'DROP TABLE IF EXISTS "other_table";').hazards)
+      .toContain('incomplete_down_missing_table_reversal');
+  });
+
   it('validates all 4 migration directories in the repository via lintAllMigrationDirectories', () => {
     const result = lintAllMigrationDirectories(REPO_ROOT);
     expect(result.valid).toBe(true);
