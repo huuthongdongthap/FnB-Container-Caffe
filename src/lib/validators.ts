@@ -67,7 +67,6 @@ export const orderApiPayloadSchema = z.object({
   table_id: z.string().optional(),
   /** Customer id from POS lookup — guest orders leave it unset */
   customer_id: z.string().optional(),
-  order_type: z.enum(ORDER_TYPES).optional(),
 });
 
 export type OrderApiPayload = z.infer<typeof orderApiPayloadSchema>;

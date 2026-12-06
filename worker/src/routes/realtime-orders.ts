@@ -31,14 +31,25 @@ const STAFF_REALTIME_ROLES = new Set([
   'chef',
   'cashier',
   'waiter',
+  'shipper',
+  'rider',
 ]);
 
-function isStoreWideChannel(channelId: string, tenantId: string): boolean {
+const STORE_WIDE_CHANNEL_SUFFIX_RE = /^(kds|orders|all|kitchen|pos|store|stream)$/i;
+
+export function isStoreWideChannel(channelId: string, tenantId: string): boolean {
   const trimmed = channelId.trim();
   if (!trimmed) return true;
   if (tenantId && trimmed === tenantId) return true;
   const suffix = trimmed.includes(':') ? trimmed.split(':').slice(1).join(':') : trimmed;
-  return /^(kds|orders|all|kitchen|pos|store|stream)$/i.test(suffix);
+  return STORE_WIDE_CHANNEL_SUFFIX_RE.test(suffix);
+}
+
+export function resolveCanonicalStoreChannel(tenantId: string): string {
+  const clean = tenantId.trim();
+  if (!clean || clean === 'default') return 'kitchen';
+  if (clean === '*' || clean.toLowerCase() === 'hq') return '*:kitchen';
+  return `${clean}:kitchen`;
 }
 
 async function sha256Hex(value: string): Promise<string> {
@@ -189,10 +200,11 @@ export async function handleRealtimeChannel(c: Context) {
 
   const actorRole = String(actor?.role || '').trim().toLowerCase();
   const isStaffActor = STAFF_REALTIME_ROLES.has(actorRole);
+  const storeWide = isStoreWideChannel(channelId, tenantId);
   const rawOrderId = channelId.includes(':') ? channelId.split(':').slice(1).join(':') : channelId;
 
-  // Store-wide feeds require authenticated staff whenever auth runtime (JWT_SECRET) is configured
-  if (Boolean(env.JWT_SECRET) && isStoreWideChannel(channelId, tenantId)) {
+  // Store-wide feeds always require an authenticated staff actor.
+  if (storeWide) {
     if (!actor) {
       return c.json({ error: 'Unauthorized: staff session required for store realtime channel' }, 401);
     }
@@ -209,7 +221,7 @@ export async function handleRealtimeChannel(c: Context) {
         };
       }
     | undefined;
-  if (!isStaffActor && db && typeof db.prepare === 'function') {
+  if (!isStaffActor && !storeWide && db && typeof db.prepare === 'function') {
     let orderRow: {
       id?: string;
       customer_id?: string | null;
@@ -270,18 +282,7 @@ export async function handleRealtimeChannel(c: Context) {
         .map((v) => (typeof v === 'string' ? v.trim() : ''))
         .filter(Boolean);
       const ordCustId = orderRow.customer_id ? String(orderRow.customer_id).trim() : '';
-      let customerOwnsOrder = Boolean(ordCustId) && actorCandidateIds.includes(ordCustId);
-      if (!customerOwnsOrder && ordCustId && actorRec?.id) {
-        try {
-          const linkStmt = db.prepare(
-            "SELECT id FROM customers WHERE id = ? AND user_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
-          );
-          const linkRow = await linkStmt?.bind?.(ordCustId, actorRec.id, rowTenant)?.first?.<{ id?: string }>();
-          customerOwnsOrder = Boolean(linkRow?.id);
-        } catch {
-          // Optional customers.user_id linkage
-        }
-      }
+      const customerOwnsOrder = Boolean(ordCustId) && actorCandidateIds.includes(ordCustId);
       if (!customerOwnsOrder) {
         if (orderRow.guest_token_hash) {
           const providedToken = (
@@ -302,6 +303,11 @@ export async function handleRealtimeChannel(c: Context) {
             { error: actor ? 'Forbidden: order belongs to another customer' : 'Unauthorized' },
             actor ? 403 : 401
           );
+        } else {
+          return c.json(
+            { error: actor ? 'Forbidden: staff session required for walk-in order tracking' : 'Unauthorized: staff session required for walk-in order tracking' },
+            actor ? 403 : 401
+          );
         }
       }
     }
@@ -314,12 +320,13 @@ export async function handleRealtimeChannel(c: Context) {
         ? '*'
         : channelId;
 
-  const scopedChannel =
-    tenantId &&
-    tenantId !== 'default' &&
-    tenantId !== '*' &&
-    normalizedChannel !== tenantId &&
-    !normalizedChannel.startsWith(`${tenantId}:`)
+  const scopedChannel = storeWide
+    ? resolveCanonicalStoreChannel(tenantId)
+    : tenantId &&
+        tenantId !== 'default' &&
+        tenantId !== '*' &&
+        normalizedChannel !== tenantId &&
+        !normalizedChannel.startsWith(`${tenantId}:`)
       ? `${tenantId}:${normalizedChannel}`
       : normalizedChannel;
 
@@ -347,6 +354,7 @@ export async function handleRealtimeChannel(c: Context) {
       const headers = new Headers(c.req.raw.headers);
       if (tenantId) headers.set('X-Tenant-ID', tenantId);
       headers.set('X-Realtime-Audience', audience);
+      headers.set('X-Realtime-Role', actorRole || 'guest');
       if (audience === 'guest') {
         headers.set('X-Realtime-Order-ID', rawOrderId);
       }

@@ -21,7 +21,7 @@ import { floorPlanRouter } from './floor-plan';
 import { clientErrorsRouter } from './client-errors';
 import { staffTipsRouter } from '@aura/domain-staff';
 import { adminQRRouter } from './admin-qr';
-import { reservationsRouter } from '@aura/domain-reservation';
+import { reservationsRouter, waitlistRouter } from '@aura/domain-reservation';
 import { customersRouter } from './customers';
 import { crmRouter } from './crm';
 import { posCustomerRouter } from './pos-customer';
@@ -65,6 +65,7 @@ import { createTenantRoutes } from './saas-tenants';
 import { createSaasCommercialRoutes } from './saas-commercial';
 import { createHqSaasRoutes } from './hq-saas';
 import { franchiseRouter } from './franchise-locations';
+import { mediaRouter } from './media';
 import { recommendationsRouter } from './recommendations';
 import { inventoryForecastingRouter } from './inventory-forecasting';
 import { demandForecastRouter } from './demand-forecast';
@@ -79,19 +80,19 @@ import type { Env } from '../types/env';
 
 export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
   // Admin Protected (Kitchen/Barista/Chef scoped strictly to /api/admin/orders*)
-  const adminOrderAuth = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin', 'kitchen', 'barista', 'chef', 'waiter', 'cashier', 'shipper']);
-  const adminGeneralAuth = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'admin']);
+  const adminOrderAuth = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin', 'kitchen', 'barista', 'chef', 'bep', 'waiter', 'phuc_vu', 'cashier', 'shipper', 'rider']);
+  const adminGeneralAuth = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'cashier', 'admin']);
   app.use('/api/admin/*', async (c, next) => {
     if (c.req.path === '/api/admin/orders' || c.req.path.startsWith('/api/admin/orders/')) {
       return adminOrderAuth(c, next);
     }
     return adminGeneralAuth(c, next);
   });
-  app.get('/api/admin/orders', (c) => {
+  app.get('/api/admin/orders', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'admin']), (c) => {
     const user = c.get('user' as any) as { tenantId?: string; role?: string } | undefined;
     const isHQ = isHQSuperAdmin(user);
     const requestedTenant = (c.req.query('tenant_id') || c.req.header('X-Tenant-ID') || c.req.header('x-tenant-id') || '').trim() || undefined;
-    const effectiveTenant = isHQ ? (requestedTenant ? getTenantId(c) : undefined) : getTenantId(c);
+    const effectiveTenant = isHQ ? (requestedTenant ? getTenantId(c) : '*') : getTenantId(c);
     return getAdminOrders(c.req.raw, c.env, effectiveTenant);
   });
   // Every alias uses the same tenant-scoped state machine and compare-and-set.
@@ -100,9 +101,9 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
   app.get('/api/admin/customers', requireAuth(['owner', 'manager', 'supervisor', 'admin']), (c) => getAdminCustomers(c.req.raw, c.env, getTenantId(c)));
   app.post('/api/admin/customers', requireAuth(['owner', 'manager', 'supervisor', 'admin']), (c) => createAdminCustomer(c.req.raw, c.env, getTenantId(c)));
   app.patch('/api/admin/customers/:id', requireAuth(['owner', 'manager', 'supervisor', 'admin']), (c) => updateAdminCustomer(c.req.raw, c.env, c.req.param('id'), getTenantId(c)));
-  app.delete('/api/admin/customers/:id', requireAuth(['owner', 'manager', 'supervisor', 'admin']), (c) => deleteAdminCustomer(c.env, c.req.param('id'), getTenantId(c)));
+  app.delete('/api/admin/customers/:id', requireAuth(['owner', 'manager', 'supervisor', 'admin']), (c) => deleteAdminCustomer(c.env, c.req.param('id'), getTenantId(c), c.get('user')));
   app.get('/api/admin/payments/stuck', requireAuth(['owner', 'manager', 'supervisor', 'admin']), (c) => getStuckPayments(c.req.raw, c.env, getTenantId(c)));
-  app.post('/api/admin/payments/:id/reconcile', requireAuth(['owner', 'admin', 'manager', 'supervisor', 'cashier']), audit('payment_reconcile'), manualReconcilePayment);
+  app.post('/api/admin/payments/:id/reconcile', requireAuth(['owner', 'admin', 'manager', 'supervisor']), audit('payment_reconcile'), manualReconcilePayment);
   app.route('/api/admin/dindin', dindinRouter);
   app.route('/api/admin/sales', adminSalesRouter);
   app.route('/api/admin/metrics', adminMetrics);
@@ -126,8 +127,8 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
   app.route('/api/products', productsRouter);
   app.route('/api/catalog', catalogRouter);
   app.route('/api/tables', tablesRouter);
-  app.use('/api/table-sessions', requireAuth(['owner', 'staff', 'manager', 'supervisor', 'admin', 'waiter', 'cashier']));
-  app.use('/api/table-sessions/*', requireAuth(['owner', 'staff', 'manager', 'supervisor', 'admin', 'waiter', 'cashier']));
+  app.use('/api/table-sessions', requireAuth(['owner', 'staff', 'manager', 'supervisor', 'admin', 'waiter', 'phuc_vu', 'cashier']));
+  app.use('/api/table-sessions/*', requireAuth(['owner', 'staff', 'manager', 'supervisor', 'admin', 'waiter', 'phuc_vu', 'cashier']));
   app.route('/api/table-sessions', tableSessionsRouter);
   app.route('/api/menu-modifiers', menuModifiersRouter);
   app.route('/api/kitchen-stations', kitchenStationsRouter);
@@ -141,13 +142,14 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
   // Reservations & CRM
   app.route('/api/reservations', reservationsRouter);
   app.route('/api/admin/reservations', reservationsRouter);
+  app.route('/api/waitlist', waitlistRouter);
   app.route('/api/customers', customersRouter);
   app.route('/api/crm', crmRouter);
   app.route('/api/pos/customer', posCustomerRouter);
   app.route('/api/promotions', promotionsRouter);
   app.route('/api/signage', signageRouter);
   app.route('/api/pretix', pretixRouter);
-  app.use('/api/shifts/:id/*', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin', 'waiter', 'kitchen', 'barista', 'chef', 'cashier', 'shipper']));
+  app.use('/api/shifts/:id/*', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin', 'waiter', 'phuc_vu', 'kitchen', 'barista', 'chef', 'bep', 'cashier', 'shipper', 'rider']));
   reconciliationRoutes(app as any);
   app.route('/api/shifts', shiftsRouter);
   app.get('/api/subscriptions/invoices/:id/receipt', requireAuth(['owner', 'manager', 'supervisor', 'admin', 'staff', 'vendor', 'customer']), (c) => getInvoiceReceipt(c));
@@ -164,8 +166,16 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
 
   // External Service Proxies & Webhooks
   app.route('/api/reviews', reviewsRouter);
-  app.all('/api/contact', (c) => contactRouter.fetch(c.req.raw, c.env));
-  app.all('/api/contact/*', (c) => contactRouter.fetch(c.req.raw, c.env));
+  app.all('/api/contact', (c) =>
+    contactRouter.fetch(c.req.raw, c.env as unknown as Record<string, unknown>, {
+      hostTenantId: c.get('hostTenantId' as never) as string | undefined,
+    })
+  );
+  app.all('/api/contact/*', (c) =>
+    contactRouter.fetch(c.req.raw, c.env as unknown as Record<string, unknown>, {
+      hostTenantId: c.get('hostTenantId' as never) as string | undefined,
+    })
+  );
   app.route('/api/recruitment', recruitmentRouter);
   app.route('/api/webhooks/cal-booking', calBookingWebhookRouter);
   app.route('/api/cal-booking-webhook', calBookingWebhookRouter);
@@ -246,7 +256,7 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
       (effectiveTenant === 'default' ? await c.env.AUTH_KV?.get('config:notification_settings') : null);
     const parsed = safeParseSettingsJson(raw);
     return c.json({
-      autoNotifyNewOrder: Boolean(parsed.autoNotifyNewOrder),
+      autoNotifyNewOrder: parsed.autoNotifyNewOrder !== false,
       soundAlerts: Boolean(parsed.soundAlerts),
     });
   });
@@ -261,7 +271,7 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
       (effectiveTenant === 'default' ? await c.env.AUTH_KV?.get('config:notification_settings') : null);
     const prev = safeParseSettingsJson(raw);
     const next = {
-      autoNotifyNewOrder: typeof body.autoNotifyNewOrder === 'boolean' ? body.autoNotifyNewOrder : Boolean(prev.autoNotifyNewOrder),
+      autoNotifyNewOrder: typeof body.autoNotifyNewOrder === 'boolean' ? body.autoNotifyNewOrder : prev.autoNotifyNewOrder !== false,
       soundAlerts: typeof body.soundAlerts === 'boolean' ? body.soundAlerts : Boolean(prev.soundAlerts),
     };
     const serialized = JSON.stringify(next);
@@ -271,7 +281,7 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
     }
     return c.json({ success: true, ...next });
   });
-  app.get('/api/staff/notification-settings', requireAuth(['owner', 'manager', 'supervisor', 'admin', 'staff', 'waiter', 'kitchen', 'barista', 'chef', 'cashier', 'shipper']), async (c) => {
+  app.get('/api/staff/notification-settings', requireAuth(['owner', 'manager', 'supervisor', 'admin', 'staff', 'waiter', 'kitchen', 'bep', 'barista', 'chef', 'cashier', 'shipper', 'rider']), async (c) => {
     const scope = resolveNotificationSettingsTenant(c, 'Forbidden: cross-tenant notification settings access denied');
     if (scope.errorResponse) return scope.errorResponse;
     const { effectiveTenant, user } = scope;
@@ -286,7 +296,7 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
       shiftRemindersEnabled: Boolean(parsed.shiftRemindersEnabled ?? true),
     });
   });
-  app.patch('/api/staff/notification-settings', requireAuth(['owner', 'manager', 'supervisor', 'admin', 'staff', 'waiter', 'kitchen', 'barista', 'chef', 'cashier', 'shipper']), async (c) => {
+  app.patch('/api/staff/notification-settings', requireAuth(['owner', 'manager', 'supervisor', 'admin', 'staff', 'waiter', 'kitchen', 'bep', 'barista', 'chef', 'cashier', 'shipper', 'rider']), async (c) => {
     const scope = resolveNotificationSettingsTenant(c, 'Forbidden: cross-tenant notification settings update denied');
     if (scope.errorResponse) return scope.errorResponse;
     const { effectiveTenant, user } = scope;
@@ -315,9 +325,9 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
   // Inventory Items (domain-inventory)
   const inventoryItemsApp = new Hono<{ Bindings: Env }>();
   inventoryItemsApp.use('/*', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'kitchen', 'barista', 'chef', 'admin']));
+  inventorySnapshots(inventoryItemsApp as any);
   inventoryCRUD(inventoryItemsApp as any);
   inventoryTransactions(inventoryItemsApp as any);
-  inventorySnapshots(inventoryItemsApp as any);
   app.route('/api/inventory/items', inventoryItemsApp);
 
   // Health & System
@@ -337,6 +347,7 @@ export function registerFeatureRoutes(app: Hono<{ Bindings: Env }>): void {
   app.route('/api/saas', createSaasCommercialRoutes());
   app.route('/api/hq/saas', createHqSaasRoutes());
   app.route('/api/franchise', franchiseRouter);
+  app.route('/api/media', mediaRouter);
 
   // AI & Edge Automation
   app.route('/api/recommendations', recommendationsRouter);

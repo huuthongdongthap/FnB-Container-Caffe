@@ -34,6 +34,9 @@ export interface CheckoutNewFormData {
   tableNumber?: string;
   promoCode?: string;
   discount?: number;
+  useCashback?: boolean;
+  cashbackAmount?: number;
+  redeemPoints?: number;
 }
 
 export interface StitchCheckoutNewProps {

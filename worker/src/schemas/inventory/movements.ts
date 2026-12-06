@@ -56,7 +56,16 @@ export const StockMovementCreateSchema = z.object({
 }).refine((d) => Boolean((d.ingredientId && d.ingredientId.trim()) || (d.ingredient_id && d.ingredient_id.trim())), {
   message: 'ingredientId is required',
   path: ['ingredientId'],
-}).openapi('StockMovementCreate');
+}).refine(
+  (d) =>
+    d.quantity !== undefined ||
+    ((d.type === 'adjustment' || d.type === 'adjust') &&
+      (d.targetStock !== undefined || d.target_stock !== undefined)),
+  {
+    message: 'quantity or targetStock (for adjustment) is required',
+    path: ['quantity'],
+  }
+).openapi('StockMovementCreate');
 
 export const StockMovementListResponseSchema = z.object({
   movements: z.array(StockMovementSchema),

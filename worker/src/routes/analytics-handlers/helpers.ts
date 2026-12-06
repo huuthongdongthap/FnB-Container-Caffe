@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { QueryBooleanSchema } from '../../schemas/common';
 
 // ───── Validation Schemas ─────
 
@@ -18,7 +19,7 @@ export const exportSchema = z.object({
 
 export const summarySchema = z.object({
   days: z.coerce.number().int().min(1).max(365).default(30),
-  compare: z.coerce.boolean().optional(),
+  compare: QueryBooleanSchema.optional(),
   group: z.enum(['hour', 'day', 'category', 'payment']).optional(),
 });
 

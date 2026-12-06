@@ -291,6 +291,46 @@ export class MauticClient {
     }
   }
 
+  async syncContacts(
+    contacts: MauticBatchContact[]
+  ): Promise<{ created: number; updated: number; errors: Array<{ email: string; error: string }> }> {
+    const result = await this.batchUpsertContacts(contacts);
+    return {
+      created: result.created.length,
+      updated: result.updated.length,
+      errors: result.errors,
+    };
+  }
+
+  async addToCampaign(identifier: string, campaignIdOrAlias: string | number): Promise<boolean> {
+    const trimmed = String(identifier || '').trim();
+    if (!trimmed) {
+      throw new MauticError('Contact identifier is required for campaign enrollment', 400);
+    }
+
+    const contactId = await this.createOrUpdateContact(
+      trimmed.includes('@') ? { email: trimmed } : { phone: trimmed }
+    );
+
+    let campaignId = Number(campaignIdOrAlias);
+    if (!Number.isFinite(campaignId) || campaignId <= 0) {
+      const alias = String(campaignIdOrAlias || '').trim();
+      const searchData = await this._request('GET', `/api/campaigns?search=${encodeURIComponent(alias)}&limit=1`);
+      const campaigns = (searchData.campaigns || {}) as Record<string, { id?: number | string }>;
+      const firstCampaign = Object.values(campaigns)[0];
+      campaignId = firstCampaign?.id ? Number(firstCampaign.id) : NaN;
+      if (!Number.isFinite(campaignId) || campaignId <= 0) {
+        throw new MauticError(`Mautic campaign not found: ${alias}`, 404);
+      }
+    }
+
+    const ok = await this.addContactToCampaign(contactId, campaignId);
+    if (!ok) {
+      throw new MauticError(`Failed to enroll contact ${contactId} in campaign ${campaignId}`, 502);
+    }
+    return true;
+  }
+
   // ======================================================================
   // Internal: HTTP Request with Retry
   // ======================================================================

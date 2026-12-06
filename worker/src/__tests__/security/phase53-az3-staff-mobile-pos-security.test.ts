@@ -198,7 +198,7 @@ describe('Staff Tips Ledger, OpenAPI Staff Management, Mobile Device Auth & Mobi
       expect(capturedQueries).toHaveLength(1);
       const summaryQuery = capturedQueries[0];
       expect(summaryQuery).not.toMatch(/LEFT\s+JOIN\s+table_sessions/i);
-      expect(summaryQuery).toContain('SELECT ts.waiter_id FROM table_sessions ts');
+      expect(summaryQuery).toContain('SELECT ts.id FROM table_sessions ts');
       expect(summaryQuery).toContain('ts.created_at <= o.created_at ORDER BY ts.created_at DESC LIMIT 1');
     });
 

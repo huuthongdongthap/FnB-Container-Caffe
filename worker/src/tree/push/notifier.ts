@@ -1,7 +1,7 @@
 import webpush from 'web-push';
 import { createLogger } from '../../middleware/logger';
 import { matchesTenantRow, resolvePilotStore } from '../../middleware/tenant';
-import { CUSTOMER_PUSH_ROLE } from './roles';
+import { CUSTOMER_PUSH_ROLE, STAFF_PUSH_ROLE } from './roles';
 
 const log = createLogger({ route: 'push' });
 
@@ -10,7 +10,67 @@ export interface PushEnv {
   VAPID_PRIVATE_KEY?: string;
   VAPID_EMAIL?: string;
   PILOT_STORE?: string;
+  AUTH_KV?: import('@cloudflare/workers-types').KVNamespace;
   AURA_DB: import('@cloudflare/workers-types').D1Database;
+}
+
+const KITCHEN_EXTRA_ROLES = ['kitchen', 'bep', 'barista', 'chef', 'staff', 'cashier'] as const;
+
+async function isStaffPreferenceEnabled(
+  env: PushEnv,
+  effectiveTenant: string,
+  staffId: string | null | undefined,
+  prefKey: 'orderAlertsEnabled' | 'shiftRemindersEnabled'
+): Promise<boolean> {
+  if (!env.AUTH_KV || !staffId || !String(staffId).trim()) return true;
+  const cleanId = String(staffId).trim();
+  try {
+    const scopedKey = `config:staff_notification_settings:${effectiveTenant}:${cleanId}`;
+    const raw =
+      (await env.AUTH_KV.get(scopedKey)) ??
+      (effectiveTenant === 'default' ? await env.AUTH_KV.get(`config:staff_notification_settings:${cleanId}`) : null);
+    if (!raw) return true;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (typeof parsed[prefKey] === 'boolean') {
+      return parsed[prefKey] as boolean;
+    }
+  } catch {
+    // Fail open on corrupt settings JSON
+  }
+  return true;
+}
+
+async function isSoundAlertsEnabled(env: PushEnv, effectiveTenant: string): Promise<boolean> {
+  if (!env.AUTH_KV) return false;
+  try {
+    const tenantKey = `config:notification_settings:${effectiveTenant}`;
+    const raw =
+      (await env.AUTH_KV.get(tenantKey)) ??
+      (effectiveTenant === 'default' ? await env.AUTH_KV.get('config:notification_settings') : null);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as { soundAlerts?: unknown };
+    return Boolean(parsed.soundAlerts);
+  } catch {
+    return false;
+  }
+}
+
+async function isAutoNotifyNewOrderEnabled(env: PushEnv, effectiveTenant: string): Promise<boolean> {
+  if (!env.AUTH_KV) return true;
+  try {
+    const tenantKey = `config:notification_settings:${effectiveTenant}`;
+    const raw =
+      (await env.AUTH_KV.get(tenantKey)) ??
+      (effectiveTenant === 'default' ? await env.AUTH_KV.get('config:notification_settings') : null);
+    if (!raw) return true;
+    const parsed = JSON.parse(raw) as { autoNotifyNewOrder?: unknown };
+    if (typeof parsed.autoNotifyNewOrder === 'boolean') {
+      return parsed.autoNotifyNewOrder;
+    }
+  } catch {
+    // Fail open on corrupt settings JSON so orders are not silently dropped
+  }
+  return true;
 }
 
 interface Subscription {
@@ -66,7 +126,7 @@ export async function sendPushToCustomer(
     if (effectiveTenant && effectiveTenant !== '*') {
       try {
         const { results } = await env.AURA_DB.prepare(
-          "SELECT id, endpoint, auth_key, p256dh_key, customer_id, role, tenant_id FROM push_subscriptions WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          "SELECT ps.id, ps.endpoint, ps.auth_key, ps.p256dh_key, ps.customer_id, ps.role, ps.tenant_id FROM push_subscriptions ps LEFT JOIN customers c ON c.id = ps.customer_id WHERE ps.customer_id = ? AND COALESCE(NULLIF(TRIM(ps.tenant_id), ''), 'default') = ? AND c.anonymized_at IS NULL"
         ).bind(cleanCustomerId, effectiveTenant).all<Subscription>();
         subscriptions = results || [];
       } catch {
@@ -81,8 +141,9 @@ export async function sendPushToCustomer(
       }
     } else {
       const { results } = await env.AURA_DB.prepare(
-        'SELECT id, endpoint, auth_key, p256dh_key, customer_id, role FROM push_subscriptions WHERE customer_id = ?'
-      ).bind(cleanCustomerId).all<Subscription>();
+        'SELECT ps.id, ps.endpoint, ps.auth_key, ps.p256dh_key, ps.customer_id, ps.role FROM push_subscriptions ps LEFT JOIN customers c ON c.id = ps.customer_id WHERE ps.customer_id = ? AND c.anonymized_at IS NULL'
+      ).bind(cleanCustomerId).all<Subscription>()
+        .catch(() => env.AURA_DB.prepare('SELECT id, endpoint, auth_key, p256dh_key, customer_id, role FROM push_subscriptions WHERE customer_id = ?').bind(cleanCustomerId).all<Subscription>());
       subscriptions = results || [];
     }
   } else {
@@ -90,7 +151,7 @@ export async function sendPushToCustomer(
     if (effectiveTenant && effectiveTenant !== '*') {
       try {
         const { results } = await env.AURA_DB.prepare(
-          "SELECT id, endpoint, auth_key, p256dh_key, customer_id, role, tenant_id FROM push_subscriptions WHERE COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          "SELECT ps.id, ps.endpoint, ps.auth_key, ps.p256dh_key, ps.customer_id, ps.role, ps.tenant_id FROM push_subscriptions ps LEFT JOIN customers c ON c.id = ps.customer_id WHERE COALESCE(NULLIF(TRIM(ps.tenant_id), ''), 'default') = ? AND (ps.customer_id IS NULL OR c.anonymized_at IS NULL)"
         ).bind(effectiveTenant).all<Subscription>();
         subscriptions = results || [];
       } catch {
@@ -105,8 +166,9 @@ export async function sendPushToCustomer(
       }
     } else {
       const { results } = await env.AURA_DB.prepare(
-        'SELECT id, endpoint, auth_key, p256dh_key, customer_id, role FROM push_subscriptions'
-      ).all<Subscription>();
+        'SELECT ps.id, ps.endpoint, ps.auth_key, ps.p256dh_key, ps.customer_id, ps.role FROM push_subscriptions ps LEFT JOIN customers c ON c.id = ps.customer_id WHERE ps.customer_id IS NULL OR c.anonymized_at IS NULL'
+      ).all<Subscription>()
+        .catch(() => env.AURA_DB.prepare('SELECT id, endpoint, auth_key, p256dh_key, customer_id, role FROM push_subscriptions').all<Subscription>());
       subscriptions = results || [];
     }
   }
@@ -183,11 +245,23 @@ export async function sendPushToStaff(
   initPush(env);
   const effectiveTenant = tenantId || resolvePilotStore(env as unknown as Parameters<typeof resolvePilotStore>[0]);
 
-  // Build query: all non-customer roles, or specific role
+  if (role === STAFF_PUSH_ROLE && payload.data?.type === 'new_order') {
+    const enabled = await isAutoNotifyNewOrderEnabled(env, effectiveTenant);
+    if (!enabled) {
+      log.info('Auto new-order push disabled by admin notification settings', { tenantId: effectiveTenant });
+      return { sent: 0, failed: 0 };
+    }
+  }
+
+  // Build query: all non-customer roles, or specific role (expanding STAFF_PUSH_ROLE to kitchen-capable roles)
   let query = `SELECT id, endpoint, auth_key, p256dh_key, customer_id, role FROM push_subscriptions WHERE role != ?`;
   const params: unknown[] = [CUSTOMER_PUSH_ROLE];
 
-  if (role) {
+  if (role === STAFF_PUSH_ROLE) {
+    const placeholders = KITCHEN_EXTRA_ROLES.map(() => '?').join(', ');
+    query += ` AND (role = ? OR role IN (${placeholders}))`;
+    params.push(STAFF_PUSH_ROLE, ...KITCHEN_EXTRA_ROLES);
+  } else if (role) {
     query += ' AND role = ?';
     params.push(role);
   }
@@ -220,6 +294,31 @@ export async function sendPushToStaff(
     subscriptions = subscriptions.filter(s => !s.customer_id || !excludeCustomerIds.includes(s.customer_id));
   }
 
+  const eventType = typeof payload.data?.type === 'string' ? payload.data.type : '';
+  const isOrderAlert = eventType === 'new_order' || role === STAFF_PUSH_ROLE;
+  const isShiftReminder = eventType === 'shift_reminder' || eventType === 'shift';
+
+  if (env.AUTH_KV && (isOrderAlert || isShiftReminder)) {
+    const prefKey = isShiftReminder ? 'shiftRemindersEnabled' : 'orderAlertsEnabled';
+    const filteredSubs: Subscription[] = [];
+    for (const sub of subscriptions) {
+      const allowed = await isStaffPreferenceEnabled(env, effectiveTenant, sub.customer_id, prefKey);
+      if (allowed) {
+        filteredSubs.push(sub);
+      }
+    }
+    subscriptions = filteredSubs;
+  }
+
+  const soundAlerts = await isSoundAlertsEnabled(env, effectiveTenant);
+  const enrichedPayload: PushPayload = {
+    ...payload,
+    data: {
+      ...(payload.data || {}),
+      soundAlerts,
+    },
+  };
+
   let sent = 0;
   let failed = 0;
 
@@ -233,7 +332,7 @@ export async function sendPushToStaff(
             p256dh: sub.p256dh_key
           }
         },
-        JSON.stringify(payload)
+        JSON.stringify(enrichedPayload)
       );
       sent++;
     } catch (err: unknown) {

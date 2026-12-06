@@ -10,5 +10,5 @@
 
 import { openApiTablesRouter } from './openapi-tables-handlers';
 
-export { openApiTablesRouter } from './openapi-tables-handlers';
+export { openApiTablesRouter, openApiTableZonesRouter } from './openapi-tables-handlers';
 export default openApiTablesRouter;

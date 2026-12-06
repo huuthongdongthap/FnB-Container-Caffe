@@ -78,6 +78,14 @@ fi
 
 # ── Optional: full deploy path via deploy-branded.sh ──────────────────────
 if [[ "${1:-}" == "--deploy" ]]; then
+  if [[ -z "${BRANDED_D1_DATABASE_ID:-}" || -z "${BRANDED_AUTH_KV_ID:-}" ]]; then
+    echo "ERROR: BRANDED_D1_DATABASE_ID and BRANDED_AUTH_KV_ID are required for --deploy (refusing to bind production D1/KV)." >&2
+    exit 1
+  fi
+  if [[ "$BRANDED_D1_DATABASE_ID" == 97ae7a5f-* || "$BRANDED_AUTH_KV_ID" == 789e7cf1-* ]]; then
+    echo "ERROR: Refusing to deploy demo instance against production D1 or AUTH_KV." >&2
+    exit 1
+  fi
   echo ""
   echo "--- Running branded deploy for demo instance ---"
   bash "$SCRIPT_DIR/deploy-branded.sh" "$DEMO_NAME" "demo-cafe.auraspace.cafe" --skip-tests

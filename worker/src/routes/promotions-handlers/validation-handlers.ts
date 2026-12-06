@@ -4,9 +4,49 @@ import { validatePromotionSchema, redeemPromotionSchema } from '../../lib/valida
 import { optionalAuth } from '../../middleware/auth';
 import { isHQSuperAdmin, matchesTenantRow, resolvePublicTenantId } from '../../middleware/tenant';
 import { verifyGuestOrderToken } from '../../../../packages/domain/customer/policies/order-ownership-policy';
+import {
+  findLoyaltyVoucherByCode,
+  validateLoyaltyVoucher,
+} from '../../../../packages/domain/order/loyalty-voucher';
 import type { Env } from '../../types/env';
-import { isPlaceholderPhone } from './helpers';
+import { isPlaceholderPhone, normalizePromoPhone } from './helpers';
+import {
+  normalizePromotionDiscountType,
+  normalizePromotionDiscountValue,
+  normalizePromotionMaxDiscount,
+  normalizePromotionMinOrder,
+} from './promotion-schema-normalize';
 import type { PromotionCode } from './types';
+
+/**
+ * Tenant-first promotion lookup. A same-code row from another tenant must
+ * never answer the query, not even transiently: scope by tenant first and only
+ * fall back to an unscoped scan when the scoped statement fails on legacy
+ * schemas, then re-check tenant ownership on the row.
+ */
+async function findPromotionByCodeForTenant(
+  db: D1Database,
+  upperCode: string,
+  tenantId: string,
+): Promise<(PromotionCode & { tenant_id?: string | null; type?: string }) | null> {
+  if (tenantId !== '*') {
+    const scoped = await db
+      .prepare(
+        "SELECT * FROM promotions WHERE UPPER(code) = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+      )
+      .bind(upperCode, tenantId)
+      .first<PromotionCode & { tenant_id?: string | null; type?: string }>()
+      .catch(() => undefined);
+    if (scoped !== undefined) {
+      return scoped && matchesTenantRow(scoped as unknown as Record<string, unknown>, tenantId) ? scoped : null;
+    }
+  }
+  const row = await db
+    .prepare('SELECT * FROM promotions WHERE UPPER(code) = ?')
+    .bind(upperCode)
+    .first<PromotionCode & { tenant_id?: string | null; type?: string }>();
+  return row && matchesTenantRow(row as unknown as Record<string, unknown>, tenantId) ? row : null;
+}
 
 function getTenantId(c: {
   env: Env;
@@ -92,9 +132,8 @@ function computePromotionDiscountAmount(
   percentFallback: number,
   maxDiscountCap: number,
 ): number {
-  const rawType = String(promoRow.discount_type ?? promoRow.type ?? '').toLowerCase();
-  const isFixed = rawType === 'fixed' || rawType === 'fixed_amount' || rawType === 'amount';
-  const fixedValue = Number(promoRow.discount_value ?? promoRow.value ?? promoRow.percent ?? 0);
+  const isFixed = normalizePromotionDiscountType(promoRow) === 'fixed';
+  const fixedValue = normalizePromotionDiscountValue(promoRow);
   const rawDiscount = isFixed
     ? Math.max(0, Math.round(fixedValue))
     : Math.max(0, Math.round((orderTotal * percentFallback) / 100));
@@ -228,18 +267,8 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
     const isWelcome = upperCode === 'WELCOME';
 
     const tenantId = getTenantId(c);
-    let promo = await db.prepare(
-      'SELECT * FROM promotions WHERE UPPER(code) = ?'
-    ).bind(upperCode).first<PromotionCode & { tenant_id?: string | null }>();
+    let promo = await findPromotionByCodeForTenant(db, upperCode, tenantId);
 
-    if (promo && !matchesTenantRow(promo as unknown as Record<string, unknown>, tenantId)) {
-      const scoped = tenantId !== '*'
-        ? await db.prepare(
-            "SELECT * FROM promotions WHERE UPPER(code) = ? AND (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?2)"
-          ).bind(upperCode, tenantId).first<PromotionCode & { tenant_id?: string | null }>().catch(() => null)
-        : null;
-      promo = scoped && matchesTenantRow(scoped as unknown as Record<string, unknown>, tenantId) ? scoped : null;
-    }
     if (promo && Number(promo.is_active ?? 1) === 0) {
       promo = null;
     } else if (!promo && isWelcome) {
@@ -247,21 +276,58 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
     }
 
     if (!promo) {
+      const loyaltyVoucher = await findLoyaltyVoucherByCode(db, upperCode, tenantId);
+      if (loyaltyVoucher) {
+        const authUser = c.get('user' as never) as {
+          id?: string;
+          sub?: string;
+          customerId?: string;
+          role?: string;
+        } | undefined;
+        const role = String(authUser?.role ?? '').trim().toLowerCase();
+        const isStaff = ['staff', 'cashier', 'waiter', 'barista', 'supervisor', 'manager', 'admin', 'owner'].includes(role);
+        const callerCustomerId = isStaff
+          ? (data.customer_id || null)
+          : (authUser?.customerId || authUser?.id || authUser?.sub || null);
+        const check = validateLoyaltyVoucher(loyaltyVoucher, {
+          customerId: callerCustomerId,
+          allowStaffOverride: isStaff,
+          orderTotal: data.order_total,
+        });
+        if (!check.valid) {
+          return c.json({ success: true, data: { valid: false, reason: check.reason } });
+        }
+        return c.json({
+          success: true,
+          data: {
+            valid: true,
+            code: loyaltyVoucher.code,
+            source: 'loyalty_voucher',
+            title: loyaltyVoucher.title,
+            discount_type: loyaltyVoucher.discount_type,
+            percent: loyaltyVoucher.discount_type === 'percent' ? loyaltyVoucher.discount_value : 0,
+            discount_value: loyaltyVoucher.discount_value,
+            max_discount: loyaltyVoucher.max_discount,
+            min_order: loyaltyVoucher.min_order,
+            ...(check.discountAmount !== undefined ? { discount_amount: check.discountAmount } : {}),
+          },
+        });
+      }
       return c.json({ success: true, data: { valid: false, reason: 'Mã không tồn tại hoặc đã bị vô hiệu hoá' } });
     }
 
-    // Check start date
-    if (promo.starts_at && new Date(promo.starts_at) > new Date()) {
+    const validatePromoRow = promo as unknown as Record<string, unknown>;
+    const validateStartsAt = promo.starts_at ?? (validatePromoRow.valid_from as string | null | undefined);
+    if (validateStartsAt && new Date(validateStartsAt) > new Date()) {
       return c.json({ success: true, data: { valid: false, reason: 'Chương trình chưa bắt đầu' } });
     }
 
-    // Check expiration (WELCOME never expires per store policy)
-    if (!isWelcome && promo.expires_at && new Date(promo.expires_at) < new Date()) {
+    const validateExpiresAt = promo.expires_at ?? (validatePromoRow.valid_to as string | null | undefined);
+    if (validateExpiresAt && new Date(validateExpiresAt) < new Date()) {
       return c.json({ success: true, data: { valid: false, reason: 'Code has expired' } });
     }
 
-    // Check usage limit (WELCOME has no global cap)
-    const validatePromoRow = promo as unknown as Record<string, unknown>;
+    // Check usage limit
     const validateMaxUses = Math.max(
       Number(promo.usage_limit ?? 0) > 0 ? Number(promo.usage_limit) : 0,
       Number(validatePromoRow.max_uses ?? 0) > 0 ? Number(validatePromoRow.max_uses) : 0,
@@ -270,17 +336,18 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
       Number(promo.usage_count ?? 0),
       Number(validatePromoRow.current_uses ?? validatePromoRow.used_count ?? 0),
     );
-    if (!isWelcome && validateMaxUses > 0 && validateCurrentUses >= validateMaxUses) {
+    if (validateMaxUses > 0 && validateCurrentUses >= validateMaxUses) {
       return c.json({ success: true, data: { valid: false, reason: 'Mã đã hết lượt sử dụng' } });
     }
 
     // Check min order
-    if (data.order_total !== undefined && data.order_total < promo.min_order) {
+    const validateMinOrder = normalizePromotionMinOrder(validatePromoRow);
+    if (data.order_total !== undefined && data.order_total < validateMinOrder) {
       return c.json({
         success: true,
         data: {
           valid: false,
-          reason: `Minimum order ${promo.min_order.toLocaleString('vi-VN')}đ required`
+          reason: `Minimum order ${validateMinOrder.toLocaleString('vi-VN')}đ required`
         }
       });
     }
@@ -317,24 +384,47 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
     const validatePerCustomerLimit = Number(
       validatePromoRow.usage_limit_per_customer ?? validatePromoRow.max_uses_per_customer ?? validatePromoRow.per_customer_limit ?? 0
     );
-    if (!isWelcome && validatePerCustomerLimit > 0 && validateCustomerId) {
+    const validateRawPhone = data.customer_phone || user?.phone;
+    const validateNormalizedPhone = validateRawPhone && !isPlaceholderPhone(validateRawPhone)
+      ? normalizePromoPhone(validateRawPhone)
+      : '';
+    const validatePhoneKey = validateNormalizedPhone ? `phone:${validateNormalizedPhone}` : '';
+    const validatePerCustomerKey = validateCustomerId || validatePhoneKey;
+    const validateSecondaryKey = validateCustomerId && validatePhoneKey && validateCustomerId !== validatePhoneKey ? validatePhoneKey : '';
+    if (validatePerCustomerLimit > 0 && validatePerCustomerKey) {
       try {
+        const scopedTenant = tenantId === '*' ? 'default' : tenantId;
         const custRedemptions = await db
           .prepare(
-            "SELECT COUNT(*) AS cnt FROM promotion_redemptions WHERE (promotion_id = ? OR UPPER(code) = ?) AND customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+            "SELECT COUNT(*) AS cnt FROM promotion_redemptions WHERE (promotion_id = ? OR UPPER(code) = ?) AND (customer_id = ? OR (? != '' AND customer_id = ?)) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
           )
-          .bind(promo.id ?? promo.code, upperCode, validateCustomerId, tenantId === '*' ? 'default' : tenantId)
+          .bind(promo.id ?? promo.code, upperCode, validatePerCustomerKey, validateSecondaryKey, validateSecondaryKey, scopedTenant)
           .first<{ cnt?: number }>()
           .catch(() =>
             db
               .prepare(
-                'SELECT COUNT(*) AS cnt FROM promotion_redemptions WHERE (promotion_id = ? OR UPPER(code) = ?) AND customer_id = ?'
+                "SELECT COUNT(*) AS cnt FROM promotion_redemptions WHERE (promotion_id = ? OR UPPER(code) = ?) AND (customer_id = ? OR (? != '' AND customer_id = ?))"
               )
-              .bind(promo.id ?? promo.code, upperCode, validateCustomerId)
+              .bind(promo.id ?? promo.code, upperCode, validatePerCustomerKey, validateSecondaryKey, validateSecondaryKey)
               .first<{ cnt?: number }>()
               .catch(() => null)
           );
-        if (Number(custRedemptions?.cnt ?? 0) >= validatePerCustomerLimit) {
+        const custUsages = await db
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM promotion_usages WHERE promotion_id = ? AND (customer_id = ? OR (? != '' AND customer_id = ?)) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          )
+          .bind(promo.id ?? promo.code, validatePerCustomerKey, validateSecondaryKey, validateSecondaryKey, scopedTenant)
+          .first<{ cnt?: number }>()
+          .catch(() =>
+            db
+              .prepare(
+                "SELECT COUNT(*) AS cnt FROM promotion_usages WHERE promotion_id = ? AND (customer_id = ? OR (? != '' AND customer_id = ?))"
+              )
+              .bind(promo.id ?? promo.code, validatePerCustomerKey, validateSecondaryKey, validateSecondaryKey)
+              .first<{ cnt?: number }>()
+              .catch(() => null)
+          );
+        if (Number(custRedemptions?.cnt ?? 0) + Number(custUsages?.cnt ?? 0) >= validatePerCustomerLimit) {
           return c.json({
             success: true,
             data: { valid: false, reason: 'Bạn đã hết lượt sử dụng mã này' }
@@ -346,9 +436,9 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
     }
 
     const promoRow = promo as unknown as Record<string, unknown>;
-    const rawPercent = Number(promo.percent ?? promoRow.value ?? promoRow.discount_value ?? 0);
+    const rawPercent = normalizePromotionDiscountValue(promoRow);
     const percent = isWelcome ? (rawPercent || 10) : rawPercent;
-    const rawMaxDiscount = Number(promo.max_discount ?? promoRow.max_discount_value ?? promoRow.max_discount_amount ?? 0);
+    const rawMaxDiscount = normalizePromotionMaxDiscount(promoRow);
     const maxDiscount = isWelcome ? (rawMaxDiscount || 30000) : rawMaxDiscount;
     const discountAmount = data.order_total !== undefined
       ? computePromotionDiscountAmount(promoRow, data.order_total, percent, maxDiscount)
@@ -359,9 +449,11 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
       data: {
         valid: true,
         code: promo.code,
+        discount_type: normalizePromotionDiscountType(promoRow),
+        discount_value: percent,
         percent,
         max_discount: maxDiscount,
-        min_order: promo.min_order,
+        min_order: validateMinOrder,
         ...(discountAmount !== undefined ? { discount_amount: discountAmount } : {})
       }
     });
@@ -383,18 +475,8 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
     const isWelcome = upperCode === 'WELCOME';
 
     const tenantId = getTenantId(c);
-    let promo = await db.prepare(
-      'SELECT * FROM promotions WHERE UPPER(code) = ?'
-    ).bind(upperCode).first<PromotionCode & { tenant_id?: string | null; type?: string }>();
+    let promo = await findPromotionByCodeForTenant(db, upperCode, tenantId);
 
-    if (promo && !matchesTenantRow(promo as unknown as Record<string, unknown>, tenantId)) {
-      const scoped = tenantId !== '*'
-        ? await db.prepare(
-            "SELECT * FROM promotions WHERE UPPER(code) = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-          ).bind(upperCode, tenantId).first<PromotionCode & { tenant_id?: string | null; type?: string }>().catch(() => null)
-        : null;
-      promo = scoped && matchesTenantRow(scoped as unknown as Record<string, unknown>, tenantId) ? scoped : null;
-    }
     if (promo && Number(promo.is_active ?? 1) === 0) {
       promo = null;
     } else if (!promo && isWelcome) {
@@ -405,20 +487,22 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
       return c.json({ success: false, error: 'Invalid code' }, 400);
     }
 
-    if (promo.starts_at && new Date(promo.starts_at) > new Date()) {
+    const promoRow = promo as unknown as Record<string, unknown>;
+    const redeemStartsAt = promo.starts_at ?? (promoRow.valid_from as string | null | undefined);
+    if (redeemStartsAt && new Date(redeemStartsAt) > new Date()) {
       return c.json({ success: false, error: 'Chương trình chưa bắt đầu' }, 400);
     }
 
-    if (!isWelcome && promo.expires_at && new Date(promo.expires_at) < new Date()) {
+    const redeemExpiresAt = promo.expires_at ?? (promoRow.valid_to as string | null | undefined);
+    if (redeemExpiresAt && new Date(redeemExpiresAt) < new Date()) {
       return c.json({ success: false, error: 'Code has expired' }, 400);
     }
 
-    const promoRow = promo as unknown as Record<string, unknown>;
-    const rawPercent = Number(promo.percent ?? promoRow.value ?? promoRow.discount_value ?? 0);
+    const rawPercent = normalizePromotionDiscountValue(promoRow);
     const percent = isWelcome ? (rawPercent || 10) : rawPercent;
-    const rawMaxDiscount = Number(promo.max_discount ?? promoRow.max_discount_value ?? promoRow.max_discount_amount ?? 0);
+    const rawMaxDiscount = normalizePromotionMaxDiscount(promoRow);
     const maxDiscount = isWelcome ? (rawMaxDiscount || 30000) : rawMaxDiscount;
-    const minOrder = Number(promo.min_order ?? promoRow.min_order_value ?? promoRow.min_order_amount ?? 0);
+    const minOrder = normalizePromotionMinOrder(promoRow);
     const isWelcomePromo = isWelcome || promo.type === 'welcome_new_customer';
 
     type RedeemOrderLookupRow = {
@@ -480,7 +564,7 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
       tenantId?: string;
     } | undefined;
     const isStaffRole = Boolean(
-      user?.role && ['owner', 'manager', 'supervisor', 'staff', 'admin', 'superadmin', 'cashier', 'waiter'].includes(String(user.role).toLowerCase())
+      user?.role && ['owner', 'manager', 'supervisor', 'staff', 'admin', 'super_admin', 'superadmin', 'cashier', 'waiter', 'phuc_vu'].includes(String(user.role).toLowerCase())
     );
     const staffTenant = user?.tenantId ? String(user.tenantId).trim() : '';
     const isPrivilegedStaff = isStaffRole && (
@@ -646,31 +730,55 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
       Number(promo.usage_count ?? 0),
       Number(promoRow.current_uses ?? promoRow.used_count ?? 0),
     );
-    if (!isWelcome && maxUsesLimit > 0 && currentUsesCount >= maxUsesLimit) {
+    if (maxUsesLimit > 0 && currentUsesCount >= maxUsesLimit) {
       return c.json({ success: false, error: 'Usage limit reached' }, 400);
     }
 
     const perCustomerLimit = Number(
       promoRow.usage_limit_per_customer ?? promoRow.max_uses_per_customer ?? promoRow.per_customer_limit ?? 0
     );
-    if (!isWelcome && perCustomerLimit > 0 && effectiveCustomerId) {
+    const normalizedCustomerPhone = effectiveCustomerPhone && !isPlaceholderPhone(effectiveCustomerPhone)
+      ? normalizePromoPhone(effectiveCustomerPhone)
+      : '';
+    const phoneCustomerKey = normalizedCustomerPhone ? `phone:${normalizedCustomerPhone}` : '';
+    const effectivePerCustomerKey = effectiveCustomerId || phoneCustomerKey;
+    const secondaryCustomerKey = effectiveCustomerId && phoneCustomerKey && effectiveCustomerId !== phoneCustomerKey ? phoneCustomerKey : '';
+    let priorExternalUsageCount = 0;
+    if (perCustomerLimit > 0 && effectivePerCustomerKey) {
       try {
+        const scopedTenant = tenantId === '*' ? 'default' : tenantId;
         const custRedemptions = await db
           .prepare(
-            "SELECT COUNT(*) AS cnt FROM promotion_redemptions WHERE (promotion_id = ? OR UPPER(code) = ?) AND customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+            "SELECT COUNT(*) AS cnt FROM promotion_redemptions WHERE (promotion_id = ? OR UPPER(code) = ?) AND (customer_id = ? OR (? != '' AND customer_id = ?)) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
           )
-          .bind(promo.id ?? promo.code, upperCode, effectiveCustomerId, tenantId === '*' ? 'default' : tenantId)
+          .bind(promo.id ?? promo.code, upperCode, effectivePerCustomerKey, secondaryCustomerKey, secondaryCustomerKey, scopedTenant)
           .first<{ cnt?: number }>()
           .catch(() =>
             db
               .prepare(
-                'SELECT COUNT(*) AS cnt FROM promotion_redemptions WHERE (promotion_id = ? OR UPPER(code) = ?) AND customer_id = ?'
+                "SELECT COUNT(*) AS cnt FROM promotion_redemptions WHERE (promotion_id = ? OR UPPER(code) = ?) AND (customer_id = ? OR (? != '' AND customer_id = ?))"
               )
-              .bind(promo.id ?? promo.code, upperCode, effectiveCustomerId)
+              .bind(promo.id ?? promo.code, upperCode, effectivePerCustomerKey, secondaryCustomerKey, secondaryCustomerKey)
               .first<{ cnt?: number }>()
               .catch(() => null)
           );
-        if (Number(custRedemptions?.cnt ?? 0) >= perCustomerLimit) {
+        const custUsages = await db
+          .prepare(
+            "SELECT COUNT(*) AS cnt FROM promotion_usages WHERE promotion_id = ? AND (customer_id = ? OR (? != '' AND customer_id = ?)) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          )
+          .bind(promo.id ?? promo.code, effectivePerCustomerKey, secondaryCustomerKey, secondaryCustomerKey, scopedTenant)
+          .first<{ cnt?: number }>()
+          .catch(() =>
+            db
+              .prepare(
+                "SELECT COUNT(*) AS cnt FROM promotion_usages WHERE promotion_id = ? AND (customer_id = ? OR (? != '' AND customer_id = ?))"
+              )
+              .bind(promo.id ?? promo.code, effectivePerCustomerKey, secondaryCustomerKey, secondaryCustomerKey)
+              .first<{ cnt?: number }>()
+              .catch(() => null)
+          );
+        priorExternalUsageCount = Number(custUsages?.cnt ?? 0);
+        if (Number(custRedemptions?.cnt ?? 0) + priorExternalUsageCount >= perCustomerLimit) {
           return c.json({ success: false, error: 'Per-customer usage limit reached' }, 400);
         }
       } catch {
@@ -680,53 +788,88 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
 
     const discountAmount = computePromotionDiscountAmount(promoRow, effectiveOrderTotal, percent, maxDiscount);
 
-    // Increment usage with atomic conditional guard
-    if (!isWelcome && promo.usage_limit && promo.usage_limit > 0) {
+    // Increment usage with atomic conditional guard across both legacy usage_limit/usage_count and OpenAPI max_uses/current_uses
+    if (maxUsesLimit > 0) {
       let usageRes: { meta?: { changes?: number } } | null = null;
       if (promo.id !== undefined && promo.id !== null) {
         if (tenantId !== '*') {
           try {
             usageRes = await db.prepare(
-              "UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE id = ? AND (tenant_id = ? OR (? = 'default' AND (tenant_id IS NULL OR TRIM(tenant_id) = ''))) AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(usage_count, 0) < usage_limit)"
-            ).bind(promo.id, tenantId, tenantId).run();
+              "UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1, current_uses = COALESCE(current_uses, 0) + 1 WHERE id = ? AND (tenant_id = ? OR (? = 'default' AND (tenant_id IS NULL OR TRIM(tenant_id) = ''))) AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(usage_count, 0) < usage_limit) AND (max_uses IS NULL OR max_uses = 0 OR COALESCE(current_uses, 0) < max_uses) AND COALESCE(usage_count, 0) < ? AND COALESCE(current_uses, 0) < ?"
+            ).bind(promo.id, tenantId, tenantId, maxUsesLimit, maxUsesLimit).run();
           } catch {
             try {
               usageRes = await db.prepare(
-                "UPDATE promotions SET used_count = COALESCE(used_count, 0) + 1 WHERE id = ? AND (tenant_id = ? OR (? = 'default' AND (tenant_id IS NULL OR TRIM(tenant_id) = '')))"
-              ).bind(promo.id, tenantId, tenantId).run();
+                "UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE id = ? AND (tenant_id = ? OR (? = 'default' AND (tenant_id IS NULL OR TRIM(tenant_id) = ''))) AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(usage_count, 0) < usage_limit) AND COALESCE(usage_count, 0) < ?"
+              ).bind(promo.id, tenantId, tenantId, maxUsesLimit).run();
             } catch {
-              if (tenantId === 'default') {
+              try {
                 usageRes = await db.prepare(
-                  'UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE id = ? AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(usage_count, 0) < usage_limit)'
-                ).bind(promo.id).run();
-              } else {
-                usageRes = { meta: { changes: 0 } };
+                  "UPDATE promotions SET current_uses = COALESCE(current_uses, 0) + 1 WHERE id = ? AND (tenant_id = ? OR (? = 'default' AND (tenant_id IS NULL OR TRIM(tenant_id) = ''))) AND (max_uses IS NULL OR max_uses = 0 OR COALESCE(current_uses, 0) < max_uses) AND COALESCE(current_uses, 0) < ?"
+                ).bind(promo.id, tenantId, tenantId, maxUsesLimit).run();
+              } catch {
+                try {
+                  usageRes = await db.prepare(
+                    "UPDATE promotions SET used_count = COALESCE(used_count, 0) + 1 WHERE id = ? AND (tenant_id = ? OR (? = 'default' AND (tenant_id IS NULL OR TRIM(tenant_id) = ''))) AND COALESCE(used_count, 0) < ?"
+                  ).bind(promo.id, tenantId, tenantId, maxUsesLimit).run();
+                } catch {
+                  if (tenantId === 'default') {
+                    usageRes = await db.prepare(
+                      'UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1, current_uses = COALESCE(current_uses, 0) + 1 WHERE id = ? AND COALESCE(usage_count, 0) < ? AND COALESCE(current_uses, 0) < ?'
+                    ).bind(promo.id, maxUsesLimit, maxUsesLimit).run().catch(() =>
+                      db.prepare(
+                        'UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE id = ? AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(usage_count, 0) < usage_limit) AND COALESCE(usage_count, 0) < ?'
+                      ).bind(promo.id, maxUsesLimit).run()
+                    );
+                  } else {
+                    usageRes = { meta: { changes: 0 } };
+                  }
+                }
               }
             }
           }
         } else {
           usageRes = await db.prepare(
-            'UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE id = ? AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(usage_count, 0) < usage_limit)'
-          ).bind(promo.id).run();
+            'UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1, current_uses = COALESCE(current_uses, 0) + 1 WHERE id = ? AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(usage_count, 0) < usage_limit) AND (max_uses IS NULL OR max_uses = 0 OR COALESCE(current_uses, 0) < max_uses) AND COALESCE(usage_count, 0) < ? AND COALESCE(current_uses, 0) < ?'
+          ).bind(promo.id, maxUsesLimit, maxUsesLimit).run().catch(() =>
+            db.prepare(
+              'UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE id = ? AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(usage_count, 0) < usage_limit) AND COALESCE(usage_count, 0) < ?'
+            ).bind(promo.id, maxUsesLimit).run()
+          );
         }
       } else if (tenantId !== '*') {
         try {
           usageRes = await db.prepare(
-            "UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE code = ? AND (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?2) AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(usage_count, 0) < usage_limit)"
-          ).bind(promo.code, tenantId).run();
+            "UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE code = ? AND (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?2) AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(usage_count, 0) < usage_limit) AND (max_uses IS NULL OR max_uses = 0 OR COALESCE(current_uses, 0) < max_uses) AND COALESCE(usage_count, 0) < ?3 AND COALESCE(current_uses, 0) < ?3"
+          ).bind(promo.code, tenantId, maxUsesLimit).run();
+          if ((usageRes?.meta?.changes ?? 1) > 0) {
+            await db.prepare(
+              "UPDATE promotions SET current_uses = COALESCE(current_uses, 0) + 1 WHERE code = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+            ).bind(promo.code, tenantId).run().catch(() => {});
+          }
         } catch {
-          if (tenantId === 'default') {
+          try {
             usageRes = await db.prepare(
-              'UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE code = ? AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(usage_count, 0) < usage_limit)'
-            ).bind(promo.code).run();
-          } else {
-            usageRes = { meta: { changes: 0 } };
+              "UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE code = ? AND (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?2) AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(usage_count, 0) < usage_limit) AND COALESCE(usage_count, 0) < ?3"
+            ).bind(promo.code, tenantId, maxUsesLimit).run();
+          } catch {
+            if (tenantId === 'default') {
+              usageRes = await db.prepare(
+                'UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE code = ? AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(usage_count, 0) < usage_limit) AND COALESCE(usage_count, 0) < ?'
+              ).bind(promo.code, maxUsesLimit).run();
+            } else {
+              usageRes = { meta: { changes: 0 } };
+            }
           }
         }
       } else {
         usageRes = await db.prepare(
-          'UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE code = ? AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(usage_count, 0) < usage_limit)'
-        ).bind(promo.code).run();
+          'UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1, current_uses = COALESCE(current_uses, 0) + 1 WHERE code = ? AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(usage_count, 0) < usage_limit) AND (max_uses IS NULL OR max_uses = 0 OR COALESCE(current_uses, 0) < max_uses) AND COALESCE(usage_count, 0) < ? AND COALESCE(current_uses, 0) < ?'
+        ).bind(promo.code, maxUsesLimit, maxUsesLimit).run().catch(() =>
+          db.prepare(
+            'UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE code = ? AND (usage_limit IS NULL OR usage_limit = 0 OR COALESCE(usage_count, 0) < usage_limit) AND COALESCE(usage_count, 0) < ?'
+          ).bind(promo.code, maxUsesLimit).run()
+        );
       }
       if ((usageRes?.meta?.changes ?? 1) === 0) {
         return c.json({ success: false, error: 'Usage limit reached' }, 409);
@@ -736,21 +879,32 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
         if (promo.id !== undefined && promo.id !== null) {
           if (tenantId !== '*') {
             await db.prepare(
-              "UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE id = ? AND (tenant_id = ? OR (? = 'default' AND (tenant_id IS NULL OR TRIM(tenant_id) = '')))"
-            ).bind(promo.id, tenantId, tenantId).run();
+              "UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1, current_uses = COALESCE(current_uses, 0) + 1 WHERE id = ? AND (tenant_id = ? OR (? = 'default' AND (tenant_id IS NULL OR TRIM(tenant_id) = '')))"
+            ).bind(promo.id, tenantId, tenantId).run().catch(() =>
+              db.prepare(
+                "UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE id = ? AND (tenant_id = ? OR (? = 'default' AND (tenant_id IS NULL OR TRIM(tenant_id) = '')))"
+              ).bind(promo.id, tenantId, tenantId).run()
+            );
           } else {
             await db.prepare(
-              'UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE id = ?'
-            ).bind(promo.id).run();
+              'UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1, current_uses = COALESCE(current_uses, 0) + 1 WHERE id = ?'
+            ).bind(promo.id).run().catch(() =>
+              db.prepare('UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE id = ?').bind(promo.id).run()
+            );
           }
         } else if (tenantId !== '*') {
           await db.prepare(
             "UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE code = ? AND (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?2)"
           ).bind(promo.code, tenantId).run();
+          await db.prepare(
+            "UPDATE promotions SET current_uses = COALESCE(current_uses, 0) + 1 WHERE code = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          ).bind(promo.code, tenantId).run().catch(() => {});
         } else {
           await db.prepare(
-            'UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE code = ?'
-          ).bind(promo.code).run();
+            'UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1, current_uses = COALESCE(current_uses, 0) + 1 WHERE code = ?'
+          ).bind(promo.code).run().catch(() =>
+            db.prepare('UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE code = ?').bind(promo.code).run()
+          );
         }
       } catch {
         if (promo.id !== undefined && promo.id !== null) {
@@ -785,7 +939,7 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
       }
     }
 
-    // Undo the usage reservation above with the same row key, counter column and tenant scope.
+    // Undo the usage reservation above with the same row key, counter columns and tenant scope.
     const releaseUsageReservation = async (): Promise<void> => {
       const hasId = promo.id !== undefined && promo.id !== null;
       const keySql = hasId ? 'id = ?' : 'UPPER(code) = UPPER(?)';
@@ -794,14 +948,22 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
         ? ''
         : " AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?";
       const binds = tenantId === '*' ? [key] : [key, tenantId];
-      for (const column of ['usage_count', 'used_count']) {
+      try {
+        const bothRes = await db.prepare(
+          `UPDATE promotions SET usage_count = CASE WHEN COALESCE(usage_count, 0) > 0 THEN usage_count - 1 ELSE 0 END, current_uses = CASE WHEN COALESCE(current_uses, 0) > 0 THEN current_uses - 1 ELSE 0 END WHERE ${keySql}${tenantSql}`
+        ).bind(...binds).run() as { meta?: { changes?: number } };
+        if ((bothRes?.meta?.changes ?? 1) > 0) return;
+      } catch {
+        // Fall through when either counter column is absent in partial schemas.
+      }
+      for (const column of ['usage_count', 'current_uses', 'used_count']) {
         try {
           const res = await db.prepare(
             `UPDATE promotions SET ${column} = CASE WHEN COALESCE(${column}, 0) > 0 THEN ${column} - 1 ELSE 0 END WHERE ${keySql}${tenantSql}`
           ).bind(...binds).run() as { meta?: { changes?: number } };
           if ((res?.meta?.changes ?? 1) > 0) return;
         } catch {
-          // Column absent in this schema; try the legacy counter.
+          // Column absent in this schema; try the next counter.
         }
       }
     };
@@ -811,21 +973,22 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
     const targetTenantId = tenantId === '*'
       ? ((orderRow?.tenant_id ? String(orderRow.tenant_id).trim() : '') || (promo.tenant_id ? String(promo.tenant_id).trim() : '') || 'default')
       : (tenantId || 'default');
-    const enforcePerCustomer = !isWelcome && perCustomerLimit > 0 && Boolean(effectiveCustomerId);
+    const enforcePerCustomer = perCustomerLimit > 0 && Boolean(effectivePerCustomerKey);
+    const storedCustomerKey = effectiveCustomerId || (effectivePerCustomerKey || null);
     let guardedInsert: { meta?: { changes?: number } } | null = null;
     try {
       // The per-customer count is evaluated inside the INSERT so concurrent redemptions cannot both pass.
       guardedInsert = await db.prepare(
         `INSERT INTO promotion_redemptions (promotion_id, code, order_id, customer_id, tenant_id, discount_amount, order_total, redeemed_at)
          SELECT ?, ?, ?, ?, ?, ?, ?, ?
-         WHERE ? = 0 OR (SELECT COUNT(*) FROM promotion_redemptions
-           WHERE (promotion_id = ? OR UPPER(code) = ?) AND customer_id = ?
-           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) < ?`
+         WHERE ? = 0 OR ((SELECT COUNT(*) FROM promotion_redemptions
+           WHERE (promotion_id = ? OR UPPER(code) = ?) AND (customer_id = ? OR (? != '' AND customer_id = ?))
+           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) + ?) < ?`
       ).bind(
-        promo.id ?? promo.code, promo.code, data.order_id, effectiveCustomerId ?? null, targetTenantId,
+        promo.id ?? promo.code, promo.code, data.order_id, storedCustomerKey, targetTenantId,
         discountAmount, effectiveOrderTotal, redeemedAtIso,
         enforcePerCustomer ? 1 : 0,
-        promo.id ?? promo.code, upperCode, effectiveCustomerId ?? null, targetTenantId, perCustomerLimit,
+        promo.id ?? promo.code, upperCode, storedCustomerKey, secondaryCustomerKey, secondaryCustomerKey, targetTenantId, priorExternalUsageCount, perCustomerLimit,
       ).run() as { meta?: { changes?: number } };
     } catch (insertErr) {
       if (/UNIQUE constraint failed/i.test(String(insertErr))) {
@@ -848,7 +1011,7 @@ export function registerPromotionValidationHandlers(router: Hono<{ Bindings: Env
       }
       await db.prepare(
         'UPDATE promotion_redemptions SET tenant_id = ?, customer_id = ? WHERE order_id = ?'
-      ).bind(targetTenantId, effectiveCustomerId ?? null, data.order_id).run().catch(async () => {
+      ).bind(targetTenantId, storedCustomerKey, data.order_id).run().catch(async () => {
         await db.prepare(
           'UPDATE promotion_redemptions SET tenant_id = ? WHERE order_id = ?'
         ).bind(targetTenantId, data.order_id).run().catch(() => {});

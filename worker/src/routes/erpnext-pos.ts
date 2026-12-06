@@ -35,6 +35,59 @@ interface PosEnv {
   NODE_ENV?: string;
 }
 
+const WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS = 300;
+const WEBHOOK_REPLAY_TTL_SECONDS = 600;
+
+function isFreshErpnextWebhookTimestamp(rawTs: string | undefined | null): boolean {
+  if (!rawTs || !rawTs.trim()) return true;
+  const trimmed = rawTs.trim();
+  let tsSeconds = NaN;
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || num <= 0) return false;
+    tsSeconds = num > 1e11 ? Math.floor(num / 1000) : Math.floor(num);
+  } else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(trimmed)) {
+    const parsedMs = Date.parse(trimmed);
+    if (!Number.isFinite(parsedMs) || parsedMs <= 0) return false;
+    tsSeconds = Math.floor(parsedMs / 1000);
+  } else {
+    return false;
+  }
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  return Math.abs(nowSeconds - tsSeconds) <= WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS;
+}
+
+async function checkErpnextWebhookReplay(
+  env: PosEnv,
+  rawBody: string,
+): Promise<{ status: 'ok' | 'duplicate' | 'unavailable'; release?: () => Promise<void> }> {
+  const kv = env.AUTH_KV ?? env.AURA_KV;
+  const envName = String(env.ENVIRONMENT || env.NODE_ENV || '').trim().toLowerCase();
+  if (!kv || typeof kv.get !== 'function') {
+    return { status: envName === 'production' ? 'unavailable' : 'ok' };
+  }
+  // Derive replay key strictly from HMAC-authenticated body bytes; unsigned timestamp headers cannot salt a bypass.
+  const input = new TextEncoder().encode(rawBody);
+  const digest = await crypto.subtle.digest('SHA-256', input);
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const replayKey = `webhook:replay:erpnext:${hex}`;
+  try {
+    const existing = await kv.get(replayKey);
+    if (existing) return { status: 'duplicate' };
+    if (typeof kv.put === 'function') {
+      await kv.put(replayKey, '1', { expirationTtl: WEBHOOK_REPLAY_TTL_SECONDS });
+    }
+    return {
+      status: 'ok',
+      release: typeof kv.delete === 'function' ? async () => { await kv.delete(replayKey); } : undefined,
+    };
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
 async function computeWebhookHmacSha256(body: string, secret: string): Promise<{ hex: string; base64: string }> {
   const enc = new TextEncoder();
   const key = await crypto.subtle.importKey(
@@ -123,13 +176,6 @@ async function extractRequestRole(
     token = authHeader.slice(7).trim();
   } else {
     token = getAuthToken(request) || '';
-    if (!token) {
-      const cookieHeader = request.headers.get('Cookie') || request.headers.get('cookie') || '';
-      const match = cookieHeader.match(/(?:^|;\s*)(?:aura_staff_token|aura_access_token|access_token|token)=([^;]+)/);
-      if (match?.[1]) {
-        token = decodeURIComponent(match[1].trim());
-      }
-    }
   }
   if (!token) {
     return {
@@ -301,6 +347,7 @@ export async function handleErpnextPosRequest(
       headers: { 'Content-Type': 'application/json' }
     });
 
+  let releaseWebhookReplayLock: (() => Promise<void>) | undefined;
   try {
     // POST /api/erpnext-pos/sales-order — create sales order
     if (method === 'POST' && path === '/sales-order') {
@@ -451,14 +498,22 @@ export async function handleErpnextPosRequest(
         } else if (secretHeader) {
           const normalizedSecretHeader = secretHeader.replace(/^sha256=/i, '').trim();
           signatureValid =
-            Boolean(secretHeader) &&
+            Boolean(normalizedSecretHeader) &&
             (constantTimeEqual(normalizedSecretHeader.toLowerCase(), expectedHex) ||
-              constantTimeEqual(normalizedSecretHeader, expectedBase64) ||
-              constantTimeEqual(secretHeader, webhookSecret));
+              constantTimeEqual(normalizedSecretHeader, expectedBase64));
         }
         if (!signatureValid) {
           return json({ success: false, error: 'Invalid webhook secret' }, 401);
         }
+      }
+
+      const rawTimestamp =
+        request.headers.get('x-frappe-webhook-timestamp') ||
+        request.headers.get('x-erpnext-webhook-timestamp') ||
+        request.headers.get('x-webhook-timestamp') ||
+        request.headers.get('x-timestamp');
+      if (!isFreshErpnextWebhookTimestamp(rawTimestamp)) {
+        return json({ success: false, error: 'Stale or invalid webhook timestamp' }, 401);
       }
 
       let body: Record<string, unknown>;
@@ -467,48 +522,251 @@ export async function handleErpnextPosRequest(
       } catch {
         return json({ success: false, error: 'Invalid JSON payload' }, 400);
       }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return json({ success: false, error: 'Invalid JSON payload' }, 400);
+      }
       const parsed = erpnextPosWebhookSchema.safeParse(body);
       if (!parsed.success) {
         return json({ success: false, error: parsed.error.issues[0].message }, 400);
       }
+      const replayCheck = await checkErpnextWebhookReplay(env, rawBody);
+      if (replayCheck.status === 'duplicate') {
+        return json({ success: false, error: 'Duplicate webhook replay detected' }, 409);
+      }
+      if (replayCheck.status === 'unavailable') {
+        return json({ success: false, error: 'Webhook replay store unavailable' }, 503);
+      }
+      releaseWebhookReplayLock = replayCheck.release;
       const configuredWebhookTenantRaw = (
         (typeof env.ERPNEXT_WEBHOOK_TENANT === 'string' ? env.ERPNEXT_WEBHOOK_TENANT.trim() : '') ||
         (resolvedTenantId && resolvedTenantId.trim() && resolvedTenantId.trim() !== '*' && resolvedTenantId.trim().toLowerCase() !== 'hq'
           ? resolvedTenantId.trim()
           : '') ||
         resolvePilotStore(env as unknown as Record<string, unknown>) ||
-        'default'
+        ''
       ).trim();
       const writeTenant =
         !configuredWebhookTenantRaw || configuredWebhookTenantRaw === '*' || configuredWebhookTenantRaw.toLowerCase() === 'hq'
-          ? 'default'
+          ? ''
           : configuredWebhookTenantRaw;
-      const db = env.AURA_DB ?? env.DB;
-      if (db) {
-        const now = new Date().toISOString();
-        const payloadStr = JSON.stringify(writeTenant !== 'default' ? { ...body, tenant_id: writeTenant } : body);
-        try {
-          await db.prepare(
-            'INSERT INTO erpnext_webhook_log (doctype, docname, action, payload, tenant_id, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-          ).bind(
-            body.doctype || '', body.docname || '', body.action || '',
-            payloadStr, writeTenant, now
-          ).run();
-        } catch {
-          await db.prepare(
-            'INSERT INTO erpnext_webhook_log (doctype, docname, action, payload, created_at) VALUES (?, ?, ?, ?, ?)'
-          ).bind(
-            body.doctype || '', body.docname || '', body.action || '',
-            payloadStr, now
-          ).run();
-        }
+      if (!writeTenant) {
+        return json({ success: false, error: 'Webhook tenant not configured' }, 503);
       }
+      const db = env.AURA_DB ?? env.DB;
+      if (!db) {
+        return json({ success: false, error: 'Database not available' }, 503);
+      }
+      const now = new Date().toISOString();
+      const payloadStr = JSON.stringify(writeTenant !== 'default' ? { ...body, tenant_id: writeTenant } : body);
+      try {
+        await db.prepare(
+          'INSERT INTO erpnext_webhook_log (doctype, docname, action, payload, tenant_id, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+        ).bind(
+          body.doctype || '', body.docname || '', body.action || '',
+          payloadStr, writeTenant, now
+        ).run();
+      } catch {
+        await db.prepare(
+          'INSERT INTO erpnext_webhook_log (doctype, docname, action, payload, created_at) VALUES (?, ?, ?, ?, ?)'
+        ).bind(
+          body.doctype || '', body.docname || '', body.action || '',
+          payloadStr, now
+        ).run();
+      }
+      await consumeErpnextWebhookEvent(db, (env.AUTH_KV ?? env.AURA_KV) as unknown as WebhookKvLike, {
+        doctype: String(body.doctype || ''),
+        docname: String(body.docname || ''),
+        action: String(body.action || ''),
+        payload: body,
+        tenantId: writeTenant,
+      });
       return json({ success: true, message: 'Webhook received' });
     }
 
     return json({ success: false, error: 'Not found' }, 404);
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
-    return json({ success: false, error: msg }, 500);
+  } catch {
+    if (releaseWebhookReplayLock) {
+      try { await releaseWebhookReplayLock(); } catch { /* preserve the processing error */ }
+    }
+    return json({ success: false, error: 'Internal integration error' }, 500);
   }
+}
+
+interface WebhookKvLike {
+  get?: (key: string) => Promise<string | null>;
+  put?: (key: string, value: string) => Promise<unknown>;
+  delete?: (key: string) => Promise<unknown>;
+}
+
+export async function consumeErpnextWebhookEvent(
+  db: D1Database,
+  kv: WebhookKvLike | undefined,
+  event: {
+    doctype: string;
+    docname: string;
+    action: string;
+    payload?: Record<string, unknown> | null;
+    tenantId: string;
+  }
+): Promise<boolean> {
+  const doctype = event.doctype.trim();
+  const docname = event.docname.trim();
+  if (!doctype || !docname) return false;
+  const effectiveTenant =
+    event.tenantId && event.tenantId.trim() && event.tenantId.trim() !== '*'
+      ? event.tenantId.trim()
+      : 'default';
+  const now = new Date().toISOString();
+  const data = (event.payload?.data && typeof event.payload.data === 'object'
+    ? (event.payload.data as Record<string, unknown>)
+    : event.payload || {}) as Record<string, unknown>;
+
+  if (doctype === 'Item' || doctype === 'Bin') {
+    const itemCode = String(data.item_code || docname).trim();
+    const productKey = effectiveTenant !== 'default' ? `${effectiveTenant}::${itemCode}` : itemCode;
+    const stockVal = typeof data.actual_qty === 'number' ? Math.floor(data.actual_qty) : null;
+    const priceVal = typeof data.standard_rate === 'number' ? data.standard_rate : null;
+    try {
+      await db.prepare(
+        `INSERT INTO erpnext_product_sync
+          (product_id, erpnext_product_id, erpnext_item_code, cached_stock, cached_price, last_synced_at, erpnext_modified, tenant_id)
+         VALUES (?, 0, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(product_id) DO UPDATE SET
+          erpnext_item_code = excluded.erpnext_item_code,
+          cached_stock = COALESCE(excluded.cached_stock, erpnext_product_sync.cached_stock),
+          cached_price = COALESCE(excluded.cached_price, erpnext_product_sync.cached_price),
+          last_synced_at = excluded.last_synced_at,
+          erpnext_modified = excluded.erpnext_modified
+         WHERE COALESCE(NULLIF(TRIM(erpnext_product_sync.tenant_id), ''), 'default') = excluded.tenant_id`
+      ).bind(productKey, itemCode, stockVal, priceVal, now, String(data.modified || now), effectiveTenant).run();
+    } catch {
+      // Optional table in minimal schemas
+    }
+    if (kv && typeof kv.delete === 'function') {
+      const cacheKey =
+        effectiveTenant !== 'default'
+          ? `erpnext:product:availability:${effectiveTenant}:${itemCode}`
+          : `erpnext:product:availability:${itemCode}`;
+      await kv.delete(cacheKey).catch(() => {});
+    }
+    return true;
+  }
+
+  if (doctype === 'Customer') {
+    const phone = typeof data.mobile_no === 'string' ? data.mobile_no.trim() : '';
+    const email = typeof data.email_id === 'string' ? data.email_id.trim() : '';
+    if (phone || email || docname) {
+      await db.prepare(
+        `UPDATE customers
+         SET erpnext_id = ?, sync_status = 'synced'
+         WHERE (erpnext_id = ? OR (? != '' AND phone = ?) OR (? != '' AND email = ?))
+           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+      ).bind(docname, docname, phone, phone, email, email, effectiveTenant).run().catch(() => {});
+    }
+    return true;
+  }
+
+  if (doctype === 'Supplier') {
+    const supName = typeof data.supplier_name === 'string' ? data.supplier_name.trim() : docname;
+    await db.prepare(
+      `INSERT INTO erpnext_mappings (id, local_type, local_id, erpnext_id, erpnext_model, sync_status, last_synced_at, tenant_id)
+       VALUES (?, 'supplier', ?, ?, 'Supplier', 'synced', ?, ?)
+       ON CONFLICT(id) DO UPDATE SET erpnext_id = excluded.erpnext_id, sync_status = 'synced', last_synced_at = excluded.last_synced_at`
+    ).bind(`map_supplier_${effectiveTenant}_${supName}`, supName, docname, now, effectiveTenant).run().catch(() => {});
+    return true;
+  }
+
+  if (doctype === 'Sales Invoice' || doctype === 'POS Invoice' || doctype === 'Sales Order') {
+    const localOrderId = String(data.po_no || data.custom_aura_order_id || data.order_id || docname).trim();
+    const ownershipQuery = db.prepare(
+      `SELECT id FROM orders WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1`
+    ).bind(localOrderId, effectiveTenant);
+    const query = ownershipQuery as unknown as {
+      first?: <T>() => Promise<T | null>;
+    };
+    const ownedOrder = typeof query.first === 'function'
+      ? await query.first<{ id: string }>().catch(() => null)
+      : null;
+    if (typeof query.first === 'function' && !ownedOrder) {
+      return false;
+    }
+    await db.prepare(
+      `INSERT INTO erpnext_mappings (id, local_type, local_id, erpnext_id, erpnext_model, sync_status, last_synced_at, tenant_id)
+       VALUES (?, 'order', ?, ?, ?, 'synced', ?, ?)
+       ON CONFLICT(tenant_id, id) DO UPDATE SET erpnext_id = excluded.erpnext_id, sync_status = 'synced', last_synced_at = excluded.last_synced_at`
+    ).bind(`map_order_${effectiveTenant}_${localOrderId}`, localOrderId, docname, doctype, now, effectiveTenant).run().catch(() => {});
+    return true;
+  }
+
+  return false;
+}
+
+export async function processErpnextWebhookLog(
+  db: D1Database,
+  kv: WebhookKvLike | undefined,
+  tenantId: string,
+  limit = 50,
+): Promise<number> {
+  const effectiveTenant = tenantId && tenantId.trim() ? tenantId.trim() : 'default';
+  const cursorKey =
+    effectiveTenant === 'default'
+      ? 'erpnext:webhook_log:last_id'
+      : `erpnext:webhook_log:last_id:${effectiveTenant}`;
+  const rawLastId = kv && typeof kv.get === 'function' ? await kv.get(cursorKey).catch(() => null) : null;
+  const lastId = rawLastId ? Number(rawLastId) || 0 : 0;
+
+  let rows: Array<{
+    id: number;
+    doctype: string;
+    docname: string;
+    action: string;
+    payload?: string | null;
+    tenant_id?: string | null;
+  }> = [];
+  try {
+    const res = await db.prepare(
+      `SELECT id, doctype, docname, action, payload, tenant_id
+       FROM erpnext_webhook_log
+       WHERE id > ?
+         AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)
+       ORDER BY id ASC
+       LIMIT ?`
+    ).bind(lastId, effectiveTenant, effectiveTenant, limit).all<typeof rows[number]>();
+    rows = res.results || [];
+  } catch {
+    return 0;
+  }
+
+  let processed = 0;
+  let maxSeenId = lastId;
+  for (const row of rows) {
+    let parsedPayload: Record<string, unknown> | null = null;
+    if (row.payload) {
+      try {
+        parsedPayload = JSON.parse(row.payload) as Record<string, unknown>;
+      } catch {
+        parsedPayload = null;
+      }
+    }
+    const rowTenant =
+      typeof row.tenant_id === 'string' && row.tenant_id.trim()
+        ? row.tenant_id.trim()
+        : effectiveTenant === '*'
+          ? 'default'
+          : effectiveTenant;
+    const handled = await consumeErpnextWebhookEvent(db, kv, {
+      doctype: row.doctype,
+      docname: row.docname,
+      action: row.action,
+      payload: parsedPayload,
+      tenantId: rowTenant,
+    }).catch(() => false);
+    if (handled) processed++;
+    if (row.id > maxSeenId) maxSeenId = row.id;
+  }
+
+  if (maxSeenId > lastId && kv && typeof kv.put === 'function') {
+    await kv.put(cursorKey, String(maxSeenId)).catch(() => {});
+  }
+  return processed;
 }

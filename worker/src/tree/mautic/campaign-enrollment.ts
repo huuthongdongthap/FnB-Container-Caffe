@@ -36,9 +36,9 @@ export async function enrollCampaigns(
     let masterCustomers: Array<{ id: string; email: string; phone: string }> = [];
     try {
       const stmt = db.prepare(
-        `SELECT id, email, phone, tenant_id FROM customers WHERE tier = 'MASTER' AND (email != '' OR phone != '')${tenantSql} LIMIT 100`
+        `SELECT id, email, phone, tenant_id FROM customers WHERE tier = 'MASTER' AND anonymized_at IS NULL AND COALESCE(marketing_consent, 1) = 1 AND (email != '' OR phone != '')${tenantSql} LIMIT 100`
       );
-      const bound = tenantParams.length > 0 && typeof (stmt as any).bind === 'function' ? stmt.bind(...tenantParams) : stmt;
+      const bound = tenantParams.length > 0 && typeof (stmt as { bind?: (...args: unknown[]) => D1PreparedStatement }).bind === 'function' ? stmt.bind(...tenantParams) : stmt;
       const res = await bound.all<{ id: string; email: string; phone: string }>();
       masterCustomers = (res.results || []).filter((r) =>
         matchesMauticTenant(r as unknown as Record<string, unknown>, tenantId)
@@ -48,9 +48,9 @@ export async function enrollCampaigns(
       if (msg.includes('no such column')) {
         try {
           const stmt = db.prepare(
-            `SELECT id, email, phone, tenant_id FROM customers WHERE LOWER(loyalty_tier) IN ('platinum', 'master') AND (email != '' OR phone != '')${tenantSql} LIMIT 100`
+            `SELECT id, email, phone, tenant_id FROM customers WHERE LOWER(loyalty_tier) IN ('platinum', 'master') AND anonymized_at IS NULL AND (email != '' OR phone != '')${tenantSql} LIMIT 100`
           );
-          const bound = tenantParams.length > 0 && typeof (stmt as any).bind === 'function' ? stmt.bind(...tenantParams) : stmt;
+          const bound = tenantParams.length > 0 && typeof (stmt as { bind?: (...args: unknown[]) => D1PreparedStatement }).bind === 'function' ? stmt.bind(...tenantParams) : stmt;
           const fallbackTenant = await bound.all<{ id: string; email: string; phone: string }>();
           masterCustomers = (fallbackTenant.results || []).filter((r) =>
             matchesMauticTenant(r as unknown as Record<string, unknown>, tenantId)
@@ -58,7 +58,7 @@ export async function enrollCampaigns(
         } catch {
           if (isWildcard || normalizedTenant === 'default') {
             const fallback = await db.prepare(
-              'SELECT id, email, phone FROM customers WHERE LOWER(loyalty_tier) IN (\'platinum\', \'master\') AND (email != \'\' OR phone != \'\') LIMIT 100'
+              'SELECT id, email, phone FROM customers WHERE LOWER(loyalty_tier) IN (\'platinum\', \'master\') AND anonymized_at IS NULL AND (email != \'\' OR phone != \'\') LIMIT 100'
             ).all<{ id: string; email: string; phone: string }>();
             masterCustomers = (fallback.results || []).filter((r) =>
               matchesMauticTenant(r as unknown as Record<string, unknown>, tenantId)
@@ -106,13 +106,13 @@ export async function enrollCampaigns(
     let newCustomersRaw: Array<{ id: string; email: string; phone: string }> | undefined;
     try {
       const res = await db.prepare(
-        `SELECT id, email, phone, tenant_id FROM customers WHERE created_at >= ? AND (email != '' OR phone != '')${tenantSql} LIMIT 100`
+        `SELECT id, email, phone, tenant_id FROM customers WHERE created_at >= ? AND anonymized_at IS NULL AND COALESCE(marketing_consent, 1) = 1 AND (email != '' OR phone != '')${tenantSql} LIMIT 100`
       ).bind(weekAgo, ...tenantParams).all<{ id: string; email: string; phone: string }>();
       newCustomersRaw = res.results;
     } catch {
       if (isWildcard || normalizedTenant === 'default') {
         const res = await db.prepare(
-          'SELECT id, email, phone FROM customers WHERE created_at >= ? AND (email != \'\' OR phone != \'\') LIMIT 100'
+          'SELECT id, email, phone FROM customers WHERE created_at >= ? AND anonymized_at IS NULL AND (email != \'\' OR phone != \'\') LIMIT 100'
         ).bind(weekAgo).all<{ id: string; email: string; phone: string }>();
         newCustomersRaw = res.results;
       } else {
@@ -155,7 +155,7 @@ export async function enrollCampaigns(
 
     state.campaigns_enrolled += enrolled;
 
-    return { success: true, enrolled, errors };
+    return { success: errors.length === 0, enrolled, errors };
   } catch (e: unknown) {
     const msg = e instanceof Error ? e.message : String(e);
     return { success: false, enrolled, errors: [...errors, msg] };

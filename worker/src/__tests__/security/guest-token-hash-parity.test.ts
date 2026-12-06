@@ -11,6 +11,8 @@ import { createHash, createHmac } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { D1Database } from '@cloudflare/workers-types';
 import { app } from '../../index';
+import { generateJWT } from '../../lib/jwt';
+import { staffSessionClaims } from '../test-utils';
 import { withPrimarySession, getDatabase } from '../../lib/db';
 import { paymentSqliteDB, payosCheckoutResponse } from '../helpers/payment-sqlite-db';
 import { orderCreationFixture } from '../integrations/order-creation-fixture';
@@ -249,14 +251,7 @@ describe('D1 primary session pinning and guest_token_hash verification', () => {
     );
     expect(forgedRes.status).toBe(403);
 
-    // Unauthenticated guest create-link without X-Order-Token continues to succeed
-    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (_url, init) =>
-      payosCheckoutResponse(
-        JSON.parse(String(init?.body || '{}')),
-        'checksum-secret',
-        'ord-link-1',
-      ),
-    );
+    // Unauthenticated guest create-link without X-Order-Token is rejected when guest_token_hash is set
     const unauthGuestRes = await app.fetch(
       new Request('https://test.aura/api/payment/create-link', {
         method: 'POST',
@@ -265,7 +260,28 @@ describe('D1 primary session pinning and guest_token_hash verification', () => {
       }),
       env,
     );
-    expect(unauthGuestRes.status).toBe(200);
+    expect(unauthGuestRes.status).toBe(403);
+
+    // Valid X-Order-Token matching guest_token_hash succeeds
+    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (_url, init) =>
+      payosCheckoutResponse(
+        JSON.parse(String(init?.body || '{}')),
+        'checksum-secret',
+        'ord-link-1',
+      ),
+    );
+    const validGuestRes = await app.fetch(
+      new Request('https://test.aura/api/payment/create-link', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Order-Token': rawToken,
+        },
+        body: JSON.stringify({ order_id: 'ORD_LINK_1' }),
+      }),
+      env,
+    );
+    expect(validGuestRes.status).toBe(200);
   });
 
   it('returns order_token from POST /api/orders/sync and allows X-Order-Token in CORS preflight', async () => {
@@ -460,8 +476,8 @@ describe('D1 primary session pinning and guest_token_hash verification', () => {
       env,
     );
     expect(webhookRes.status).toBe(200);
-    expect(doBroadcasts).toHaveLength(1);
-    expect(doBroadcasts[0]?.channel).toBe('branch-b:ORD_WEBHOOK_RT');
+    expect(doBroadcasts).toHaveLength(2);
+    expect(doBroadcasts.map((b) => b.channel)).toEqual(['branch-b:ORD_WEBHOOK_RT', 'branch-b:kitchen']);
     expect(doBroadcasts[0]?.payload).toMatchObject({
       orderId: 'ORD_WEBHOOK_RT',
       status: 'pending',
@@ -541,17 +557,30 @@ describe('D1 primary session pinning and guest_token_hash verification', () => {
     created.sqlite.exec(`
       INSERT INTO cafe_tables (id, table_number, zone, capacity, status, tenant_id)
       VALUES ('tbl_split_1', 'B08', 'Indoor', 4, 'Available', 'default');
+      INSERT INTO users (id, name, role, tenant_id)
+      VALUES ('staff_split_1', 'Split Waiter', 'waiter', 'default');
+      INSERT INTO orders (id, customer_name, customer_phone, table_id, items, total, status, payment_status, payment_method, tenant_id)
+      VALUES ('ord_parent_split_parity', 'Parent Split', '0901112233', 'tbl_split_1', '[{"id":"coffee","product_id":"coffee","name":"Coffee","price":20000,"quantity":2}]', 40000, 'pending', 'unpaid', 'cod', 'default');
     `);
+    const issuedAt = Math.floor(Date.now() / 1000);
+    const staffToken = await generateJWT(
+      { id: 'staff_split_1', role: 'waiter', tenantId: 'default', ...staffSessionClaims({ authTime: issuedAt }) },
+      'test-jwt-secret-at-least-16-chars',
+      28800,
+      issuedAt,
+    );
 
     const splitRes = await app.fetch(
       new Request('https://test.aura/api/orders/split', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          Authorization: `Bearer ${staffToken}`,
           'Idempotency-Key': 'idem-split-parity-1',
         },
         body: JSON.stringify({
           table_id: 'B08',
+          parent_order_id: 'ord_parent_split_parity',
           orders: [
             {
               customer_name: 'Guest Split 1',
@@ -726,8 +755,8 @@ describe('D1 primary session pinning and guest_token_hash verification', () => {
       env,
     );
     expect(codPaidRes.status).toBe(200);
-    expect(doBroadcasts).toHaveLength(1);
-    expect(doBroadcasts[0]?.channel).toBe('branch-k:ORD_BARISTA_1');
+    expect(doBroadcasts).toHaveLength(2);
+    expect(doBroadcasts.map((b) => b.channel)).toEqual(['branch-k:ORD_BARISTA_1', 'branch-k:kitchen']);
     expect(doBroadcasts[0]?.payload).toMatchObject({
       orderId: 'ORD_BARISTA_1',
       status: 'served',

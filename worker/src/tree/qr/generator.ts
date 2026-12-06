@@ -4,8 +4,7 @@
  * persistence (table_qr_codes table) and image encoding.
  */
 
-import QRCode from 'qrcode';
-import type { CafeTable } from '@aura/domain-table';
+import { encodeQrToPngBytes, type CafeTable } from '@aura/domain-table';
 
 /**
  * Generate a URL-safe slug from table number + zone.
@@ -42,14 +41,17 @@ export async function bulkGenerateSlugs(
         const rawId = String(t.id);
         return typeof t.id === 'number' ? t.id : (/^\d+$/.test(rawId) ? parseInt(rawId, 10) : rawId);
       });
-      const placeholders = candidateIds.map(() => '?').join(', ');
-      const allExisting = await db
-        .prepare(`SELECT table_id, slug FROM table_qr_codes WHERE table_id IN (${placeholders})`)
-        .bind(...candidateIds)
-        .all<{ table_id: number | string; slug: string }>();
-      for (const row of allExisting?.results || []) {
-        if (row.table_id !== undefined && row.slug) {
-          prefetchedSlugs.set(String(row.table_id), row.slug);
+      for (let i = 0; i < candidateIds.length; i += 80) {
+        const idChunk = candidateIds.slice(i, i + 80);
+        const placeholders = idChunk.map(() => '?').join(', ');
+        const allExisting = await db
+          .prepare(`SELECT table_id, slug FROM table_qr_codes WHERE table_id IN (${placeholders})`)
+          .bind(...idChunk)
+          .all<{ table_id: number | string; slug: string }>();
+        for (const row of allExisting?.results || []) {
+          if (row.table_id !== undefined && row.slug) {
+            prefetchedSlugs.set(String(row.table_id), row.slug);
+          }
         }
       }
     } catch {
@@ -162,20 +164,35 @@ export async function bulkGenerateSlugs(
 export async function generatePNG(
   slug: string,
   baseUrl: string,
-  signedUrl?: string
+  signedUrl?: string,
+  tenantId?: string,
 ): Promise<ArrayBuffer> {
   if (!baseUrl && !signedUrl) {
     throw new Error(`generatePNG: baseUrl is required (was: ${baseUrl})`);
   }
   const normalizedBase = baseUrl ? baseUrl.replace(/\/+$/, '') : '';
-  const payload = signedUrl || `${normalizedBase}/order/${encodeURIComponent(slug)}`;
-  const buffer = await QRCode.toBuffer(payload, {
-    type: 'png',
+  const cleanTenant = typeof tenantId === 'string' ? tenantId.trim() : '';
+  const tenantQuery =
+    cleanTenant && cleanTenant !== 'default' && cleanTenant !== '*' && cleanTenant.toLowerCase() !== 'hq'
+      ? `&tenant=${encodeURIComponent(cleanTenant)}`
+      : '';
+  const payload = signedUrl || `${normalizedBase}?table=${encodeURIComponent(slug)}${tenantQuery}`;
+  const pngBytes = encodeQrToPngBytes(payload, {
     width: 400,
     margin: 2,
-    errorCorrectionLevel: 'M'
+    errorCorrectionLevel: 'M',
   });
-  return buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer;
+  return pngBytes.buffer.slice(pngBytes.byteOffset, pngBytes.byteOffset + pngBytes.byteLength) as ArrayBuffer;
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
 }
 
 /**
@@ -184,9 +201,10 @@ export async function generatePNG(
 export async function generateDataURL(
   slug: string,
   baseUrl: string,
-  signedUrl?: string
+  signedUrl?: string,
+  tenantId?: string,
 ): Promise<string> {
-  const pngBuffer = await generatePNG(slug, baseUrl, signedUrl);
-  const base64 = Buffer.from(pngBuffer).toString('base64');
+  const pngBuffer = await generatePNG(slug, baseUrl, signedUrl, tenantId);
+  const base64 = arrayBufferToBase64(pngBuffer);
   return `data:image/png;base64,${base64}`;
 }

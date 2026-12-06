@@ -20,10 +20,10 @@ export const FRIENDS = [
 ] as const;
 
 export const REWARD_HISTORY = [
-  { date: 'Oct 12, 2023', source: 'Referral Reward (Alex N.)', credit: 15.0 },
-  { date: 'Oct 01, 2023', source: 'Monthly Bonus Reward', credit: 10.0 },
-  { date: 'Sept 24, 2023', source: 'Referral Reward (Marcus C.)', credit: 15.0 },
-  { date: 'Aug 15, 2023', source: 'Account Verified', credit: 5.0 },
+  { date: 'Oct 12, 2023', source: 'Referral Reward (Alex N.)', credit: 10000 },
+  { date: 'Oct 01, 2023', source: 'Monthly Bonus Reward', credit: 10000 },
+  { date: 'Sept 24, 2023', source: 'Referral Reward (Marcus C.)', credit: 10000 },
+  { date: 'Aug 15, 2023', source: 'Account Verified', credit: 5000 },
 ] as const;
 
 export const SHARE_CHANNELS = [

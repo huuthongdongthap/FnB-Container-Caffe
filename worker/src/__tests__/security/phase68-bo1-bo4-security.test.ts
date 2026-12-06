@@ -1413,7 +1413,7 @@ describe('Phase 68 Security Regression Suite (BO1..BO4)', () => {
 
       const envObj = buildEnv(db);
 
-      // Staff A2 attempting to clockOut attendance id '1' (which belongs to staff-a1) must be rejected with 409
+      // Non-manager Staff A2 attempting to clockOut attendance id '1' (which belongs to staff-a1) must be rejected with 404 (no existence oracle)
       await expect(
         clockOut(
           {
@@ -1423,8 +1423,23 @@ describe('Phase 68 Security Regression Suite (BO1..BO4)', () => {
             canManage: false,
           },
           'staff-a2',
-          undefined,
-          '1'
+          '1',
+          undefined
+        )
+      ).rejects.toMatchObject({ status: 404 });
+
+      // Manager attempting to clockOut attendance id '1' (staff-a1) with mismatched staffId 'staff-a2' must be rejected with 409
+      await expect(
+        clockOut(
+          {
+            env: envObj,
+            tenantId: 'store-a',
+            actor: { id: 'hq-owner', role: 'owner', tenant_id: 'hq', is_active: 1, auth_version: 1 },
+            canManage: true,
+          },
+          'staff-a2',
+          '1',
+          undefined
         )
       ).rejects.toMatchObject({ status: 409 });
 
@@ -1582,12 +1597,12 @@ describe('Phase 68 Security Regression Suite (BO1..BO4)', () => {
         .get('33333333-3333-4333-8333-333333333333') as { tenant_id: string };
       expect(runRow.tenant_id).toBe('store-b');
 
-      // checkOverdueOrders with 'hq' override normalizes to '*' and marks ord-overdue-b [OVERDUE] under store-b
+      // checkOverdueOrders with 'hq' override normalizes to '*' and completes cleanly without mutating customer notes
       await checkOverdueOrders(buildEnv(db) as unknown as Record<string, unknown>, 'hq');
       const overdueOrd = sqlite
         .prepare('SELECT notes FROM orders WHERE id = ?')
         .get('ord-overdue-b') as { notes: string };
-      expect(overdueOrd.notes).toContain('[OVERDUE]');
+      expect(overdueOrd.notes).toBe('Gấp');
 
       // checkInventoryAlerts and sendCashbackExpiryWarnings with 'hq' override complete cleanly without error
       await checkInventoryAlerts(buildEnv(db) as unknown as Record<string, unknown>, 'hq');

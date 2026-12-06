@@ -217,7 +217,18 @@ export async function validateProductModifiers(
       };
     }
 
-    selectedCountByGroupId.set(groupRow.id, (selectedCountByGroupId.get(groupRow.id) ?? 0) + 1);
+    const nextGroupCount = (selectedCountByGroupId.get(groupRow.id) ?? 0) + 1;
+    selectedCountByGroupId.set(groupRow.id, nextGroupCount);
+    const rawMax = (groupRow as { max_selections?: unknown; max?: unknown }).max_selections ?? (groupRow as { max?: unknown }).max;
+    const maxSelections = rawMax !== undefined && rawMax !== null ? Number(rawMax) : null;
+    if (maxSelections !== null && Number.isFinite(maxSelections) && maxSelections > 0 && nextGroupCount > maxSelections) {
+      return {
+        valid: false,
+        validatedModifiers: [],
+        modifierDelta: 0,
+        rejection: { code: 'invalid_modifier', message: `Too many choices selected for modifier group: ${groupRow.id} (max ${maxSelections})` },
+      };
+    }
     const delta = Math.round(Number(choiceRow.price_delta) || 0);
     modifierDelta += delta;
     validatedModifiers.push({ id: choiceRow.id, group_id: choiceRow.group_id, name: choiceRow.name, price_delta: delta, is_default: 0, sort_order: 0 });

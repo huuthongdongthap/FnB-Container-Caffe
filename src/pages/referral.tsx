@@ -49,7 +49,7 @@ export function ReferralPage() {
   const [searchParams] = useSearchParams();
   const store = useReferralStore();
   const user = useAuthStore((s) => s.user);
-  const isAuthenticated = !!user;
+  const isAuthenticated = Boolean(user && (!user.role || user.role === 'customer'));
 
   useEffect(() => {
     const incomingRef = searchParams.get('ref')?.trim();
@@ -119,7 +119,7 @@ export function ReferralPage() {
 
   const rewardAmount = store.cashbackEarned;
 
-  const data: ReferralPageData | undefined = store.referralCode
+  const data: ReferralPageData | undefined = isAuthenticated && store.referralCode
     ? {
         rewardAmount,
         referralCode: store.referralCode,
@@ -145,7 +145,7 @@ export function ReferralPage() {
         sms: `sms:?body=${encodeURIComponent(text)}`,
       };
       const url = urls[arg];
-      if (url) window.open(url, '_blank');
+      if (url) window.open(url, '_blank', 'noopener,noreferrer');
     }
     // When called with the actual code string, the Stitch component
     // handles clipboard copy internally — no wrapper action needed.

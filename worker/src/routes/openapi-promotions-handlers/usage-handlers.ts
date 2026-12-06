@@ -1,9 +1,14 @@
+import type { Context } from 'hono';
 import type { OpenAPIHono } from '@hono/zod-openapi';
 import type { Env } from '../../types/env';
 import { PromotionRoutes } from '../../schemas/promotions';
 import { getDatabase } from '../../lib/db';
 import { getTenantId, matchesTenantRow } from '../../middleware/tenant';
-import { PROMO_READ_ROLES, verifyOpenApiPromoTenant } from './helpers';
+import { PROMO_READ_ROLES, mapPromotionRow, verifyOpenApiPromoTenant } from './helpers';
+import {
+  normalizePromotionDiscountType,
+  normalizePromotionDiscountValue,
+} from '../promotions-handlers/promotion-schema-normalize';
 
 const PROMO_ADMIN_ROLES = ['owner', 'manager', 'supervisor', 'admin'];
 
@@ -18,15 +23,17 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     if (useTenantErr) return useTenantErr;
     const db = getDatabase(c);
     const tenantId = getTenantId(c).trim() || 'default';
-    const rawBody = (await c.req.json().catch(() => ({}))) as Record<string, any>;
-    const body = { ...rawBody, ...c.req.valid('json') };
+    const body = c.req.valid('json');
     const now = new Date().toISOString();
 
     if (user?.role === 'customer' && !body.orderId) {
       return c.json({ success: false, error: 'Order ID is required to use promotion' }, 400);
     }
 
-    const promotion = (await db.prepare('SELECT * FROM promotions WHERE id = ?').bind(body.promotionId).first()) as any;
+    const promotion = (await db
+      .prepare("SELECT * FROM promotions WHERE id = ? AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)")
+      .bind(body.promotionId, tenantId, tenantId)
+      .first()) as Record<string, unknown> | null;
 
     if (!promotion || !matchesTenantRow(promotion, tenantId)) {
       return c.json({ success: false, error: 'Promotion not found' }, 404);
@@ -37,9 +44,10 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     }
 
     const nowDate = new Date(now);
-    const validFrom = promotion.valid_from ? new Date(promotion.valid_from) : null;
+    const validFromRaw = promotion.valid_from ?? promotion.starts_at ?? null;
+    const validFrom = validFromRaw ? new Date(String(validFromRaw)) : null;
     const validToRaw = promotion.valid_to ?? promotion.expires_at ?? null;
-    const validTo = validToRaw ? new Date(validToRaw) : null;
+    const validTo = validToRaw ? new Date(String(validToRaw)) : null;
     if (validFrom && validFrom > nowDate) {
       return c.json({ success: false, error: 'Promotion not yet valid' }, 400);
     }
@@ -115,6 +123,8 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     );
     if (perCustomerLimit > 0 && targetCustomerId) {
       let custUsage: { cnt: number } | null = null;
+      let custRedemptions: { cnt: number } | null = null;
+      const upperPromoCode = String(promotion.code || '').trim().toUpperCase();
       if (tenantId && tenantId !== '*') {
         try {
           custUsage = await db
@@ -128,14 +138,31 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
             .first<{ cnt: number }>()
             .catch(() => null);
         }
+        try {
+          custRedemptions = await db
+            .prepare("SELECT COUNT(*) as cnt FROM promotion_redemptions WHERE (promotion_id = ? OR UPPER(code) = ?) AND customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
+            .bind(body.promotionId, upperPromoCode, targetCustomerId, tenantId)
+            .first<{ cnt: number }>();
+        } catch {
+          custRedemptions = await db
+            .prepare('SELECT COUNT(*) as cnt FROM promotion_redemptions WHERE (promotion_id = ? OR UPPER(code) = ?) AND customer_id = ?')
+            .bind(body.promotionId, upperPromoCode, targetCustomerId)
+            .first<{ cnt: number }>()
+            .catch(() => null);
+        }
       } else {
         custUsage = await db
           .prepare('SELECT COUNT(*) as cnt FROM promotion_usages WHERE promotion_id = ? AND customer_id = ?')
           .bind(body.promotionId, targetCustomerId)
           .first<{ cnt: number }>()
           .catch(() => null);
+        custRedemptions = await db
+          .prepare('SELECT COUNT(*) as cnt FROM promotion_redemptions WHERE (promotion_id = ? OR UPPER(code) = ?) AND customer_id = ?')
+          .bind(body.promotionId, upperPromoCode, targetCustomerId)
+          .first<{ cnt: number }>()
+          .catch(() => null);
       }
-      if (Number(custUsage?.cnt ?? 0) >= perCustomerLimit) {
+      if (Number(custUsage?.cnt ?? 0) + Number(custRedemptions?.cnt ?? 0) >= perCustomerLimit) {
         return c.json({ success: false, error: 'Per-customer promotion usage limit reached' }, 400);
       }
     }
@@ -153,16 +180,16 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       return c.json({ success: false, error: 'Order does not meet promotion minimum value' }, 400);
     }
 
-    const rawDiscountType = String(promotion.discount_type ?? promotion.type ?? '').toLowerCase();
-    const promoDiscountVal = Number(promotion.discount_value ?? promotion.value ?? promotion.percent ?? 0);
+    const isFixedDiscount = normalizePromotionDiscountType(promotion) === 'fixed';
+    const promoDiscountVal = normalizePromotionDiscountValue(promotion);
     const maxDiscountCap = Number(
       promotion.max_discount_value ?? promotion.max_discount_amount ?? promotion.max_discount ?? 0
     );
+    let maxAllowedDiscount = 0;
     if (promoDiscountVal > 0) {
-      let maxAllowedDiscount = Infinity;
-      if (rawDiscountType === 'fixed' || rawDiscountType === 'fixed_amount' || rawDiscountType === 'amount') {
+      if (isFixedDiscount) {
         maxAllowedDiscount = promoDiscountVal;
-      } else if (rawDiscountType === 'percentage' || rawDiscountType === 'percent') {
+      } else {
         if (hasOrderAmount && orderBaseAmount >= 0) {
           maxAllowedDiscount = Math.round((orderBaseAmount * promoDiscountVal) / 100);
         } else if (maxDiscountCap > 0) {
@@ -177,9 +204,9 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       if (hasOrderAmount && orderBaseAmount > 0 && orderBaseAmount < maxAllowedDiscount) {
         maxAllowedDiscount = orderBaseAmount;
       }
-      if (Number.isFinite(maxAllowedDiscount) && Number(body.discountAmount) > maxAllowedDiscount) {
-        return c.json({ success: false, error: 'Discount amount exceeds promotion allowance' }, 400);
-      }
+    }
+    if (Number.isFinite(maxAllowedDiscount) && Number(body.discountAmount) > maxAllowedDiscount) {
+      return c.json({ success: false, error: 'Discount amount exceeds promotion allowance' }, 400);
     }
 
     // Check idempotency scoped to promotion_id
@@ -227,18 +254,38 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
           "UPDATE promotions SET current_uses = COALESCE(current_uses, 0) + 1, usage_count = COALESCE(usage_count, 0) + 1, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND COALESCE(is_active, 1) = 1 AND (? <= 0 OR (COALESCE(current_uses, 0) < ? AND COALESCE(usage_count, 0) < ?))"
         ).bind(now, body.promotionId, tenantId, maxUses, maxUses, maxUses).run();
       } catch {
-        if (tenantId === 'default') {
+        try {
           usageUpdate = await db.prepare(
-            'UPDATE promotions SET current_uses = COALESCE(current_uses, 0) + 1, usage_count = COALESCE(usage_count, 0) + 1, updated_at = ? WHERE id = ? AND COALESCE(is_active, 1) = 1 AND (? <= 0 OR (COALESCE(current_uses, 0) < ? AND COALESCE(usage_count, 0) < ?))'
-          ).bind(now, body.promotionId, maxUses, maxUses, maxUses).run();
+            "UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND COALESCE(is_active, 1) = 1 AND (? <= 0 OR COALESCE(usage_count, 0) < ?)"
+          ).bind(body.promotionId, tenantId, maxUses, maxUses).run();
+        } catch {
+          try {
+            usageUpdate = await db.prepare(
+              "UPDATE promotions SET current_uses = COALESCE(current_uses, 0) + 1 WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND COALESCE(is_active, 1) = 1 AND (? <= 0 OR COALESCE(current_uses, 0) < ?)"
+            ).bind(body.promotionId, tenantId, maxUses, maxUses).run();
+          } catch {
+            if (tenantId === 'default') {
+              usageUpdate = await db.prepare(
+                'UPDATE promotions SET current_uses = COALESCE(current_uses, 0) + 1, usage_count = COALESCE(usage_count, 0) + 1, updated_at = ? WHERE id = ? AND COALESCE(is_active, 1) = 1 AND (? <= 0 OR (COALESCE(current_uses, 0) < ? AND COALESCE(usage_count, 0) < ?))'
+              ).bind(now, body.promotionId, maxUses, maxUses, maxUses).run().catch(() =>
+                db.prepare(
+                  'UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE id = ? AND COALESCE(is_active, 1) = 1 AND (? <= 0 OR COALESCE(usage_count, 0) < ?)'
+                ).bind(body.promotionId, maxUses, maxUses).run()
+              );
+            }
+          }
         }
       }
     } else {
       usageUpdate = await db.prepare(
         'UPDATE promotions SET current_uses = COALESCE(current_uses, 0) + 1, usage_count = COALESCE(usage_count, 0) + 1, updated_at = ? WHERE id = ? AND COALESCE(is_active, 1) = 1 AND (? <= 0 OR (COALESCE(current_uses, 0) < ? AND COALESCE(usage_count, 0) < ?))'
-      ).bind(now, body.promotionId, maxUses, maxUses, maxUses).run();
+      ).bind(now, body.promotionId, maxUses, maxUses, maxUses).run().catch(() =>
+        db.prepare(
+          'UPDATE promotions SET usage_count = COALESCE(usage_count, 0) + 1 WHERE id = ? AND COALESCE(is_active, 1) = 1 AND (? <= 0 OR COALESCE(usage_count, 0) < ?)'
+        ).bind(body.promotionId, maxUses, maxUses).run()
+      );
     }
-    if ((usageUpdate?.meta?.changes ?? 1) === 0) {
+    if (!usageUpdate || (usageUpdate?.meta?.changes ?? 1) === 0) {
       return c.json({ success: false, error: 'Promotion usage limit reached' }, 409);
     }
 
@@ -284,47 +331,35 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       } catch {
         try {
           await db.prepare(
-            `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`
-          ).bind(`audit_${crypto.randomUUID()}`, userId, 'promotion_use', 'promotion', body.promotionId, auditMeta, now).run();
+            `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, tenant_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          ).bind(userId, userId, 'promotion_use', 'promotion', body.promotionId, auditMeta, writeTenant, now).run();
         } catch {
-          await db.prepare(
-            `INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).bind(userId, userId, userId, 'promotion_use', 'promotion', body.promotionId, 'promotion', body.promotionId, auditMeta, auditMeta, now).run().catch(() => {});
+          try {
+            await db.prepare(
+              `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`
+            ).bind(`audit_${crypto.randomUUID()}`, userId, 'promotion_use', 'promotion', body.promotionId, auditMeta, now).run();
+          } catch {
+            await db.prepare(
+              `INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ).bind(userId, userId, userId, 'promotion_use', 'promotion', body.promotionId, 'promotion', body.promotionId, auditMeta, auditMeta, now).run().catch(() => {});
+          }
         }
       }
     }
-    await db
-      .prepare('UPDATE audit_logs SET tenant_id = ? WHERE (entity_id = ? OR resource_id = ?) AND action = ? AND created_at = ?')
-      .bind(writeTenant, body.promotionId, body.promotionId, 'promotion_use', now)
-      .run()
-      .catch(() => {});
 
     const updatedPromotion = (await db.prepare('SELECT * FROM promotions WHERE id = ?').bind(body.promotionId).first()) as any;
+    const mappedUpdated = mapPromotionRow(updatedPromotion!);
 
     return c.json({
       success: true,
       data: {
         usageId,
-        promotion: {
-          ...updatedPromotion!,
-          discountValue: updatedPromotion!.discount_value,
-          discountType: updatedPromotion!.discount_type,
-          maxUses: updatedPromotion!.max_uses,
-          currentUses: updatedPromotion!.current_uses,
-          minOrderValue: updatedPromotion!.min_order_value,
-          maxDiscountValue: updatedPromotion!.max_discount_value,
-          validFrom: updatedPromotion!.valid_from,
-          validTo: updatedPromotion!.valid_to,
-          isActive: updatedPromotion!.is_active,
-          applicableItems: updatedPromotion!.applicable_items ? JSON.parse(updatedPromotion!.applicable_items) : null,
-          excludedItems: updatedPromotion!.excluded_items ? JSON.parse(updatedPromotion!.excluded_items) : null,
-          createdAt: updatedPromotion!.created_at,
-          updatedAt: updatedPromotion!.updated_at,
-        },
+        promotion: mappedUpdated,
         discountAmount: body.discountAmount,
-        remainingUses: updatedPromotion!.max_uses ? updatedPromotion!.max_uses - updatedPromotion!.current_uses : null,
+        remainingUses: mappedUpdated.maxUses !== null ? Math.max(0, mappedUpdated.maxUses - mappedUpdated.currentUses) : null,
       },
     });
   });
@@ -364,8 +399,12 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         const byTypeMap: Record<string, number> = {};
         const byDiscountTypeMap: Record<string, number> = {};
         for (const p of scopedPromos) {
-          const t = String(p.type ?? (p.discount_type === 'percent' ? 'percentage' : (p.discount_type || 'percentage')));
-          const dt = String(p.discount_type || 'percentage');
+          const isFixed = [p.type, p.discount_type].some((v) => {
+            const s = String(v ?? '').trim().toLowerCase();
+            return s === 'fixed' || s === 'fixed_amount' || s === 'amount';
+          });
+          const t = isFixed ? 'fixed' : 'percent';
+          const dt = isFixed ? 'fixed_amount' : 'percentage';
           byTypeMap[t] = (byTypeMap[t] || 0) + 1;
           byDiscountTypeMap[dt] = (byDiscountTypeMap[dt] || 0) + 1;
         }
@@ -395,20 +434,7 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
           .map((p: any) => {
             const st = usageStatsByPromo.get(String(p.id)) || { count: 0, discount: 0 };
             return {
-              ...p,
-              discountValue: p.discount_value,
-              discountType: p.discount_type,
-              maxUses: p.max_uses,
-              currentUses: p.current_uses,
-              minOrderValue: p.min_order_value,
-              maxDiscountValue: p.max_discount_value,
-              validFrom: p.valid_from,
-              validTo: p.valid_to,
-              isActive: p.is_active,
-              applicableItems: p.applicable_items ? JSON.parse(p.applicable_items) : null,
-              excludedItems: p.excluded_items ? JSON.parse(p.excluded_items) : null,
-              createdAt: p.created_at,
-              updatedAt: p.updated_at,
+              ...mapPromotionRow(p),
               totalDiscount: st.discount,
               usageCount: st.count,
             };
@@ -489,20 +515,7 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
           return acc;
         }, {}),
         topPromotions: (topPromotions.results || []).map((p: any) => ({
-          ...p,
-          discountValue: p.discount_value,
-          discountType: p.discount_type,
-          maxUses: p.max_uses,
-          currentUses: p.current_uses,
-          minOrderValue: p.min_order_value,
-          maxDiscountValue: p.max_discount_value,
-          validFrom: p.valid_from,
-          validTo: p.valid_to,
-          isActive: p.is_active,
-          applicableItems: p.applicable_items ? JSON.parse(p.applicable_items) : null,
-          excludedItems: p.excluded_items ? JSON.parse(p.excluded_items) : null,
-          createdAt: p.created_at,
-          updatedAt: p.updated_at,
+          ...mapPromotionRow(p),
           totalDiscount: p.total_discount,
           usageCount: p.usage_count,
         })),
@@ -513,4 +526,63 @@ export function registerUsageHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       },
     });
   });
+
+  // GET /api/promotions/{id}/usage - List promotion usage
+  app.openapi(PromotionRoutes.usage.list, (async (c: Context<{ Bindings: Env }>) => {
+    const db = getDatabase(c);
+    const tenantId = getTenantId(c).trim() || 'default';
+    const user = c.get('user');
+    if (!user || !PROMO_ADMIN_ROLES.includes(user.role)) {
+      return c.json({ success: false, error: 'Admin access required' }, 403);
+    }
+    const tenantCheck = verifyOpenApiPromoTenant(c, PROMO_ADMIN_ROLES, true);
+    if (tenantCheck) return tenantCheck;
+
+    const id = c.req.param('id') || '';
+    const page = Math.max(1, Number(c.req.query('page') || 1));
+    const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') || 20)));
+    const offset = (page - 1) * limit;
+
+    const promo = await db
+      .prepare('SELECT id, tenant_id FROM promotions WHERE id = ? LIMIT 1')
+      .bind(id)
+      .first<Record<string, unknown>>()
+      .catch(() => null);
+    if (!promo || (tenantId !== '*' && !matchesTenantRow(promo, tenantId))) {
+      return c.json({ success: false, error: 'Promotion not found' }, 404);
+    }
+
+    const allUsagesRes = await db
+      .prepare('SELECT * FROM promotion_usages WHERE promotion_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?')
+      .bind(id, limit, offset)
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] as Record<string, unknown>[] }));
+    const countRow = await db
+      .prepare('SELECT COUNT(*) as total FROM promotion_usages WHERE promotion_id = ?')
+      .bind(id)
+      .first<{ total?: number }>()
+      .catch(() => ({ total: 0 }));
+    const total = Number(countRow?.total || 0);
+    const usages = (allUsagesRes.results || []).map((u) => ({
+      id: String(u.id ?? ''),
+      promotionId: String(u.promotion_id ?? id),
+      orderId: String(u.order_id ?? ''),
+      customerId: u.customer_id ? String(u.customer_id) : null,
+      discountAmount: Number(u.discount_amount ?? 0),
+      createdAt: String(u.created_at ?? ''),
+    }));
+
+    return c.json({
+      success: true,
+      data: {
+        usages,
+        meta: {
+          page,
+          limit,
+          total,
+          totalPages: Math.ceil(total / limit),
+        },
+      },
+    });
+  }) as never);
 }

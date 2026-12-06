@@ -58,6 +58,7 @@ export function buildCanonicalAuditRecord(payload: AuditPayload): CanonicalAudit
   const safeReason = payload.reason ? String(redactSensitiveValue(payload.reason)) : null;
 
   const detailsObj = {
+    eventId: id,
     outcome: status,
     reason: safeReason,
     correlationId,
@@ -99,13 +100,13 @@ export async function writeCanonicalAuditLog(
   try {
     await db.prepare(
       `INSERT INTO audit_logs (
-        id, actor_id, actor_name, user_id, action,
+        actor_id, actor_name, user_id, action,
         resource_type, resource_id, entity_type, entity_id,
         operating_unit_id, tenant_id, status, details, metadata,
         correlation_id, ip_address, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).bind(
-      record.id, record.actor_id, record.actor_name, record.user_id, record.action,
+      record.actor_id, record.actor_name, record.user_id, record.action,
       record.resource_type, record.resource_id, record.entity_type, record.entity_id,
       record.operating_unit_id, record.tenant_id, record.status, record.details, record.metadata,
       record.correlation_id, record.ip_address, record.created_at
@@ -116,16 +117,11 @@ export async function writeCanonicalAuditLog(
     try {
       await db.prepare(
         `INSERT INTO audit_logs (
-          actor_id, actor_name, user_id, action,
-          resource_type, resource_id, entity_type, entity_id,
-          operating_unit_id, tenant_id, status, details, metadata,
-          correlation_id, ip_address, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          actor_id, actor_name, action, resource_type, resource_id, details, ip_address, tenant_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(
-        record.actor_id, record.actor_name, record.user_id, record.action,
-        record.resource_type, record.resource_id, record.entity_type, record.entity_id,
-        record.operating_unit_id, record.tenant_id, record.status, record.details, record.metadata,
-        record.correlation_id, record.ip_address, record.created_at
+        record.actor_id, record.actor_name, record.action,
+        record.resource_type, record.resource_id, record.details, record.ip_address, record.tenant_id, record.created_at
       ).run();
 
       return { ok: true, record };
@@ -155,6 +151,7 @@ export async function writeCanonicalAuditLog(
           }
           return { ok: false, record, error: String(canonicalErr || fallbackErr || err) };
         }
+        return { ok: false, record, error: String(fallbackErr || err) };
       }
     }
   }

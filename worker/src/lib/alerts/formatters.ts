@@ -85,7 +85,7 @@ export function formatLegacyDigestMessage(
   const dateStr = new Date().toLocaleDateString('vi-VN', {
     timeZone: 'Asia/Ho_Chi_Minh'
   });
-  const successRate = ((1 - stats.errorCount / stats.totalCount) * 100).toFixed(1);
+  const successRate = (stats.totalCount > 0 ? (1 - stats.errorCount / stats.totalCount) * 100 : 0).toFixed(1);
 
   return locale === 'vi'
     ? [

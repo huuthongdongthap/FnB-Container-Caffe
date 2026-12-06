@@ -6,11 +6,13 @@
 import { Hono } from 'hono';
 import { redeemBirthdaySchema, zodErrorResponse } from '../lib/validators';
 import { optionalAuth, requireAuth } from '../middleware/auth';
+import { createLogger } from '../middleware/logger';
 import { getTenantId as getCanonicalTenantId, isHQSuperAdmin, matchesTenantRow, resolvePilotStore, resolvePublicTenantId } from '../middleware/tenant';
 import type { Env } from '../types/env';
 
 
 export const birthdayRouter = new Hono<{ Bindings: Env }>();
+const log = createLogger({ route: 'birthday' });
 birthdayRouter.use('*', optionalAuth());
 
 const inFlightBirthdayRedemptions = new Set<string>();
@@ -146,7 +148,7 @@ async function findBirthdayCustomer(
     if (tenantId !== '*') {
       try {
         row = await db
-          .prepare(`SELECT *, date_of_birth AS birthday FROM customers WHERE ${col} = ? ORDER BY CASE WHEN COALESCE(NULLIF(tenant_id, ''), 'default') = ? THEN 0 ELSE 1 END`)
+          .prepare(`SELECT *, COALESCE(NULLIF(TRIM(birthday), ''), date_of_birth) AS birthday FROM customers WHERE ${col} = ? ORDER BY CASE WHEN COALESCE(NULLIF(tenant_id, ''), 'default') = ? THEN 0 ELSE 1 END`)
           .bind(val, tenantId)
           .first<BirthdayCustomerRow>();
       } catch {
@@ -156,10 +158,17 @@ async function findBirthdayCustomer(
           .first<BirthdayCustomerRow>();
       }
     } else {
-      row = await db
-        .prepare(`SELECT *, date_of_birth AS birthday FROM customers WHERE ${col} = ?`)
-        .bind(val)
-        .first<BirthdayCustomerRow>();
+      try {
+        row = await db
+          .prepare(`SELECT *, COALESCE(NULLIF(TRIM(birthday), ''), date_of_birth) AS birthday FROM customers WHERE ${col} = ?`)
+          .bind(val)
+          .first<BirthdayCustomerRow>();
+      } catch {
+        row = await db
+          .prepare(`SELECT * FROM customers WHERE ${col} = ?`)
+          .bind(val)
+          .first<BirthdayCustomerRow>();
+      }
     }
   } catch {
     if (normalizedTenant !== 'default' && normalizedTenant !== '*') {
@@ -167,7 +176,7 @@ async function findBirthdayCustomer(
     }
     try {
       row = await db
-        .prepare(`SELECT *, date_of_birth AS birthday FROM customers WHERE ${col} = ?`)
+        .prepare(`SELECT *, COALESCE(NULLIF(TRIM(birthday), ''), date_of_birth) AS birthday FROM customers WHERE ${col} = ?`)
         .bind(val)
         .first<BirthdayCustomerRow>();
     } catch {
@@ -178,7 +187,7 @@ async function findBirthdayCustomer(
     }
   }
   if (!row || !matchesTenantRow(row as unknown as Record<string, unknown>, tenantId)) return null;
-  const resolvedBirthday = row.birthday ?? row.date_of_birth ?? '';
+  const resolvedBirthday = (row.birthday && String(row.birthday).trim()) || (row.date_of_birth && String(row.date_of_birth).trim()) || '';
   const resolvedTenantId =
     row.tenant_id && String(row.tenant_id).trim() !== '' && String(row.tenant_id).trim() !== '*'
       ? String(row.tenant_id).trim()
@@ -201,52 +210,107 @@ const DEFAULT_BIRTHDAY_CONFIG = {
   autoSendEnabled: true,
 };
 
-function checkBirthdayWindow(
+const ICT_OFFSET_MS = 7 * 3600 * 1000;
+
+export function getIctCalendarParts(date: Date): { year: number; month: number; day: number } {
+  const safe = Number.isNaN(date.getTime()) ? new Date() : date;
+  const ict = new Date(safe.getTime() + ICT_OFFSET_MS);
+  return {
+    year: ict.getUTCFullYear(),
+    month: ict.getUTCMonth(),
+    day: ict.getUTCDate(),
+  };
+}
+
+function parseBirthdayMonthDay(birthdayStr: string): { month: number; day: number } | null {
+  const trimmed = String(birthdayStr || '').trim();
+  if (!trimmed) return null;
+  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(trimmed);
+  if (isoMatch) {
+    const m = Number(isoMatch[2]) - 1;
+    const d = Number(isoMatch[3]);
+    if (m >= 0 && m <= 11 && d >= 1 && d <= 31) {
+      return { month: m, day: d };
+    }
+  }
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return { month: parsed.getUTCMonth(), day: parsed.getUTCDate() };
+}
+
+export function checkBirthdayWindow(
   birthdayStr: string,
   today: Date,
   earlyWindowDays: number,
   lateWindowDays: number
-): { validDate: boolean; isEligible: boolean; isBirthdayDay: boolean; daysOffset: number } {
-  const birthday = new Date(birthdayStr);
-  if (Number.isNaN(birthday.getTime())) {
-    return { validDate: false, isEligible: false, isBirthdayDay: false, daysOffset: 0 };
+): {
+  validDate: boolean;
+  isEligible: boolean;
+  isBirthdayDay: boolean;
+  daysOffset: number;
+  cycleYear: number;
+  cycleStart: string;
+} {
+  const parsedBd = parseBirthdayMonthDay(birthdayStr);
+  const ictToday = getIctCalendarParts(today);
+  if (!parsedBd) {
+    return {
+      validDate: false,
+      isEligible: false,
+      isBirthdayDay: false,
+      daysOffset: 0,
+      cycleYear: ictToday.year,
+      cycleStart: `${ictToday.year}-01-01`,
+    };
   }
-  const bMonth = birthday.getMonth();
-  const bDate = birthday.getDate();
-  const isBirthdayDay = today.getMonth() === bMonth && today.getDate() === bDate;
-  const todayUtc = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+  const { month: bMonth, day: bDate } = parsedBd;
+  const isLeapYear = (yr: number) => (yr % 4 === 0 && yr % 100 !== 0) || yr % 400 === 0;
+  const resolveDayForYear = (yr: number) => (bMonth === 1 && bDate === 29 && !isLeapYear(yr) ? 28 : bDate);
+
+  const todayEffDay = resolveDayForYear(ictToday.year);
+  const isBirthdayDay = ictToday.month === bMonth && ictToday.day === todayEffDay;
+  const todayUtc = Date.UTC(ictToday.year, ictToday.month, ictToday.day);
   const MS_PER_DAY = 86400000;
   let isEligible = false;
   let closestDiff = Number.POSITIVE_INFINITY;
+  let cycleYear = ictToday.year;
+
   for (const yearOffset of [-1, 0, 1]) {
-    const candidateUtc = Date.UTC(today.getFullYear() + yearOffset, bMonth, bDate);
+    const candidateYear = ictToday.year + yearOffset;
+    const effDay = resolveDayForYear(candidateYear);
+    const candidateUtc = Date.UTC(candidateYear, bMonth, effDay);
     const dayDiff = Math.round((todayUtc - candidateUtc) / MS_PER_DAY);
     if (Math.abs(dayDiff) < Math.abs(closestDiff)) {
       closestDiff = dayDiff;
+      cycleYear = candidateYear;
     }
     if (dayDiff >= -earlyWindowDays && dayDiff <= lateWindowDays) {
       isEligible = true;
       closestDiff = dayDiff;
+      cycleYear = candidateYear;
       break;
     }
   }
+
+  const anchorDay = resolveDayForYear(cycleYear);
+  const anchorUtcMs = Date.UTC(cycleYear, bMonth, anchorDay);
+  const cycleStartMs = anchorUtcMs - Math.max(earlyWindowDays + 2, 45) * MS_PER_DAY;
+  const cycleStart = new Date(cycleStartMs).toISOString().slice(0, 10);
+
   return {
     validDate: true,
     isEligible,
     isBirthdayDay,
     daysOffset: Number.isFinite(closestDiff) ? closestDiff : 0,
+    cycleYear,
+    cycleStart,
   };
 }
 
 // GET /api/admin/birthday/config — fetch birthday campaign configuration
 birthdayRouter.get(
   '/config',
-  async (c, next) => {
-    if (c.env?.JWT_SECRET || c.req.header('Authorization')) {
-      return requireAuth(['owner', 'manager', 'supervisor', 'admin', 'staff', 'waiter', 'cashier'])(c, next);
-    }
-    await next();
-  },
+  requireAuth(['owner', 'manager', 'supervisor', 'admin', 'staff', 'waiter', 'cashier']),
   async (c) => {
   if (hasCrossTenantBirthdayOverride(c)) {
     return c.json({ success: false, error: 'Cross-tenant access denied' }, 403);
@@ -262,20 +326,16 @@ birthdayRouter.get(
       lateWindowDays: Number(parsed.lateWindowDays ?? DEFAULT_BIRTHDAY_CONFIG.lateWindowDays),
       autoSendEnabled: typeof parsed.autoSendEnabled === 'boolean' ? parsed.autoSendEnabled : DEFAULT_BIRTHDAY_CONFIG.autoSendEnabled,
     });
-  } catch {
-    return c.json(DEFAULT_BIRTHDAY_CONFIG);
+  } catch (err: unknown) {
+    log.error('birthday_config_load_failed', { error: err instanceof Error ? err.message : String(err) });
+    return c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
   }
 });
 
 // PUT /api/admin/birthday/config — update birthday campaign configuration
 birthdayRouter.put(
   '/config',
-  async (c, next) => {
-    if (c.env?.JWT_SECRET || c.req.header('Authorization')) {
-      return requireAuth(['owner', 'manager', 'supervisor', 'admin'])(c, next);
-    }
-    await next();
-  },
+  requireAuth(['owner', 'manager', 'supervisor', 'admin']),
   async (c) => {
   const user = c.get('user' as never) as { role?: string } | undefined;
   if (user?.role && !['owner', 'manager', 'supervisor', 'admin'].includes(user.role)) {
@@ -325,7 +385,10 @@ birthdayRouter.put(
 });
 
 // GET /api/birthday/check — check eligibility
-birthdayRouter.get('/check', async(c) => {
+birthdayRouter.get(
+  '/check',
+  requireAuth(['owner', 'manager', 'supervisor', 'admin', 'staff', 'waiter', 'cashier', 'customer']),
+  async(c) => {
   if (hasCrossTenantBirthdayOverride(c)) {
     return c.json({ success: false, error: 'Cross-tenant access denied' }, 403);
   }
@@ -339,6 +402,31 @@ birthdayRouter.get('/check', async(c) => {
 
   try {
     const user = c.get('user' as never) as { id?: string; email?: string; phone?: string; role?: string } | undefined;
+    const isStaff = ['owner', 'manager', 'supervisor', 'admin', 'staff', 'cashier', 'barista', 'chef', 'waiter'].includes(
+      String(user?.role ?? '').toLowerCase()
+    );
+    if (user && !isStaff) {
+      if (customerId && user.id && String(customerId).trim() !== String(user.id).trim()) {
+        return c.json({ success: false, error: 'Forbidden: cannot inspect another customer birthday' }, 403);
+      }
+      if (phone) {
+        const reqPhoneNorm = String(phone).replace(/\s+/g, '');
+        if (user.phone && reqPhoneNorm !== String(user.phone).replace(/\s+/g, '')) {
+          return c.json({ success: false, error: 'Forbidden: cannot inspect another customer birthday' }, 403);
+        }
+        if (!user.phone && user.id) {
+          const ownRow = await db
+            .prepare('SELECT phone FROM customers WHERE id = ? LIMIT 1')
+            .bind(user.id)
+            .first<{ phone?: string | null }>()
+            .catch(() => null);
+          const ownPhoneNorm = ownRow?.phone ? String(ownRow.phone).replace(/\s+/g, '') : '';
+          if (!ownPhoneNorm || ownPhoneNorm !== reqPhoneNorm) {
+            return c.json({ success: false, error: 'Forbidden: cannot inspect another customer birthday' }, 403);
+          }
+        }
+      }
+    }
     const tenantId = Boolean(user) || c.get('tenantId' as never)
       ? getTenantId(c)
       : resolvePublicTenantId(c as unknown as Parameters<typeof resolvePublicTenantId>[0]);
@@ -347,6 +435,18 @@ birthdayRouter.get('/check', async(c) => {
       customerId ? { id: customerId } : { phone: phone || '' },
       tenantId
     );
+
+    const isSelf = Boolean(
+      user &&
+        customer &&
+        ((user.id && user.id === customer.id) ||
+          (user.phone &&
+            customer.phone &&
+            String(user.phone).replace(/\s+/g, '') === String(customer.phone).replace(/\s+/g, '')))
+    );
+    if (user && !isStaff && customer && !isSelf) {
+      return c.json({ success: false, error: 'Forbidden: cannot inspect another customer birthday' }, 403);
+    }
 
     if (!customer || !customer.birthday) {
       return c.json({
@@ -361,19 +461,6 @@ birthdayRouter.get('/check', async(c) => {
       });
     }
 
-    const isStaff = ['owner', 'manager', 'supervisor', 'admin', 'staff', 'cashier', 'barista', 'chef', 'waiter'].includes(
-      String(user?.role ?? '').toLowerCase()
-    );
-    const isSelf = Boolean(
-      user &&
-        ((user.id && user.id === customer.id) ||
-          (user.phone &&
-            customer.phone &&
-            String(user.phone).replace(/\s+/g, '') === String(customer.phone).replace(/\s+/g, '')))
-    );
-    if (user && !isStaff && !isSelf) {
-      return c.json({ success: false, error: 'Forbidden: cannot inspect another customer birthday' }, 403);
-    }
     const isAuthenticated = Boolean(user && (isStaff || isSelf));
 
     const checkTenant = (tenantId && tenantId !== '*' ? tenantId : customer.tenant_id) || 'default';
@@ -398,18 +485,17 @@ birthdayRouter.get('/check', async(c) => {
     const rewardType = freeItemEnabled ? 'free_item_or_discount' : 'discount';
 
     const today = new Date();
-    const { isEligible, isBirthdayDay, daysOffset } = checkBirthdayWindow(
+    const { isEligible, isBirthdayDay, daysOffset, cycleStart } = checkBirthdayWindow(
       customer.birthday,
       today,
       earlyWindowDays,
       lateWindowDays
     );
 
-    // Check if already redeemed this year
-    const yearStart = `${today.getFullYear()}-01-01`;
+    // Check if already redeemed within this customer's birthday cycle
     let redeemed = await db.prepare(
       'SELECT id FROM birthday_redemptions WHERE customer_id = ? AND redeemed_at >= ?'
-    ).bind(customer.id, yearStart).first<{ id: string; tenant_id?: string | null }>();
+    ).bind(customer.id, cycleStart).first<{ id: string; tenant_id?: string | null }>();
 
     if (redeemed && checkTenant !== '*') {
       const fullRedemption = ('tenant_id' in redeemed && redeemed.tenant_id !== undefined)
@@ -418,7 +504,7 @@ birthdayRouter.get('/check', async(c) => {
       if (!fullRedemption || !matchesTenantRow(fullRedemption as unknown as Record<string, unknown>, checkTenant)) {
         const scopedRedemption = await db.prepare(
           "SELECT id, tenant_id FROM birthday_redemptions WHERE customer_id = ? AND redeemed_at >= ? AND (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?3)"
-        ).bind(customer.id, yearStart, checkTenant).first<{ id: string; tenant_id?: string | null }>().catch(() => null);
+        ).bind(customer.id, cycleStart, checkTenant).first<{ id: string; tenant_id?: string | null }>().catch(() => null);
         redeemed = scopedRedemption && matchesTenantRow(scopedRedemption as unknown as Record<string, unknown>, checkTenant) ? scopedRedemption : null;
       }
     }
@@ -505,17 +591,7 @@ birthdayRouter.get('/check', async(c) => {
 // POST /api/birthday/redeem — redeem birthday discount
 birthdayRouter.post(
   '/redeem',
-  async (c, next) => {
-    const envRecord = (c.env ?? {}) as unknown as Record<string, unknown>;
-    const isProd =
-      c.env?.ENVIRONMENT === 'production' ||
-      c.env?.ENVIRONMENT === 'staging' ||
-      envRecord.NODE_ENV === 'production';
-    if ((isProd && c.env?.JWT_SECRET) || c.req.header('Authorization')) {
-      return requireAuth(['owner', 'manager', 'supervisor', 'admin', 'staff', 'waiter', 'cashier', 'customer'])(c, next);
-    }
-    await next();
-  },
+  requireAuth(['owner', 'manager', 'supervisor', 'admin', 'staff', 'waiter', 'cashier', 'customer']),
   async(c) => {
   if (hasCrossTenantBirthdayOverride(c)) {
     return c.json({ success: false, error: 'Cross-tenant access denied' }, 403);
@@ -529,10 +605,10 @@ birthdayRouter.post(
   }
   const data = parsed.data;
   const user = c.get('user' as never) as { id?: string; email?: string; role?: string } | undefined;
-  if (user?.role && !['owner', 'manager', 'supervisor', 'admin', 'staff', 'waiter', 'cashier', 'customer'].includes(user.role)) {
+  if (!user?.role || !['owner', 'manager', 'supervisor', 'admin', 'staff', 'waiter', 'cashier', 'customer'].includes(user.role)) {
     return c.json({ success: false, error: 'Forbidden' }, 403);
   }
-  if (user?.role === 'customer' && user.id && user.id !== data.customer_id && !user.email) {
+  if (user.role === 'customer' && (!user.id || user.id !== data.customer_id)) {
     return c.json({ success: false, error: 'Forbidden' }, 403);
   }
 
@@ -682,8 +758,8 @@ birthdayRouter.post(
 
   const effectiveTenant =
     (tenantId && tenantId !== '*' ? tenantId : (customer.tenant_id || matchedOrderTenant)) || 'default';
-  const currentYear = today.getFullYear();
-  const yearStart = `${currentYear}-01-01`;
+  const currentYear = windowCheck.cycleYear;
+  const cycleStart = windowCheck.cycleStart;
   const lockKey = `${tenantId}:${customer.id}:${currentYear}`;
   const effectiveLockKey = `${effectiveTenant}:${customer.id}:${currentYear}`;
   if (inFlightBirthdayRedemptions.has(lockKey) || inFlightBirthdayRedemptions.has(effectiveLockKey)) {
@@ -695,7 +771,7 @@ birthdayRouter.post(
   try {
     let redeemed = await db.prepare(
       'SELECT id FROM birthday_redemptions WHERE customer_id = ? AND redeemed_at >= ?'
-    ).bind(customer.id, yearStart).first<{ id: string; tenant_id?: string | null }>();
+    ).bind(customer.id, cycleStart).first<{ id: string; tenant_id?: string | null }>();
 
     if (redeemed && effectiveTenant !== '*') {
       const fullRedemption = ('tenant_id' in redeemed && redeemed.tenant_id !== undefined)
@@ -704,7 +780,7 @@ birthdayRouter.post(
       if (!fullRedemption || !matchesTenantRow(fullRedemption as unknown as Record<string, unknown>, effectiveTenant)) {
         const scopedRedemption = await db.prepare(
           "SELECT id, tenant_id FROM birthday_redemptions WHERE customer_id = ? AND redeemed_at >= ? AND (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?3)"
-        ).bind(customer.id, yearStart, effectiveTenant).first<{ id: string; tenant_id?: string | null }>().catch(() => null);
+        ).bind(customer.id, cycleStart, effectiveTenant).first<{ id: string; tenant_id?: string | null }>().catch(() => null);
         redeemed = scopedRedemption && matchesTenantRow(scopedRedemption as unknown as Record<string, unknown>, effectiveTenant) ? scopedRedemption : null;
       }
     }
@@ -719,9 +795,28 @@ birthdayRouter.post(
     let nonDefaultTenantSchemaError = false;
     try {
       try {
-        await db.prepare(
-          'INSERT INTO birthday_redemptions (id, customer_id, discount_percent, order_id, redeemed_at, tenant_id) VALUES (?, ?, ?, ?, ?, ?)'
-        ).bind(id, customer.id, discountPercent, data.order_id || null, now, effectiveTenant).run();
+        const atomicRes = (await db.prepare(
+          `INSERT INTO birthday_redemptions (id, customer_id, discount_percent, order_id, redeemed_at, tenant_id)
+           SELECT ?, ?, ?, ?, ?, ?
+           WHERE NOT EXISTS (
+             SELECT 1 FROM birthday_redemptions
+             WHERE customer_id = ? AND redeemed_at >= ?
+               AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+           )`
+        ).bind(
+          id,
+          customer.id,
+          discountPercent,
+          data.order_id || null,
+          now,
+          effectiveTenant,
+          customer.id,
+          cycleStart,
+          effectiveTenant
+        ).run()) as { meta?: { changes?: number } };
+        if (atomicRes?.meta?.changes === 0) {
+          return c.json({ success: false, error: 'Already redeemed this year' }, 400);
+        }
       } catch (insertErr) {
         const msg = insertErr instanceof Error ? insertErr.message : String(insertErr);
         if (/unique|constraint/i.test(msg)) {
@@ -731,9 +826,19 @@ birthdayRouter.post(
           nonDefaultTenantSchemaError = true;
           throw insertErr;
         }
-        await db.prepare(
-          'INSERT INTO birthday_redemptions (id, customer_id, discount_percent, order_id, redeemed_at) VALUES (?, ?, ?, ?, ?)'
-        ).bind(id, customer.id, discountPercent, data.order_id || null, now).run();
+        const legacyRes = (await db.prepare(
+          `INSERT INTO birthday_redemptions (id, customer_id, discount_percent, order_id, redeemed_at)
+           SELECT ?, ?, ?, ?, ?
+           WHERE NOT EXISTS (
+             SELECT 1 FROM birthday_redemptions
+             WHERE customer_id = ? AND redeemed_at >= ?
+           )`
+        ).bind(id, customer.id, discountPercent, data.order_id || null, now, customer.id, cycleStart).run()) as {
+          meta?: { changes?: number };
+        };
+        if (legacyRes?.meta?.changes === 0) {
+          return c.json({ success: false, error: 'Already redeemed this year' }, 400);
+        }
       }
     } catch {
       if (nonDefaultTenantSchemaError) {

@@ -53,6 +53,8 @@ import {
 } from '../lib/tenant-secrets';
 import { buildVietQrImageUrl, resolveMerchantPaymentConfig } from '../lib/merchant-payment';
 import { buildMerchantPayosWebhookUrls } from '../lib/saas-webhook-url';
+import { updateMRRSnapshot } from '../tree/subscriptions/mrr-calculator';
+import { settleSubscriptionInvoiceByPayOS } from '../tree/subscriptions/saas-payos-subscription-settlement';
 
 const PAYOS_API_URL = 'https://api-merchant.payos.vn/v2/payment-requests';
 const PENDING_DOMAIN_CLAIM_TTL_MS = 24 * 60 * 60 * 1000;
@@ -273,7 +275,7 @@ export function createSaasCommercialRoutes() {
     const slug = String(c.req.param('slug') || '').trim().toLowerCase();
     const db = c.env.AURA_DB;
 
-    const tenant = await db
+    let tenant = await db
       .prepare(
         `SELECT id, slug, name, tier, status, template_id, subdomain, trial_ends_at, current_period_end
          FROM saas_tenants
@@ -282,6 +284,20 @@ export function createSaasCommercialRoutes() {
       )
       .bind(slug, slug)
       .first<Record<string, unknown>>();
+
+    if (!tenant && slug === 'default') {
+      tenant = {
+        id: 'default',
+        slug: 'default',
+        name: 'AURA Container Cafe',
+        tier: 'pro',
+        status: 'active',
+        template_id: 'cafe',
+        subdomain: null,
+        trial_ends_at: null,
+        current_period_end: null,
+      };
+    }
 
     if (!tenant) {
       return c.json({ success: false, code: 'store_not_found', error: 'Không tìm thấy cửa hàng.' }, 404);
@@ -398,6 +414,37 @@ export function createSaasCommercialRoutes() {
     const amountPaid = Number(data.amount ?? NaN);
     const isPaid = payload.success === true && String(data.code || '') === '00';
 
+    // Merchant subscription invoices (`subscription_invoices`) settle first: they share the
+    // platform PayOS account and are identified by `payos:<orderCode>` in payment_ref.
+    // Transient DB/settlement failures must return 503 so PayOS retries instead of dropping
+    // paid webhooks with HTTP 200.
+    let subscriptionSettlement: Awaited<ReturnType<typeof settleSubscriptionInvoiceByPayOS>>;
+    try {
+      subscriptionSettlement = await settleSubscriptionInvoiceByPayOS(db, {
+        orderCode,
+        amountPaid,
+        isPaid,
+        nowIso: new Date().toISOString(),
+      });
+    } catch {
+      return c.json(
+        { error: 1, code: 'settlement_retry_required', message: 'Temporary settlement failure, please retry' },
+        503
+      );
+    }
+    if (subscriptionSettlement?.handled) {
+      if (subscriptionSettlement.subscriptionAdvanced && subscriptionSettlement.tenantId) {
+        await updateMRRSnapshot(db, subscriptionSettlement.tenantId).catch(() => {});
+      }
+      if (subscriptionSettlement.amountMismatch) {
+        return c.json(
+          { error: 1, code: 'amount_mismatch', message: subscriptionSettlement.message },
+          409
+        );
+      }
+      return c.json({ error: 0, message: subscriptionSettlement.message, data: null });
+    }
+
     const invoice = await db
       .prepare('SELECT * FROM tenant_invoices WHERE payos_order_code = ? LIMIT 1')
       .bind(orderCode)
@@ -447,6 +494,8 @@ export function createSaasCommercialRoutes() {
     // 2. Gate every statement on `tenant_invoices.status != 'paid'` and mark `paid` as the final
     //    statement so duplicate deliveries are strict no-ops and any mid-batch failure rolls back
     //    the invoice back to `pending` for safe webhook retry.
+    // 3. Never auto-reactivate an admin-suspended tenant (except immune flagship 'default'): record
+    //    the payment as `paid` + audit log for accounting/admin review without lifting suspension.
     const batchResults = await db.batch([
       db
         .prepare(
@@ -477,6 +526,14 @@ export function createSaasCommercialRoutes() {
              ?, ?
            FROM calc
            WHERE EXISTS (SELECT 1 FROM tenant_invoices WHERE id = ? AND status != 'paid')
+             AND NOT EXISTS (
+               SELECT 1 FROM saas_tenants
+               WHERE id = ? AND id != 'default' AND LOWER(TRIM(COALESCE(status, ''))) IN ('suspended', 'cancelled', 'canceled')
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM tenant_subscriptions
+               WHERE tenant_id = ? AND tenant_id != 'default' AND LOWER(TRIM(COALESCE(status, ''))) IN ('suspended', 'cancelled', 'canceled')
+             )
            ON CONFLICT(tenant_id) DO UPDATE SET
              tier = excluded.tier,
              billing_cycle = excluded.billing_cycle,
@@ -501,7 +558,9 @@ export function createSaasCommercialRoutes() {
           `+${graceDays} days`,
           expectedAmountVnd,
           nowIso,
-          invoiceId
+          invoiceId,
+          tenantId,
+          tenantId
         ),
       db
         .prepare(
@@ -511,16 +570,32 @@ export function createSaasCommercialRoutes() {
                current_period_end = (SELECT current_period_end FROM tenant_subscriptions WHERE tenant_id = ? LIMIT 1),
                updated_at = ?
            WHERE id = ?
+             AND (id = 'default' OR LOWER(TRIM(COALESCE(status, ''))) != 'suspended')
+             AND NOT EXISTS (
+               SELECT 1 FROM tenant_subscriptions
+               WHERE tenant_id = ? AND tenant_id != 'default' AND LOWER(TRIM(COALESCE(status, ''))) = 'suspended'
+             )
              AND EXISTS (SELECT 1 FROM tenant_invoices WHERE id = ? AND status != 'paid')`
         )
-        .bind(planId, tenantId, nowIso, tenantId, invoiceId),
+        .bind(planId, tenantId, nowIso, tenantId, tenantId, invoiceId),
       db
         .prepare(
           `INSERT INTO saas_audit_logs (
              id, tenant_id, actor_user_id, actor_role, action, after_json, reason, created_at
            )
            SELECT
-             ?, ?, 'payos-webhook', 'system', 'subscription_activated',
+             ?, ?, 'payos-webhook', 'system',
+             CASE
+               WHEN EXISTS (
+                 SELECT 1 FROM saas_tenants
+                 WHERE id = ? AND id != 'default' AND LOWER(TRIM(COALESCE(status, ''))) = 'suspended'
+               ) OR EXISTS (
+                 SELECT 1 FROM tenant_subscriptions
+                 WHERE tenant_id = ? AND tenant_id != 'default' AND LOWER(TRIM(COALESCE(status, ''))) = 'suspended'
+               )
+                 THEN 'payment_received_while_suspended'
+               ELSE 'subscription_activated'
+             END,
              json_object(
                'invoiceId', ?,
                'planId', ?,
@@ -533,6 +608,8 @@ export function createSaasCommercialRoutes() {
         )
         .bind(
           auditId,
+          tenantId,
+          tenantId,
           tenantId,
           invoiceId,
           planId,
@@ -557,6 +634,17 @@ export function createSaasCommercialRoutes() {
       return c.json({ error: 0, message: 'Already processed', data: null });
     }
 
+    const activated =
+      Number(batchResults[0]?.meta?.changes ?? 0) > 0 ||
+      Number(batchResults[1]?.meta?.changes ?? 0) > 0;
+    if (!activated) {
+      return c.json({
+        error: 0,
+        message: 'Payment recorded; tenant remains suspended pending admin review',
+        data: null,
+      });
+    }
+
     return c.json({ error: 0, message: 'SaaS subscription activated', data: null });
   });
 
@@ -568,6 +656,7 @@ export function createSaasCommercialRoutes() {
   router.use('/branding', requireAuth(), tenantMiddleware);
   router.use('/payment-config/*', requireAuth(), tenantMiddleware);
   router.use('/payment-config', requireAuth(), tenantMiddleware);
+  router.use('/payment-info', requireAuth(), tenantMiddleware);
   router.use('/domains/*', requireAuth(), tenantMiddleware);
   router.use('/domains', requireAuth(), tenantMiddleware);
   router.use('/billing/status', requireAuth(), tenantMiddleware);
@@ -587,13 +676,55 @@ export function createSaasCommercialRoutes() {
   function requireOwnerOrAdmin(c: Context<SaasRouterEnv>): Response | null {
     const user = c.get('user');
     const role = String(user?.role || '').toLowerCase();
-    if (!['owner', 'admin', 'manager'].includes(role) && !isHQSuperAdmin(user)) {
+    if (!['owner', 'admin'].includes(role) && !isHQSuperAdmin(user)) {
       return c.json({ success: false, error: 'Chỉ chủ quán hoặc quản trị viên mới có quyền truy cập.' }, 403);
     }
     return null;
   }
 
+  function requireStrictOwnerOrAdmin(c: Context<SaasRouterEnv>): Response | null {
+    const user = c.get('user');
+    const role = String(user?.role || '').toLowerCase();
+    if (!['owner', 'admin'].includes(role) && !isHQSuperAdmin(user)) {
+      return c.json({ success: false, error: 'Chỉ chủ quán hoặc quản trị viên mới có quyền truy cập.' }, 403);
+    }
+    return null;
+  }
+
+  async function writeSaasAuditLog(
+    db: D1Database,
+    c: Context<SaasRouterEnv>,
+    tenantId: string,
+    action: string,
+    afterPayload: Record<string, unknown>,
+    reason: string
+  ): Promise<void> {
+    const user = c.get('user');
+    const auditId = `saud_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const nowIso = new Date().toISOString();
+    await db
+      .prepare(
+        `INSERT INTO saas_audit_logs (
+           id, tenant_id, actor_user_id, actor_role, action, after_json, reason, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        auditId,
+        tenantId,
+        String(user?.id || 'unknown'),
+        String(user?.role || 'unknown'),
+        action,
+        JSON.stringify(afterPayload),
+        reason,
+        nowIso
+      )
+      .run()
+      .catch(() => undefined);
+  }
+
   router.get('/me', async (c) => {
+    const denied = requireOwnerOrAdmin(c);
+    if (denied) return denied;
     const db = c.env.AURA_DB;
     const tenantId = resolveScopedTenant(c);
 
@@ -734,12 +865,74 @@ export function createSaasCommercialRoutes() {
       .bind(displayName, nowIso, tenantId)
       .run();
 
+    await writeSaasAuditLog(
+      db,
+      c,
+      tenantId,
+      'branding_updated',
+      { displayName, tagline, logoUrl, primaryColor, accentColor, address, phone, receiptFooter },
+      'Tenant branding updated'
+    );
+
     return c.json({ success: true, data: { tenantId, displayName, tagline, logoUrl, primaryColor, accentColor, address, phone, receiptFooter } });
   });
 
   // =====================================================
   // PER-TENANT MERCHANT PAYMENT CONFIG (AES-256-GCM)
   // =====================================================
+
+  // Public merchant payment info for staff (cashier/waiter/manager/owner) — NO secrets
+  router.get('/payment-info', async (c) => {
+    const user = c.get('user');
+    const role = String(user?.role || '').trim().toLowerCase();
+    const allowedRoles = ['owner', 'admin', 'super_admin', 'manager', 'supervisor', 'cashier', 'waiter', 'staff'];
+    if (!user || !allowedRoles.includes(role)) {
+      return c.json({ success: false, error: 'Insufficient permissions' }, 403);
+    }
+    const db = c.env.AURA_DB;
+    const tenantId = resolveScopedTenant(c);
+
+    let row: Record<string, unknown> | null = null;
+    try {
+      row = await db
+        .prepare(
+          `SELECT provider, payos_client_id_enc, payos_api_key_enc, payos_checksum_key_enc,
+                  bank_bin, bank_account_no, bank_account_name, bank_name
+           FROM tenant_payment_configs
+           WHERE tenant_id = ?
+           LIMIT 1`
+        )
+        .bind(tenantId)
+        .first<Record<string, unknown>>();
+    } catch {
+      row = null;
+    }
+
+    const hasFlagshipPayos =
+      tenantId === 'default' &&
+      Boolean(c.env.PAYOS_CLIENT_ID && c.env.PAYOS_API_KEY && c.env.PAYOS_CHECKSUM_KEY);
+    const hasTenantPayos = Boolean(
+      row?.payos_client_id_enc && row?.payos_api_key_enc && row?.payos_checksum_key_enc
+    );
+    const hasPayos = hasTenantPayos || hasFlagshipPayos;
+    const provider = row?.provider
+      ? String(row.provider)
+      : hasFlagshipPayos
+        ? 'payos'
+        : 'vietqr';
+
+    return c.json({
+      success: true,
+      data: {
+        provider,
+        hasPayos,
+        bankBin: String(row?.bank_bin || ''),
+        bankAccountNo: String(row?.bank_account_no || ''),
+        bankAccountName: String(row?.bank_account_name || ''),
+        bankName: String(row?.bank_name || ''),
+      },
+    });
+  });
 
   router.get('/payment-config', async (c) => {
     const denied = requireOwnerOrAdmin(c);
@@ -785,7 +978,7 @@ export function createSaasCommercialRoutes() {
   });
 
   router.put('/payment-config', async (c) => {
-    const denied = requireOwnerOrAdmin(c);
+    const denied = requireStrictOwnerOrAdmin(c);
     if (denied) return denied;
     const db = c.env.AURA_DB;
     const tenantId = resolveScopedTenant(c);
@@ -871,6 +1064,19 @@ export function createSaasCommercialRoutes() {
       )
       .run();
 
+    await writeSaasAuditLog(
+      c.env.AURA_DB,
+      c,
+      tenantId,
+      'payment_config_updated',
+      {
+        provider,
+        payosSaved: Boolean(clientIdEnc),
+        vietqrSaved: Boolean(bankBin && bankAccountNo),
+      },
+      'Tenant payment configuration updated'
+    );
+
     return c.json({
       success: true,
       data: {
@@ -940,7 +1146,7 @@ export function createSaasCommercialRoutes() {
   });
 
   router.post('/domains', async (c) => {
-    const denied = requireOwnerOrAdmin(c);
+    const denied = requireStrictOwnerOrAdmin(c);
     if (denied) return denied;
     const db = c.env.AURA_DB;
     const tenantId = resolveScopedTenant(c);
@@ -988,6 +1194,15 @@ export function createSaasCommercialRoutes() {
       .bind(id, tenantId, domain, token, nowIso, nowIso)
       .run();
 
+    await writeSaasAuditLog(
+      c.env.AURA_DB,
+      c,
+      tenantId,
+      'domain_created',
+      { id, domain },
+      'Custom domain added'
+    );
+
     return c.json(
       {
         success: true,
@@ -1008,7 +1223,7 @@ export function createSaasCommercialRoutes() {
   });
 
   router.post('/domains/:id/verify', async (c) => {
-    const denied = requireOwnerOrAdmin(c);
+    const denied = requireStrictOwnerOrAdmin(c);
     if (denied) return denied;
     const db = c.env.AURA_DB;
     const tenantId = resolveScopedTenant(c);
@@ -1035,11 +1250,28 @@ export function createSaasCommercialRoutes() {
         .prepare("UPDATE tenant_domains SET status = 'verified', verified_at = ?, updated_at = ? WHERE id = ?")
         .bind(nowIso, nowIso, row.id)
         .run();
+      await writeSaasAuditLog(
+        db,
+        c,
+        tenantId,
+        'domain_verified',
+        { id: row.id, domain: row.domain, status: 'verified', verifiedAt: nowIso },
+        'Custom domain DNS TXT verified'
+      );
       return c.json({
         success: true,
         data: { id: row.id, domain: row.domain, status: 'verified', verifiedAt: nowIso },
       });
     }
+
+    await writeSaasAuditLog(
+      db,
+      c,
+      tenantId,
+      'domain_verify_failed',
+      { id: row.id, domain: row.domain, recordsFound: dnsResult.records },
+      'Custom domain DNS TXT verification failed'
+    );
 
     return c.json(
       {
@@ -1053,7 +1285,7 @@ export function createSaasCommercialRoutes() {
   });
 
   router.delete('/domains/:id', async (c) => {
-    const denied = requireOwnerOrAdmin(c);
+    const denied = requireStrictOwnerOrAdmin(c);
     if (denied) return denied;
     const tenantId = resolveScopedTenant(c);
     const id = c.req.param('id');
@@ -1061,6 +1293,14 @@ export function createSaasCommercialRoutes() {
       .prepare('DELETE FROM tenant_domains WHERE id = ? AND tenant_id = ?')
       .bind(id, tenantId)
       .run();
+    await writeSaasAuditLog(
+      c.env.AURA_DB,
+      c,
+      tenantId,
+      'domain_deleted',
+      { id },
+      'Custom domain deleted'
+    );
     return c.json({ success: true });
   });
 
@@ -1093,10 +1333,41 @@ export function createSaasCommercialRoutes() {
   });
 
   router.post('/billing/checkout', async (c) => {
-    const denied = requireOwnerOrAdmin(c);
+    const denied = requireStrictOwnerOrAdmin(c);
     if (denied) return denied;
     const db = c.env.AURA_DB;
     const tenantId = resolveScopedTenant(c);
+
+    // Admin-suspended tenants cannot self-reactivate through billing checkout.
+    // Expired/readonly trials remain eligible to upgrade and renew.
+    if (tenantId !== 'default') {
+      const [tenantStatusRow, subStatusRow] = await Promise.all([
+        db
+          .prepare('SELECT status FROM saas_tenants WHERE id = ? LIMIT 1')
+          .bind(tenantId)
+          .first<{ status?: string | null }>()
+          .catch(() => null),
+        db
+          .prepare('SELECT status FROM tenant_subscriptions WHERE tenant_id = ? LIMIT 1')
+          .bind(tenantId)
+          .first<{ status?: string | null }>()
+          .catch(() => null),
+      ]);
+      const isSuspended =
+        String(tenantStatusRow?.status || '').trim().toLowerCase() === 'suspended' ||
+        String(subStatusRow?.status || '').trim().toLowerCase() === 'suspended';
+      if (isSuspended) {
+        return c.json(
+          {
+            success: false,
+            code: 'tenant_suspended',
+            error: 'Tài khoản cửa hàng đang bị tạm đình chỉ bởi quản trị hệ thống. Vui lòng liên hệ hỗ trợ để khôi phục.',
+          },
+          403
+        );
+      }
+    }
+
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
 
     const planId = normalizeSaasPlanId(String(body.planId || body.tier || 'pro'));
@@ -1215,6 +1486,15 @@ export function createSaasCommercialRoutes() {
       .bind(checkoutUrl, new Date().toISOString(), invoiceId)
       .run();
 
+    await writeSaasAuditLog(
+      c.env.AURA_DB,
+      c,
+      tenantId,
+      'billing_checkout_created',
+      { invoiceId, planId, billingCycle: cycle, amountVnd },
+      'SaaS billing checkout created'
+    );
+
     return c.json(
       {
         success: true,
@@ -1238,7 +1518,7 @@ export function createSaasCommercialRoutes() {
   // =====================================================
 
   router.get('/export', async (c) => {
-    const denied = requireOwnerOrAdmin(c);
+    const denied = requireStrictOwnerOrAdmin(c);
     if (denied) return denied;
     const db = c.env.AURA_DB;
     const tenantId = resolveScopedTenant(c);
@@ -1248,8 +1528,20 @@ export function createSaasCommercialRoutes() {
       db.prepare('SELECT * FROM products WHERE tenant_id = ?').bind(tenantId).all(),
       db.prepare('SELECT * FROM cafe_tables WHERE tenant_id = ?').bind(tenantId).all(),
       db.prepare('SELECT id, order_number, table_number, status, total, payment_method, payment_status, created_at FROM orders WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 1000').bind(tenantId).all(),
-      db.prepare('SELECT id, name, phone, email, loyalty_points, tier, created_at FROM customers WHERE tenant_id = ? LIMIT 1000').bind(tenantId).all(),
+      db.prepare('SELECT id, name, phone, email, loyalty_points, tier, created_at FROM customers WHERE tenant_id = ? AND anonymized_at IS NULL LIMIT 1000').bind(tenantId).all(),
     ]);
+
+    await writeSaasAuditLog(
+      db,
+      c,
+      tenantId,
+      'tenant_data_exported',
+      {
+        ordersCount: (orders.results || []).length,
+        customersCount: (customers.results || []).length,
+      },
+      'Tenant bulk PII/data export'
+    );
 
     return c.json({
       success: true,

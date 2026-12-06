@@ -15,7 +15,7 @@ import { getTenantId, matchesTenantRow } from '../lib/db';
 import { createAlertDispatcher } from '../lib/alert-dispatcher';
 import { notifyTelegram } from '@aura/domain-order';
 import { sendZNS } from './zalo';
-import { sendCashbackExpiryWarnings } from './cron';
+import { sendCashbackExpiryWarnings, checkInventoryAlerts } from './cron';
 
 const log = createLogger({ route: 'cron-admin' });
 
@@ -27,7 +27,7 @@ async function checkCronSecret(c: {
   if (!c.env.CRON_SECRET) {
     return false;
   } // not configured — fail-closed
-  const secret = c.req.header('X-Cron-Secret') || c.req.query('secret');
+  const secret = c.req.header('X-Cron-Secret');
   if (!secret) {
     return false;
   }
@@ -44,12 +44,16 @@ async function sendTelegram(
   if (!tgToken || !tgChatId) {
     return;
   }
-  await fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
+  const res = await fetch(`https://api.telegram.org/bot${tgToken}/sendMessage`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ chat_id: tgChatId, text: msg, parse_mode: 'Markdown' }),
     signal: AbortSignal.timeout(5000)
   });
+  if (!res.ok) {
+    log.error('telegram_send_failed', { status: res.status });
+    throw new Error(`Telegram API returned ${res.status}`);
+  }
 }
 
 function extractCronAdminTenantOverride(c: {
@@ -91,7 +95,6 @@ function hasCrossTenantOverride(c: {
   if (userTenant === '*' || userTenant.toLowerCase() === 'hq') return true;
   if (!headerOrQueryTenant) return false;
   if (headerOrQueryTenant === '*' || headerOrQueryTenant.toLowerCase() === 'hq') return true;
-  if (isOwnerOrAdmin && !userTenant) return false;
   const boundTenant = userTenant || 'default';
   return headerOrQueryTenant !== boundTenant;
 }
@@ -108,9 +111,10 @@ function resolveCronAdminTenant(c: {
     (user?.role === 'owner' || user?.role === 'admin') &&
     (userTenant.toLowerCase() === 'hq' || userTenant === '*');
   const headerOrQueryTenant = extractCronAdminTenantOverride(c);
+  const getSafeTenantId = () => getTenantId(c as unknown as Parameters<typeof getTenantId>[0]);
   const raw =
     (headerOrQueryTenant && headerOrQueryTenant !== '__CONFLICT__' ? headerOrQueryTenant : '') ||
-    (isStrictHq ? (getTenantId(c as any) || '*') : (userTenant || getTenantId(c as any) || 'default'));
+    (isStrictHq ? (getSafeTenantId() || '*') : (userTenant || getSafeTenantId() || 'default'));
   return raw.toLowerCase() === 'hq' ? '*' : raw;
 }
 
@@ -125,10 +129,28 @@ export function registerCronAdminRoutes(app: Hono<{ Bindings: Env }>): void {
       return c.json({ error: 'Cross-tenant access denied' }, 403);
     }
     const scopedTenant = rawTenant ? (rawTenant.toLowerCase() === 'hq' ? '*' : rawTenant) : undefined;
+    const inventoryAlerts = await checkInventoryAlerts(
+      c.env as unknown as Record<string, unknown>,
+      scopedTenant || '*'
+    ).catch(() => 0);
     const fired = await createAlertDispatcher(c.env.AURA_DB, scopedTenant).dispatchAlerts((msg, sev) =>
       sendTelegram(c.env, msg, sev)
     );
-    return c.json({ fired, at: new Date().toISOString() });
+    return c.json({ fired, inventory_alerts: inventoryAlerts, at: new Date().toISOString() });
+  });
+
+  // ── Cron: Inventory low-stock alert scan (protected by shared secret) ──
+  app.get('/cron/inventory-alerts', async(c) => {
+    if (!(await checkCronSecret(c))) {
+      return c.json({ error: 'Unauthorized' }, 401);
+    }
+    const rawTenant = extractCronAdminTenantOverride(c);
+    if (rawTenant === '__CONFLICT__') {
+      return c.json({ error: 'Cross-tenant access denied' }, 403);
+    }
+    const scopedTenant = rawTenant ? (rawTenant.toLowerCase() === 'hq' ? '*' : rawTenant) : '*';
+    const notified = await checkInventoryAlerts(c.env as unknown as Record<string, unknown>, scopedTenant);
+    return c.json({ ok: true, notified, at: new Date().toISOString() });
   });
 
   // ── Cron: Daily digest (triggered hourly, dispatched only at 21:00 ICT) ──
@@ -148,12 +170,28 @@ export function registerCronAdminRoutes(app: Hono<{ Bindings: Env }>): void {
       return c.json({ error: 'Cross-tenant access denied' }, 403);
     }
     const scopedTenant = rawTenant ? (rawTenant.toLowerCase() === 'hq' ? '*' : rawTenant) : undefined;
+    const businessDate = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
+    const digestTenantKey = scopedTenant || 'default';
+    const digestIdempotencyKey = `cron:digest:${digestTenantKey}:${businessDate}`;
+    const kv = c.env.AUTH_KV ?? c.env.AURA_KV;
+    if (kv && typeof kv.get === 'function') {
+      const alreadySent = await kv.get(digestIdempotencyKey).catch(() => null);
+      if (alreadySent) {
+        return c.json({ skipped: true, reason: 'Digest already dispatched for business date', businessDate, tenantId: digestTenantKey });
+      }
+    }
     await createAlertDispatcher(c.env.AURA_DB, scopedTenant).dispatchDigest((msg) => sendTelegram(c.env, msg));
-    return c.json({ ok: true, at: new Date().toISOString() });
+    if (kv && typeof kv.put === 'function') {
+      await kv.put(digestIdempotencyKey, new Date().toISOString(), { expirationTtl: 86400 }).catch(() => {});
+    }
+    return c.json({ ok: true, at: new Date().toISOString(), businessDate });
   });
 
-  // ── Dev: Simulate PayOS webhook + Telegram (owner/admin) ──
+  // ── Dev: Simulate PayOS webhook + Telegram (owner/admin, disabled in production) ──
   app.post('/api/test/telegram-sim', requireAuth(['owner', 'admin']), audit('test_telegram_sim'), async(c) => {
+    if (String(c.env.ENVIRONMENT || '').trim().toLowerCase() === 'production') {
+      return c.json({ error: 'Not found' }, 404);
+    }
     try {
       if (hasCrossTenantOverride(c)) {
         return c.json({ error: 'Cross-tenant access denied' }, 403);
@@ -177,7 +215,13 @@ export function registerCronAdminRoutes(app: Hono<{ Bindings: Env }>): void {
       if (!order || !matchesTenantRow(order, tenantId)) {
         return c.json({ error: 'Order not found' }, 404);
       }
-      const parsedItems = JSON.parse((order.items as string) || '[]');
+      let parsedItems: unknown[] = [];
+      try {
+        const raw = JSON.parse((order.items as string) || '[]');
+        parsedItems = Array.isArray(raw) ? raw : [];
+      } catch {
+        parsedItems = [];
+      }
       const tgPromise = notifyTelegram(c.env as unknown as Record<string, unknown>, {
         id: order.id as string,
         items: parsedItems,
@@ -207,8 +251,11 @@ export function registerCronAdminRoutes(app: Hono<{ Bindings: Env }>): void {
     }
   });
 
-  // ── Admin: Test Zalo ZNS (owner/admin) ──
+  // ── Admin: Test Zalo ZNS (owner/admin, disabled in production) ──
   app.post('/api/test/zalo-zns', requireAuth(['owner', 'admin']), audit('test_zalo_zns'), async(c) => {
+    if (String(c.env.ENVIRONMENT || '').trim().toLowerCase() === 'production') {
+      return c.json({ error: 'Not found' }, 404);
+    }
     try {
       if (hasCrossTenantOverride(c)) {
         return c.json({ error: 'Cross-tenant access denied' }, 403);
@@ -238,5 +285,14 @@ export function registerCronAdminRoutes(app: Hono<{ Bindings: Env }>): void {
     }
     const result = await sendCashbackExpiryWarnings(c.env as unknown as Record<string, unknown>, resolveCronAdminTenant(c));
     return c.json({ ok: true, ...result });
+  });
+
+  // ── Admin: Manual inventory alert scan ──
+  app.post('/api/admin/inventory/check-alerts', requireAuth(['owner', 'admin', 'manager', 'supervisor']), audit('check_inventory_alerts'), async(c) => {
+    if (hasCrossTenantOverride(c)) {
+      return c.json({ error: 'Cross-tenant access denied' }, 403);
+    }
+    const notified = await checkInventoryAlerts(c.env as unknown as Record<string, unknown>, resolveCronAdminTenant(c));
+    return c.json({ ok: true, notified });
   });
 }

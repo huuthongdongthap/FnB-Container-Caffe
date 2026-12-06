@@ -57,6 +57,7 @@ export async function getAuthSession(request: Request, env: Record<string, unkno
                 phone: customer.phone || '',
                 role: 'customer',
                 tenantId: customer.tenant_id || 'default',
+                tenant_id: customer.tenant_id || 'default',
               },
             });
           }
@@ -70,6 +71,10 @@ export async function getAuthSession(request: Request, env: Record<string, unkno
     }
 
     const user = JSON.parse(userStr);
+    const resolvedTenantId =
+      (typeof user.tenant_id === 'string' && user.tenant_id.trim()) ||
+      (typeof user.tenantId === 'string' && user.tenantId.trim()) ||
+      'default';
     return jsonResponse({
       success: true,
       user: {
@@ -78,6 +83,8 @@ export async function getAuthSession(request: Request, env: Record<string, unkno
         name: user.name,
         phone: user.phone,
         role: user.role || 'customer',
+        tenantId: resolvedTenantId,
+        tenant_id: resolvedTenantId,
         email_verified: user.email_verified === true || user.email_verified === 1
       }
     });

@@ -11,6 +11,7 @@ import { CheckoutFooter } from './StitchCheckoutNew-footer';
 
 import { cn } from '@/lib/cn';
 import { apiFetch } from '@/lib/api-client';
+import { useAuthStore } from '@/hooks/stores/use-auth-store';
 import type {
   StitchCheckoutNewProps,
   CheckoutNewFormData,
@@ -70,6 +71,13 @@ function getInitialCheckoutForm(): {
     const params = new URLSearchParams(window.location.search);
     const urlTable = (params.get('table') || params.get('ban') || '').trim();
     const urlPromo = params.get('promo') || localStorage.getItem('aura_selected_promo_code') || '';
+    const rawUrlMethod = (params.get('method') || '').trim().toLowerCase();
+    const urlMethod: PaymentMethod | null =
+      rawUrlMethod === 'payos' || rawUrlMethod === 'vietqr'
+        ? 'payos'
+        : rawUrlMethod === 'cod' || rawUrlMethod === 'cash'
+          ? 'cod'
+          : null;
 
     const merged: CheckoutNewFormData = {
       ...defaultForm,
@@ -80,25 +88,37 @@ function getInitialCheckoutForm(): {
         address: savedProfile.address || '',
       } : {}),
       ...(savedForm ? savedForm : {}),
+      ...(urlMethod ? { paymentMethod: urlMethod } : {}),
     };
     if (merged.paymentMethod !== 'payos' && merged.paymentMethod !== 'cod') {
       merged.paymentMethod = 'payos';
     }
 
     if (booking) {
-      const table = booking.tableNumber || '';
+      const physicalRe = /^(?:(?:bàn|ban|table|t)\s*[-#]?\s*)?0*([1-9]\d*)(?:[-_][a-z0-9]+)?$/i;
+      const rawTableNum = (booking.tableNumber || '').trim();
+      const rawTableId = ((booking as unknown as { tableId?: string }).tableId || '').trim();
+      const physicalTable = physicalRe.test(rawTableNum)
+        ? rawTableNum
+        : physicalRe.test(rawTableId)
+          ? rawTableId
+          : '';
       merged.orderType = 'dine_in';
       if (booking.fullName) merged.fullName = booking.fullName;
       if (booking.phone) merged.phone = booking.phone;
-      if (table) merged.tableNumber = table;
+      if (physicalTable) merged.tableNumber = physicalTable;
       if (!merged.notes && booking.zone) {
-        merged.notes = `[Đặt trước bàn: ${table} - ${booking.zone}]`;
+        merged.notes = `[Đặt trước bàn: ${physicalTable || rawTableNum} - ${booking.zone}]`;
       }
     }
 
     if (urlTable) {
       merged.orderType = 'dine_in';
       merged.tableNumber = urlTable;
+    }
+
+    if (merged.orderType === 'delivery' && merged.paymentMethod === 'cod') {
+      merged.paymentMethod = 'payos';
     }
 
     return { form: merged, booking };
@@ -128,19 +148,48 @@ export function StitchCheckoutNew({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [loyalty, setLoyalty] = useState<LoyaltyLookupResult | null>(null);
   const [isLookingUp, setIsLookingUp] = useState(false);
-  const [promoInput, setPromoInput] = useState<string>(initialState.form.promoCode || '');
-  const [appliedPromoCode, setAppliedPromoCode] = useState<string>(initialState.form.promoCode || '');
-  const [appliedDiscount, setAppliedDiscount] = useState<number>(initialState.form.discount || 0);
+  const [useCashback, setUseCashback] = useState(false);
+  const [useLoyaltyPoints, setUseLoyaltyPoints] = useState(false);
+  const initialQueryPromo = typeof window !== 'undefined'
+    ? (new URLSearchParams(window.location.search).get('promo') || '').trim().toUpperCase()
+    : '';
+  const [promoInput, setPromoInput] = useState<string>(initialQueryPromo || initialState.form.promoCode || '');
+  const [appliedPromoCode, setAppliedPromoCode] = useState<string>('');
+  const [appliedDiscount, setAppliedDiscount] = useState<number>(0);
   const [promoMessage, setPromoMessage] = useState<string | null>(null);
   const [promoError, setPromoError] = useState<string | null>(null);
   const [isValidatingPromo, setIsValidatingPromo] = useState(false);
   const lookupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevSubtotalRef = useRef<number | undefined>(summary?.subtotal);
 
-  // Loyalty lookup: only query authenticated customer summary (no public phone lookup)
+  // Delivery orders require prepaid PayOS; auto-switch away from COD
+  useEffect(() => {
+    if (orderType === 'delivery' && paymentMethod === 'cod') {
+      setPaymentMethod('payos');
+    }
+  }, [orderType, paymentMethod]);
+
+  // Clear applied promo discount and stale form.promoCode when cart subtotal changes
+  useEffect(() => {
+    const currentSubtotal = summary?.subtotal;
+    if (prevSubtotalRef.current !== undefined && currentSubtotal !== prevSubtotalRef.current) {
+      if (appliedDiscount > 0 || appliedPromoCode || form.promoCode) {
+        setAppliedDiscount(0);
+        setAppliedPromoCode('');
+        setPromoMessage(null);
+        setForm((prev) => ({ ...prev, promoCode: undefined, discount: 0 }));
+      }
+    }
+    prevSubtotalRef.current = currentSubtotal;
+  }, [summary?.subtotal, appliedDiscount, appliedPromoCode, form.promoCode]);
+
+  // Loyalty lookup: query authenticated customer summary (supports both HttpOnly cookie and bearer auth)
+  const authUser = useAuthStore((s) => s.user);
+  const hasAuthSession = Boolean(authUser) || (typeof window !== 'undefined' && Boolean(localStorage.getItem('aura_auth_token')));
   const lookupLoyalty = useCallback(async (phone: string) => {
     const digits = phone.replace(/\D/g, '');
-    const hasAuthToken = typeof window !== 'undefined' && Boolean(localStorage.getItem('aura_auth_token'));
-    if (digits.length < 9 || digits.length > 12 || !hasAuthToken) {
+    const sessionPresent = Boolean(authUser) || (typeof window !== 'undefined' && Boolean(localStorage.getItem('aura_auth_token')));
+    if (digits.length < 9 || digits.length > 12 || !sessionPresent) {
       setLoyalty(null);
       return;
     }
@@ -153,11 +202,13 @@ export function StitchCheckoutNew({
         setLoyalty(res.member);
       } else if (res?.data) {
         const d = res.data;
+        const wallet = d.wallet as Record<string, unknown> | undefined;
+        const tierConfig = d.tier_config as Record<string, unknown> | undefined;
         setLoyalty({
           tier: String(d.tier ?? 'bronze'),
-          tier_vi: String(d.tier_vi ?? d.tier ?? 'Đồng'),
-          balance: Number(d.cashback_balance ?? d.balance ?? 0),
-          loyalty_points: Number(d.points ?? d.loyalty_points ?? 0),
+          tier_vi: String(d.tier_vi ?? tierConfig?.display_name_vi ?? d.tier ?? 'Đồng'),
+          balance: Number(wallet?.balance ?? d.cashback_balance ?? d.balance ?? 0),
+          loyalty_points: Number(d.total_points ?? d.points ?? d.loyalty_points ?? 0),
           member_since: String(d.member_since ?? ''),
         });
       } else {
@@ -168,7 +219,7 @@ export function StitchCheckoutNew({
     } finally {
       setIsLookingUp(false);
     }
-  }, []);
+  }, [authUser]);
 
   useEffect(() => {
     if (lookupTimerRef.current) clearTimeout(lookupTimerRef.current);
@@ -221,15 +272,52 @@ export function StitchCheckoutNew({
       : (locale?.startsWith('vi') ? 'Mang về (0₫)' : 'Takeaway ($0.00)'));
   const effectiveDiscount = appliedDiscount > 0 ? appliedDiscount : (summary.discount || 0);
   const effectivePromoCode = appliedPromoCode || summary.promoCode;
-  const effectiveTotal = Math.max(0, summary.subtotal + (summary.tax || 0) + effectiveDeliveryFee - effectiveDiscount);
+  const payableBeforeCashback = Math.max(0, summary.subtotal + (summary.tax || 0) + effectiveDeliveryFee - effectiveDiscount);
+  const rawMaxCashback = loyalty && loyalty.balance > 0
+    ? Math.min(Math.floor(loyalty.balance), payableBeforeCashback)
+    : 0;
+  const maxUsableCashback =
+    paymentMethod === 'payos' &&
+    rawMaxCashback > 0 &&
+    payableBeforeCashback - rawMaxCashback > 0 &&
+    payableBeforeCashback - rawMaxCashback < 1000
+      ? Math.max(0, payableBeforeCashback - 1000)
+      : rawMaxCashback;
+  const appliedCashbackAmount = useCashback ? maxUsableCashback : 0;
+  const remainingAfterCashback = Math.max(0, payableBeforeCashback - appliedCashbackAmount);
+  // Backend caps loyalty points redemption at 50% of subtotal and remaining subtotal payable (100 VND/point).
+  const remainingSubtotalPayable = Math.max(0, summary.subtotal - effectiveDiscount);
+  const maxSubtotalRedeemVnd = Math.floor(summary.subtotal * 0.5);
+  const maxPointsByOrder = Math.floor(
+    Math.min(remainingAfterCashback, remainingSubtotalPayable, maxSubtotalRedeemVnd) / 100,
+  );
+  const maxRedeemablePoints = loyalty && loyalty.loyalty_points > 0
+    ? Math.max(0, Math.min(Math.floor(loyalty.loyalty_points), maxPointsByOrder))
+    : 0;
+  const appliedRedeemPoints = useLoyaltyPoints ? maxRedeemablePoints : 0;
+  const appliedPointsDiscount = appliedRedeemPoints * 100;
+  const effectiveTotal = Math.max(0, remainingAfterCashback - appliedPointsDiscount);
 
   const activeSummary: CheckoutNewSummary = {
     ...summary,
     deliveryFee: effectiveDeliveryFee,
     deliveryLabel: effectiveDeliveryLabel,
-    ...(effectiveDiscount > 0 ? { discount: effectiveDiscount } : {}),
+    ...(effectiveDiscount + appliedCashbackAmount + appliedPointsDiscount > 0
+      ? { discount: effectiveDiscount + appliedCashbackAmount + appliedPointsDiscount }
+      : {}),
     ...(effectivePromoCode ? { promoCode: effectivePromoCode } : {}),
     total: effectiveTotal,
+  };
+
+  const clearPromoState = () => {
+    setAppliedPromoCode('');
+    setAppliedDiscount(0);
+    setForm((prev) => ({ ...prev, promoCode: undefined, discount: 0 }));
+    try {
+      localStorage.removeItem('aura_selected_promo_code');
+    } catch {
+      /* ignore storage errors */
+    }
   };
 
   const handleApplyPromo = async () => {
@@ -237,8 +325,7 @@ export function StitchCheckoutNew({
     setPromoMessage(null);
     setPromoError(null);
     if (!code) {
-      setAppliedPromoCode('');
-      setAppliedDiscount(0);
+      clearPromoState();
       return;
     }
     setIsValidatingPromo(true);
@@ -258,17 +345,17 @@ export function StitchCheckoutNew({
       const data = res?.data;
       if (data?.valid) {
         const discountAmt = Number(data.discount_amount ?? 0);
-        setAppliedPromoCode(data.code || code);
+        const validCode = data.code || code;
+        setAppliedPromoCode(validCode);
         setAppliedDiscount(discountAmt);
-        setPromoMessage(`Đã áp dụng mã ${data.code || code} (-${discountAmt.toLocaleString('vi-VN')}₫)`);
+        setForm((prev) => ({ ...prev, promoCode: validCode, discount: discountAmt }));
+        setPromoMessage(`Đã áp dụng mã ${validCode} (-${discountAmt.toLocaleString('vi-VN')}₫)`);
       } else {
-        setAppliedPromoCode('');
-        setAppliedDiscount(0);
+        clearPromoState();
         setPromoError(data?.reason || 'Mã ưu đãi không hợp lệ hoặc không đủ điều kiện');
       }
     } catch (err) {
-      setAppliedPromoCode('');
-      setAppliedDiscount(0);
+      clearPromoState();
       setPromoError(err instanceof Error ? err.message : 'Không thể kiểm tra mã ưu đãi');
     } finally {
       setIsValidatingPromo(false);
@@ -276,10 +363,11 @@ export function StitchCheckoutNew({
   };
 
   // VN mobile numbers: exactly 10 digits starting with 0
+  const isFullNameValid = form.fullName.trim().length > 0;
   const isPhoneValid = /^0\d{9}$/.test(form.phone.replace(/\s/g, ''));
   const isAddressMissing = orderType === 'delivery' && !form.address.trim();
   const isTableMissing = orderType === 'dine_in' && !form.tableNumber?.trim();
-  const canSubmit = isPhoneValid && !isAddressMissing && !isTableMissing;
+  const canSubmit = isFullNameValid && isPhoneValid && !isAddressMissing && !isTableMissing;
   const processing = isProcessing || isSubmitting;
 
   const updateField = <K extends keyof CheckoutNewFormData>(
@@ -292,21 +380,26 @@ export function StitchCheckoutNew({
     setSubmitError(null);
     if (!canSubmit) {
       setSubmitError(
-        !isPhoneValid
-          ? t('stitch.phoneInvalid', 'Số điện thoại không hợp lệ (VD: 0901234567)')
-          : isAddressMissing
-            ? t('stitch.addressRequired', 'Vui lòng nhập địa chỉ giao hàng')
-            : t('stitch.tableRequired', 'Vui lòng nhập số bàn'),
+        !isFullNameValid
+          ? t('stitch.fullNameRequired', 'Vui lòng nhập họ và tên')
+          : !isPhoneValid
+            ? t('stitch.phoneInvalid', 'Số điện thoại không hợp lệ (VD: 0901234567)')
+            : isAddressMissing
+              ? t('stitch.addressRequired', 'Vui lòng nhập địa chỉ giao hàng')
+              : t('stitch.tableRequired', 'Vui lòng nhập số bàn'),
       );
       return;
     }
     setIsSubmitting(true);
     try {
+      const { promoCode: _ignoredPromo, discount: _ignoredDiscount, ...cleanForm } = form;
       await onPlaceOrder({
-        ...form,
+        ...cleanForm,
         paymentMethod,
         orderType,
         ...(effectivePromoCode ? { promoCode: effectivePromoCode, discount: effectiveDiscount } : {}),
+        ...(appliedCashbackAmount > 0 ? { useCashback: true, cashbackAmount: appliedCashbackAmount } : {}),
+        ...(appliedRedeemPoints > 0 ? { redeemPoints: appliedRedeemPoints } : {}),
       });
     } catch (err) {
       setSubmitError(
@@ -350,7 +443,12 @@ export function StitchCheckoutNew({
               <div className="grid grid-cols-3 gap-3">
                 <button
                   type="button"
-                  onClick={() => { setOrderType('delivery'); updateField('orderType', 'delivery'); }}
+                  onClick={() => {
+                    setOrderType('delivery');
+                    updateField('orderType', 'delivery');
+                    updateField('tableNumber', '');
+                    updateField('notes', (form.notes || '').replace(/^\[Đặt trước bàn:[^\]]*\]\s*(?:\|\s*)?/, '').trim());
+                  }}
                   className={cn(
                     'py-3.5 px-3 rounded-xl border text-sm font-medium transition-all text-center flex flex-col items-center gap-1.5 cursor-pointer',
                     orderType === 'delivery'
@@ -365,7 +463,12 @@ export function StitchCheckoutNew({
 
                 <button
                   type="button"
-                  onClick={() => { setOrderType('takeaway'); updateField('orderType', 'takeaway'); }}
+                  onClick={() => {
+                    setOrderType('takeaway');
+                    updateField('orderType', 'takeaway');
+                    updateField('tableNumber', '');
+                    updateField('notes', (form.notes || '').replace(/^\[Đặt trước bàn:[^\]]*\]\s*(?:\|\s*)?/, '').trim());
+                  }}
                   className={cn(
                     'py-3.5 px-3 rounded-xl border text-sm font-medium transition-all text-center flex flex-col items-center gap-1.5 cursor-pointer',
                     orderType === 'takeaway'
@@ -432,6 +535,21 @@ export function StitchCheckoutNew({
                     </p>
                   )}
 
+                  {!hasAuthSession && isPhoneValid && (
+                    <div
+                      data-testid="checkout-guest-loyalty-cta"
+                      className="mt-2 rounded-xl border border-[#C69C6D]/30 bg-[#C69C6D]/10 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--aura-chrome-bright)]"
+                    >
+                      <span>Bạn có Ví Hoàn Tiền AURA? Đăng nhập nhanh để kiểm tra &amp; trừ trực tiếp vào đơn.</span>
+                      <a
+                        href="/account"
+                        className="font-bold text-[#C69C6D] hover:underline shrink-0"
+                      >
+                        Đăng nhập tra cứu ví →
+                      </a>
+                    </div>
+                  )}
+
                   {/* Loyalty tier badge + wallet balance chip (debounced lookup) */}
                   {isLookingUp && (
                     <p className="mt-1 text-xs text-[var(--aura-chrome-mid)] animate-pulse" data-testid="loyalty-lookup-loading">
@@ -459,6 +577,46 @@ export function StitchCheckoutNew({
                         <CreditCard className="w-3.5 h-3.5" aria-hidden="true" />
                         Ví Aura: {loyalty.balance.toLocaleString('vi-VN')}₫
                       </span>
+                      {loyalty.balance > 0 && (
+                        <label
+                          className="w-full mt-1 inline-flex items-center gap-2 text-xs text-[var(--aura-chrome-bright)] cursor-pointer select-none"
+                          data-testid="checkout-use-cashback-toggle"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={useCashback}
+                            onChange={(e) => setUseCashback(e.target.checked)}
+                            className="rounded border-white/20 bg-white/10 accent-[#C69C6D]"
+                          />
+                          <span>
+                            Dùng Ví Hoàn Tiền
+                            {appliedCashbackAmount > 0
+                              ? ` (-${appliedCashbackAmount.toLocaleString('vi-VN')}₫)`
+                              : ` (tối đa ${maxUsableCashback.toLocaleString('vi-VN')}₫)`}
+                          </span>
+                        </label>
+                      )}
+                      {loyalty.loyalty_points > 0 && (
+                        <label
+                          className="w-full mt-1 inline-flex items-center gap-2 text-xs text-[var(--aura-chrome-bright)] cursor-pointer select-none"
+                          data-testid="checkout-redeem-points-toggle"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={useLoyaltyPoints}
+                            onChange={(e) => setUseLoyaltyPoints(e.target.checked)}
+                            className="rounded border-white/20 bg-white/10 accent-[#C69C6D]"
+                          />
+                          <span>
+                            Đổi Điểm Thưởng ({loyalty.loyalty_points.toLocaleString('vi-VN')} điểm)
+                            {appliedRedeemPoints > 0
+                              ? ` (-${appliedPointsDiscount.toLocaleString('vi-VN')}₫)`
+                              : maxRedeemablePoints > 0
+                                ? ` (tối đa -${(maxRedeemablePoints * 100).toLocaleString('vi-VN')}₫)`
+                                : ''}
+                          </span>
+                        </label>
+                      )}
                     </div>
                   )}
                 </div>
@@ -530,7 +688,14 @@ export function StitchCheckoutNew({
                     <input
                       type="text"
                       value={promoInput}
-                      onChange={(e) => setPromoInput(e.target.value.toUpperCase())}
+                      onChange={(e) => {
+                        const next = e.target.value.toUpperCase();
+                        setPromoInput(next);
+                        if (!next.trim() || (appliedPromoCode && next.trim() !== appliedPromoCode)) {
+                          setPromoMessage(null);
+                          clearPromoState();
+                        }
+                      }}
                       placeholder="VD: WELCOME"
                       aria-label="Mã ưu đãi"
                       data-testid="promo-code-input"
@@ -560,7 +725,11 @@ export function StitchCheckoutNew({
               </div>
             </section>
 
-            <PaymentMethodSelector selected={paymentMethod} onSelect={setPaymentMethod} />
+            <PaymentMethodSelector
+              selected={paymentMethod}
+              onSelect={setPaymentMethod}
+              orderType={orderType}
+            />
           </div>
 
           <OrderSummaryPanel

@@ -11,6 +11,19 @@ const log = createLogger({ route: 'admin-audit-logs:export' });
 
 const AUDIT_EXPORT_ALLOWED_ROLES = ['owner', 'manager', 'admin'];
 
+const EXPORT_ACTION_VERB_MAP: Record<string, string[]> = {
+  CREATE: ['%.post', '%create%'],
+  UPDATE: ['%.put', '%.patch', '%update%'],
+  DELETE: ['%.delete', '%delete%'],
+  LOGIN: ['%login%', '%auth%'],
+  LOGOUT: ['%logout%'],
+  EXPORT: ['%export%'],
+};
+
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
+
 export function registerExportHandler(router: Hono<{ Bindings: Env }>): void {
   // GET /api/admin/audit-logs/export — export audit logs as CSV with filters
   router.get('/export', async (c) => {
@@ -19,11 +32,17 @@ export function registerExportHandler(router: Hono<{ Bindings: Env }>): void {
       return c.json({ success: false, error: 'Authentication required' }, 401);
     }
     const roleLower = String(user.role).toLowerCase();
-    const isAuthBearerSupervisor = roleLower === 'supervisor' && Boolean(c.req.header('Authorization') || c.req.header('authorization'));
-    if (!AUDIT_EXPORT_ALLOWED_ROLES.includes(roleLower) && !isAuthBearerSupervisor) {
+    const hasAuthCredential = Boolean(
+      c.req.header('Authorization') ||
+      c.req.header('authorization') ||
+      c.req.header('Cookie') ||
+      c.req.header('cookie')
+    );
+    const isAuthenticatedSupervisor = roleLower === 'supervisor' && hasAuthCredential;
+    if (!AUDIT_EXPORT_ALLOWED_ROLES.includes(roleLower) && !isAuthenticatedSupervisor) {
       return c.json({ success: false, error: 'Insufficient permissions' }, 403);
     }
-    const rawTenantId = getTenantId(c as any);
+    const rawTenantId = getTenantId(c as unknown as Parameters<typeof getTenantId>[0]);
     const rawUserTenant = typeof (user.tenantId ?? user.tenant_id) === 'string' ? (user.tenantId ?? user.tenant_id)!.trim() : '';
     const userTenant = rawUserTenant && rawUserTenant !== '*' && rawUserTenant.toLowerCase() !== 'hq' ? rawUserTenant : 'default';
     const requestedTenant = (
@@ -37,7 +56,7 @@ export function registerExportHandler(router: Hono<{ Bindings: Env }>): void {
       c.req.header('X-Store-ID') ||
       ''
     ).trim();
-    const isHq = isHQSuperAdmin(user as any);
+    const isHq = isHQSuperAdmin(user as Parameters<typeof isHQSuperAdmin>[0]);
     if (!isHq) {
       if (
         rawUserTenant === '*' ||
@@ -55,9 +74,9 @@ export function registerExportHandler(router: Hono<{ Bindings: Env }>): void {
     const hqTarget = requestedTenant || rawTenantId || '*';
     const tenantId = isHq ? (hqTarget.toLowerCase() === 'hq' ? '*' : hqTarget) : userTenant;
     try {
-      let execCtx: any;
+      let execCtx: import('hono').ExecutionContext | undefined;
       try { execCtx = c.executionCtx; } catch { execCtx = undefined; }
-      const auditLogger = new AuditLogger(execCtx, c.env.AURA_DB);
+      const auditLogger = new AuditLogger(execCtx as import('hono').ExecutionContext, c.env.AURA_DB);
       const actorId = c.req.query('actor_id');
       const action = c.req.query('action');
       const resourceType = c.req.query('resource_type');
@@ -77,16 +96,19 @@ export function registerExportHandler(router: Hono<{ Bindings: Env }>): void {
         }, 400);
       }
 
+      const normalizedDateFrom = dateFrom
+        ? (/^\d{4}-\d{2}-\d{2}$/.test(dateFrom.trim()) ? `${dateFrom.trim()} 00:00:00` : dateFrom.trim())
+        : undefined;
       const normalizedDateTo = dateTo
-        ? (/^\d{4}-\d{2}-\d{2}$/.test(dateTo.trim()) ? `${dateTo.trim()}T23:59:59.999Z` : dateTo.trim())
+        ? (/^\d{4}-\d{2}-\d{2}$/.test(dateTo.trim()) ? `${dateTo.trim()} 23:59:59.999Z` : dateTo.trim())
         : undefined;
 
       // Fetch all logs (large pageSize) for CSV export
-      const result = await auditLogger.query({
+      let result = await auditLogger.query({
         actorId: actorId || undefined,
         action: action || undefined,
         resourceType: resourceType || undefined,
-        dateFrom: dateFrom || undefined,
+        dateFrom: normalizedDateFrom,
         dateTo: normalizedDateTo,
         page: 1,
         pageSize: 10000,
@@ -94,9 +116,77 @@ export function registerExportHandler(router: Hono<{ Bindings: Env }>): void {
         tenantId,
       });
 
+      // Fallback for case-insensitive / CRUD verb action filters (e.g. CREATE -> %.post)
+      if (action && result.rows.length === 0 && c.env.AURA_DB) {
+        try {
+          const conditions: string[] = [];
+          const params: unknown[] = [];
+          if (actorId) {
+            conditions.push('actor_id = ?');
+            params.push(actorId);
+          }
+          if (resourceType) {
+            conditions.push('resource_type = ?');
+            params.push(resourceType);
+          }
+          if (normalizedDateFrom) {
+            conditions.push("replace(created_at, 'T', ' ') >= ?");
+            params.push(normalizedDateFrom.replace('T', ' '));
+          }
+          if (normalizedDateTo) {
+            conditions.push("replace(created_at, 'T', ' ') <= ?");
+            params.push(normalizedDateTo.replace('T', ' '));
+          }
+
+          const upper = action.trim().toUpperCase();
+          const patterns = EXPORT_ACTION_VERB_MAP[upper] ?? [`%${escapeLikePattern(action.trim().toLowerCase())}%`];
+          const actionOrClauses = ['LOWER(action) = LOWER(?)', ...patterns.map(() => "LOWER(action) LIKE ? ESCAPE '\\'")];
+          conditions.push(`(${actionOrClauses.join(' OR ')})`);
+          params.push(action.trim(), ...patterns);
+
+          const baseConditions = [...conditions];
+          const baseParams = [...params];
+          if (tenantId !== '*') {
+            conditions.push("COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?");
+            params.push(tenantId);
+          }
+
+          let fallbackRes: { results?: Record<string, unknown>[] };
+          try {
+            const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+            fallbackRes = await c.env.AURA_DB.prepare(
+              `SELECT * FROM audit_logs ${whereSql} ORDER BY created_at DESC LIMIT 10000`
+            ).bind(...params).all<Record<string, unknown>>();
+          } catch {
+            // Legacy schema fallback when audit_logs omits tenant_id column — only permitted for default/HQ scope
+            if (tenantId === 'default' || tenantId === '*') {
+              const legacyWhereSql = baseConditions.length > 0 ? `WHERE ${baseConditions.join(' AND ')}` : '';
+              fallbackRes = await c.env.AURA_DB.prepare(
+                `SELECT * FROM audit_logs ${legacyWhereSql} ORDER BY created_at DESC LIMIT 10000`
+              ).bind(...baseParams).all<Record<string, unknown>>();
+            } else {
+              fallbackRes = { results: [] };
+            }
+          }
+          if (Array.isArray(fallbackRes.results) && fallbackRes.results.length > 0) {
+            result = {
+              ...result,
+              rows: fallbackRes.results as unknown as typeof result.rows,
+              total: fallbackRes.results.length,
+            };
+          }
+        } catch {
+          // Keep original empty result if fallback query fails
+        }
+      }
+
       const exportRows = tenantId === '*'
         ? result.rows
-        : await filterAuditRowsByTenant(c.env.AURA_DB, result.rows as any[], tenantId);
+        : await filterAuditRowsByTenant(
+            c.env.AURA_DB,
+            result.rows as unknown as Array<Record<string, unknown>>,
+            tenantId
+          ) as unknown as typeof result.rows;
 
       const csvRows: string[] = [CSV_HEADERS.join(',')];
 

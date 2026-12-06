@@ -782,6 +782,15 @@ describe('Phase 65 Security & Operational Regression Suite (BL1-BL4)', () => {
           price_vnd INTEGER,
           billing_cycle TEXT
         );
+        CREATE TABLE users (
+          id TEXT PRIMARY KEY,
+          name TEXT,
+          role TEXT,
+          tenant_id TEXT DEFAULT 'default',
+          is_active INTEGER DEFAULT 1,
+          auth_version INTEGER DEFAULT 1
+        );
+        INSERT INTO users (id, name, role, tenant_id, is_active, auth_version) VALUES ('owner_a', 'Owner A', 'owner', 'store-a', 1, 1);
         CREATE TABLE subscription_invoices (
           id TEXT PRIMARY KEY,
           tenant_id TEXT,
@@ -804,7 +813,7 @@ describe('Phase 65 Security & Operational Regression Suite (BL1-BL4)', () => {
         .run();
       sqlite
         .prepare(
-          "INSERT INTO subscription_invoices (id, tenant_id, subscription_id, amount_usd, amount_vnd, currency, status) VALUES ('inv_proc_1', 'store-a', 'sub_a', 100, 2500000, 'USDTTRC20', 'processing')"
+          "INSERT INTO subscription_invoices (id, tenant_id, subscription_id, amount_usd, amount_vnd, currency, status, updated_at) VALUES ('inv_proc_1', 'store-a', 'sub_a', 100, 2500000, 'USDTTRC20', 'processing', datetime('now'))"
         )
         .run();
 
@@ -943,7 +952,7 @@ describe('Phase 65 Security & Operational Regression Suite (BL1-BL4)', () => {
       return sqlite;
     }
 
-    it('BL3-01: supports HQ wildcard and explicit store overrides in shiftScope while enforcing PILOT_TENANT_ID and blocking non-HQ cross-store access', async () => {
+    it('BL3-01: supports multi-tenant shiftScope across all stores, HQ self-target resolution, per-tenant SHIFTS_DISABLED_TENANTS opt-out, and blocks non-HQ cross-store access', async () => {
       const sqlite = createShiftSqlite();
       const db = createSqliteD1(sqlite);
       const env = { AURA_DB: db, JWT_SECRET } as unknown as Env;
@@ -959,13 +968,26 @@ describe('Phase 65 Security & Operational Regression Suite (BL1-BL4)', () => {
       );
       expect(hqStoreBScope.tenantId).toBe('store-b');
 
+      // HQ Admin clocking themselves in/out in store-b resolves tenant_id = 'store-b' instead of 404
+      const hqSelfTarget = await shiftTarget(hqStoreBScope);
+      expect(hqSelfTarget.id).toBe('hq_1');
+      expect(hqSelfTarget.tenant_id).toBe('store-b');
+
       await expect(
         shiftScope(env, { id: 'mgr_a', role: 'manager', tenantId: 'store-a' }, 'store-b')
       ).rejects.toThrow(ShiftContractError);
 
+      // Multi-tenant shifts enabled across stores even when PILOT_TENANT_ID is configured
+      const multiStoreScope = await shiftScope(
+        { AURA_DB: db, ENVIRONMENT: 'production', PILOT_TENANT_ID: 'default' } as unknown as Env,
+        { id: 'st_store_b', role: 'cashier', tenantId: 'store-b' }
+      );
+      expect(multiStoreScope.tenantId).toBe('store-b');
+
+      // Per-tenant opt-out via SHIFTS_DISABLED_TENANTS blocks only opted-out stores
       await expect(
         shiftScope(
-          { AURA_DB: db, PILOT_TENANT_ID: 'store-a' } as unknown as Env,
+          { AURA_DB: db, SHIFTS_DISABLED_TENANTS: 'store-b' } as unknown as Env,
           { id: 'st_store_b', role: 'cashier', tenantId: 'store-b' }
         )
       ).rejects.toThrow('Attendance is unavailable for this store');

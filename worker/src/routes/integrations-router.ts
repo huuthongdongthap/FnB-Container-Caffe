@@ -21,9 +21,39 @@ import { createFrigateRoutes } from './integrations/frigate';
 import { createWifiRoutes } from './wifi';
 import type { Env } from '../types/env';
 
+/**
+ * Public integration endpoints are reachable without a session, so the tenant
+ * must come from the Host verified by `hostTenantMiddleware` instead of the
+ * session resolver (which would silently fall back to the flagship store).
+ */
+function resolveGuestTenant(c: import('hono').Context<{ Bindings: Env }>): string | undefined {
+  const hostTenant = String(c.get('hostTenantId' as never) ?? '').trim();
+  if (hostTenant && hostTenant !== '*' && hostTenant.toLowerCase() !== 'hq') return hostTenant;
+  return undefined;
+}
+
+function appendVaryHost(res: Response): Response {
+  const headers = new Headers(res.headers);
+  const existingVary = headers.get('Vary');
+  if (!existingVary) {
+    headers.set('Vary', 'Host');
+  } else if (!existingVary.split(',').some((v) => v.trim().toLowerCase() === 'host')) {
+    headers.set('Vary', `${existingVary}, Host`);
+  }
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
 export function registerIntegrationRoutes(app: Hono<{ Bindings: Env }>): void {
   // ERPNext Integration (register specific sub-routes before catch-all /api/erpnext/*)
-  app.use('/api/erpnext/*', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin']));
+  app.use('/api/erpnext/*', async (c, next) => {
+    const path = c.req.path.toLowerCase();
+    const isVendorsPath = path === '/api/erpnext/vendors' || path.startsWith('/api/erpnext/vendors/');
+    const roles =
+      isVendorsPath && c.req.method.toUpperCase() === 'GET'
+        ? ['owner', 'manager', 'supervisor', 'staff', 'admin', 'warehouse']
+        : ['owner', 'manager', 'supervisor', 'staff', 'admin'];
+    return requireAuth(roles)(c, next);
+  });
   erpnextSyncRoutes(app);
   customerRoutes(app);
   vendorRoutes(app);
@@ -31,7 +61,7 @@ export function registerIntegrationRoutes(app: Hono<{ Bindings: Env }>): void {
   app.all('/api/erpnext/*', (c) => handleErpnextRequest(c.req.raw, c.env as unknown as Record<string, unknown>, getTenantId(c)));
   const erpnextPosAuth = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin']);
   app.use('/api/erpnext-pos/*', async (c, next) => {
-    if (c.req.path === '/api/erpnext-pos/webhook' || c.req.path.endsWith('/erpnext-pos/webhook')) {
+    if (c.req.path === '/api/erpnext-pos/webhook') {
       return next();
     }
     return erpnextPosAuth(c, next);
@@ -40,10 +70,10 @@ export function registerIntegrationRoutes(app: Hono<{ Bindings: Env }>): void {
     handleErpnextPosRequest(
       c.req.raw,
       c.env as unknown as Record<string, unknown>,
-      c.get('user') ? getTenantId(c) : undefined,
+      c.get('user') ? getTenantId(c) : resolveGuestTenant(c),
     )
   );
-  app.use('/api/erpnext-invoices/*', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin']));
+  app.use('/api/erpnext-invoices/*', requireAuth(['owner', 'manager', 'admin']));
   app.all('/api/erpnext-invoices/*', (c) => handleErpnextInvoicesRequest(c.req.raw, c.env as unknown as Record<string, unknown>, getTenantId(c)));
   app.get('/api/public/products/:productId/availability', async (c) => {
     const db = c.env.AURA_DB;

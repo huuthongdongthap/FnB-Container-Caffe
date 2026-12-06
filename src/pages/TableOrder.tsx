@@ -1,12 +1,16 @@
 'use client';
 
-import { useState, useCallback, useEffect, useMemo as _useMemo, type ReactNode } from 'react';
+import { useState, useCallback, useEffect, useMemo, type ReactNode } from 'react';
 import { useSearchParams, useNavigate, useLocation, useParams } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { HelmetHead } from '@/components/seo/HelmetHead';
 import { StitchMobileOrderNew } from '@/components/stitch';
 import type { MenuItem } from '@/components/stitch/StitchMobileOrderNew-types';
 import { useOrderStoreWithOfflineFlush } from '@/hooks/stores/use-order-store';
+import { useAuthStore } from '@/hooks/stores/use-auth-store';
+import { useMenu } from '@/hooks/use-menu';
+import { apiFetch } from '@/lib/api-client';
 import { isTableIdValid, validateCustomerForm } from './TableOrder-utils';
 import {
   GuestInfoForm,
@@ -146,10 +150,17 @@ const ZONES_FOR_TABLES = [
 ];
 
 export function TableOrder(): ReactNode {
-  const { t } = useTranslation('order');
+  const { t, i18n } = useTranslation('order');
   const navigate = useNavigate();
   const location = useLocation();
   const isPosRoute = location.pathname.startsWith('/pos');
+
+  useEffect(() => {
+    const match = location.pathname.match(/^\/(vi|en)(?:\/|$)/);
+    if (match?.[1] && i18n.language !== match[1]) {
+      void i18n.changeLanguage(match[1]);
+    }
+  }, [location.pathname, i18n]);
   const { tableId: paramTableId } = useParams<{ tableId?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTable = searchParams.get('table') || searchParams.get('ban') || (paramTableId && paramTableId !== 'select' ? paramTableId : null);
@@ -158,8 +169,10 @@ export function TableOrder(): ReactNode {
 
   const queuedOffline = useOrderStoreWithOfflineFlush((s) => s.queuedOffline);
 
-  const [guestName, setGuestName] = useState('');
-  const [guestPhone, setGuestPhone] = useState('');
+  const locationState = location.state as { guestName?: string; guestPhone?: string } | null;
+  const [guestName, setGuestName] = useState(() => locationState?.guestName?.trim() || '');
+  const [guestPhone, setGuestPhone] = useState(() => locationState?.guestPhone?.trim() || '');
+  const [paymentMethod, setPaymentMethod] = useState<'cod' | 'payos'>('cod');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
@@ -186,6 +199,7 @@ export function TableOrder(): ReactNode {
     hasValidTable,
     guestName,
     guestPhone,
+    paymentMethod,
     isSubmitting,
     queuedOffline,
     submitError,
@@ -197,6 +211,80 @@ export function TableOrder(): ReactNode {
       return result.valid;
     },
   });
+
+  const activeTenant = useAuthStore((s) => s.user?.tenantId) || 'default';
+  const sessionVersion = useAuthStore((s) => s.sessionVersion);
+  const { data: liveMenuData } = useMenu({ available: true, limit: 100 });
+  const { data: categoriesRes } = useQuery<{
+    success?: boolean;
+    categories?: Array<{ slug?: string; id?: string; name?: string; name_vi?: string }>;
+    data?: Array<{ slug?: string; id?: string; name?: string; name_vi?: string }>;
+  }>({
+    queryKey: ['table-order-categories', activeTenant, sessionVersion],
+    queryFn: () => apiFetch('/api/categories', { silent: true }),
+    staleTime: 60_000,
+  });
+  const categoryLabels = useMemo<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    const list = Array.isArray(categoriesRes?.categories)
+      ? categoriesRes.categories
+      : Array.isArray(categoriesRes?.data)
+        ? categoriesRes.data
+        : [];
+    for (const cat of list) {
+      const label = cat.name_vi || cat.name;
+      if (!label) continue;
+      if (cat.slug) map[cat.slug] = label;
+      if (cat.id) map[cat.id] = label;
+    }
+    return map;
+  }, [categoriesRes]);
+  const { data: liveTablesRes } = useQuery<{
+    success?: boolean;
+    data?: Array<{ id: string; name?: string; code?: string; table_number?: number; zone?: string; zone_name?: string; status?: string }>;
+    tables?: Array<{ id: string; name?: string; code?: string; table_number?: number; zone?: string; zone_name?: string; status?: string }>;
+  }>({
+    queryKey: ['table-order-tables', activeTenant, sessionVersion],
+    queryFn: () => apiFetch('/api/tables?limit=100', { silent: true }),
+    staleTime: 15_000,
+  });
+
+  const liveZones = useMemo(() => {
+    const rows = Array.isArray(liveTablesRes?.data)
+      ? liveTablesRes.data
+      : Array.isArray(liveTablesRes?.tables)
+        ? liveTablesRes.tables
+        : [];
+    if (rows.length === 0) return ZONES_FOR_TABLES;
+    const grouped = new Map<string, { id: string; name: string; tables: Array<{ id: string; label: string }> }>();
+    for (const row of rows) {
+      const zoneName = row.zone_name || row.zone || 'Khu vực chung';
+      const zoneKey = zoneName.toLowerCase();
+      if (!grouped.has(zoneKey)) {
+        grouped.set(zoneKey, { id: zoneKey, name: zoneName, tables: [] });
+      }
+      grouped.get(zoneKey)!.tables.push({
+        id: row.id,
+        label: row.name || (row.table_number ? `Bàn ${row.table_number}` : row.code || row.id),
+      });
+    }
+    return Array.from(grouped.values());
+  }, [liveTablesRes]);
+
+  const resolvedMenuItems = useMemo<MenuItem[]>(() => {
+    const items = liveMenuData?.items;
+    if (!items || items.length === 0) return AURA_VI_ORDER_ITEMS;
+    return items.map((item) => ({
+      id: item.id,
+      name: item.name,
+      description: item.description || '',
+      price: item.price,
+      priceLabel: `${Math.round(item.price).toLocaleString('vi-VN')}₫`,
+      category: item.category || 'all',
+      imageSrc: resolveMenuDrinkImage(item.id, item.image_url) || '/photos/IMG_6593.webp',
+      imageAlt: item.name,
+    }));
+  }, [liveMenuData]);
 
   const clearError = useCallback(() => {
     if (submitError) setSubmitError(null);
@@ -237,7 +325,7 @@ export function TableOrder(): ReactNode {
           </div>
 
           <div className="space-y-6">
-            {ZONES_FOR_TABLES.map((zone) => (
+            {liveZones.map((zone) => (
               <div
                 key={zone.id}
                 className="p-5 rounded-2xl bg-white/[0.03] border border-white/10 backdrop-blur-md hover:border-[var(--aura-chrome-mid)]/40 transition-colors"
@@ -249,17 +337,21 @@ export function TableOrder(): ReactNode {
                   </h2>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  {zone.tables.map((tNum) => (
-                    <button
-                      key={tNum}
-                      type="button"
-                      onClick={() => handleSelectTable(tNum)}
-                      className="py-3 px-4 rounded-xl font-display font-bold text-base text-center transition-all bg-white/[0.05] hover:bg-[var(--aura-chrome-mid)] hover:text-white border border-white/10 hover:border-transparent active:scale-95 shadow-md flex items-center justify-center gap-2"
-                    >
-                      <UtensilsCrossed className="w-4 h-4 opacity-70" />
-                      Bàn {tNum}
-                    </button>
-                  ))}
+                  {zone.tables.map((tEntry) => {
+                    const tId = typeof tEntry === 'string' ? tEntry : tEntry.id;
+                    const tLabel = typeof tEntry === 'string' ? `Bàn ${tEntry}` : tEntry.label;
+                    return (
+                      <button
+                        key={tId}
+                        type="button"
+                        onClick={() => handleSelectTable(tId)}
+                        className="py-3 px-4 rounded-xl font-display font-bold text-base text-center transition-all bg-white/[0.05] hover:bg-[var(--aura-chrome-mid)] hover:text-white border border-white/10 hover:border-transparent active:scale-95 shadow-md flex items-center justify-center gap-2"
+                      >
+                        <UtensilsCrossed className="w-4 h-4 opacity-70" />
+                        {tLabel}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             ))}
@@ -316,22 +408,56 @@ export function TableOrder(): ReactNode {
         <LandingNav />
       )}
 
+      {!isPosRoute && <div className="h-[4.5rem]" aria-hidden="true" />}
+
       {/* Table & Guest Information Bar */}
       <GuestInfoForm
         guestName={guestName}
         guestPhone={guestPhone}
+        paymentMethod={paymentMethod}
         isSubmitting={isSubmitting}
         submitError={submitError}
         onNameChange={(v) => { setGuestName(v); clearError(); }}
         onPhoneChange={(v) => { setGuestPhone(v); clearError(); }}
       />
 
-      {!isPosRoute && <div style={{ height: '7.5rem' }} aria-hidden="true" />}
+      {/* Payment method selector (COD / PayOS QR) — placed below nav + guest bar in document flow */}
+      <div
+        data-testid="table-order-payment-selector"
+        className="max-w-lg mx-auto px-4 pt-3 pb-1 flex items-center gap-2 text-xs relative z-10"
+      >
+        <span className="text-[var(--aura-chrome-mid)]">Thanh toán:</span>
+        <button
+          type="button"
+          onClick={() => setPaymentMethod('cod')}
+          aria-pressed={paymentMethod === 'cod'}
+          className={`px-3 py-1 rounded-full border transition-colors ${
+            paymentMethod === 'cod'
+              ? 'bg-[var(--aura-chrome-bright)] text-[var(--aura-noir-deep)] border-transparent font-semibold'
+              : 'border-white/20 text-[var(--aura-chrome-soft)]'
+          }`}
+        >
+          Tiền mặt
+        </button>
+        <button
+          type="button"
+          onClick={() => setPaymentMethod('payos')}
+          aria-pressed={paymentMethod === 'payos'}
+          className={`px-3 py-1 rounded-full border transition-colors ${
+            paymentMethod === 'payos'
+              ? 'bg-[var(--aura-chrome-bright)] text-[var(--aura-noir-deep)] border-transparent font-semibold'
+              : 'border-white/20 text-[var(--aura-chrome-soft)]'
+          }`}
+        >
+          PayOS QR
+        </button>
+      </div>
       {queuedOffline && <OfflineIndicator />}
 
       <StitchMobileOrderNew
-        items={AURA_VI_ORDER_ITEMS}
+        items={resolvedMenuItems}
         tableId={tableId}
+        categoryLabels={categoryLabels}
         onViewCart={handleViewCart}
       />
 

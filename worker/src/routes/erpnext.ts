@@ -8,6 +8,7 @@ import { ErpnextClient } from '../clients/erpnext-client';
 import { verifyJWT, getAuthToken, cookieWriteBlockReason } from '../lib/jwt';
 import { validateStaffSession, staffSessionErrorResponse, type StaffSession } from '../lib/staff-session';
 import { erpnextConfigureSchema, erpnextLeadSchema, erpnextTagSchema, customerUpdateSchema, zodErrorResponseRaw } from '../lib/validators';
+import { encryptTenantSecret } from '../lib/tenant-secrets';
 import { createLogger } from '../middleware/logger';
 
 const log = createLogger({ route: 'erpnext' });
@@ -88,22 +89,27 @@ export async function handleErpnextRequest(request: Request, env: Env, resolvedT
 			const keys = erpnextKvKeys(cfgTenant);
 			let cfgUrl = cfgTenant === 'default' ? env.ERPNEXT_URL : undefined;
 			let apiKey = cfgTenant === 'default' ? env.ERPNEXT_API_KEY : undefined;
+			let apiSecret = cfgTenant === 'default' ? env.ERPNEXT_API_SECRET : undefined;
 			if (env.AUTH_KV) {
-				const kvUrl = await env.AUTH_KV.get(keys.url);
-				const kvKey = await env.AUTH_KV.get(keys.key);
+				const [kvUrl, kvKey, kvSecret] = await Promise.all([
+					env.AUTH_KV.get(keys.url),
+					env.AUTH_KV.get(keys.key),
+					env.AUTH_KV.get(keys.secret),
+				]);
 				if (kvUrl) cfgUrl = kvUrl;
 				if (kvKey) apiKey = kvKey;
+				if (kvSecret) apiSecret = kvSecret;
 			}
 			return jsonResp({
 				success: true,
-				configured: !!(cfgUrl && apiKey),
+				configured: !!(cfgUrl && apiKey && apiSecret),
 				url: cfgUrl ? cfgUrl.replace(/./g, (c, i) => {
 					const slashIdx = cfgUrl.indexOf('/', 8);
 					const end = slashIdx !== -1 ? slashIdx : cfgUrl.length;
 					return i > 8 && i < end ? '*' : c;
 				}) : null,
 				key_set: !!apiKey,
-				secret_set: !!apiKey,
+				secret_set: !!apiSecret,
 				source: env.AUTH_KV ? 'kv' : 'env'
 			});
 		}
@@ -115,9 +121,17 @@ export async function handleErpnextRequest(request: Request, env: Env, resolvedT
 			const confParsed = erpnextConfigureSchema.safeParse(await request.json());
 			if (!confParsed.success) return zodErrorResponseRaw(confParsed.error);
 			const keys = erpnextKvKeys(authCheck.tenantId);
+			const masterKey =
+				(env as unknown as Record<string, string | undefined>).TENANT_SECRETS_KEY ||
+				env.JWT_SECRET;
+			if (!masterKey) {
+				return jsonResp({ success: false, error: 'Encryption key not configured' }, 500);
+			}
+			const encKey = await encryptTenantSecret(confParsed.data.api_key, masterKey, undefined, authCheck.tenantId);
+			const encSecret = await encryptTenantSecret(confParsed.data.api_secret, masterKey, undefined, authCheck.tenantId);
 			await env.AUTH_KV.put(keys.url, confParsed.data.url);
-			await env.AUTH_KV.put(keys.key, confParsed.data.api_key);
-			await env.AUTH_KV.put(keys.secret, confParsed.data.api_secret);
+			await env.AUTH_KV.put(keys.key, encKey);
+			await env.AUTH_KV.put(keys.secret, encSecret);
 			try {
 				const testClient = new ErpnextClient({ url: confParsed.data.url, apiKey: confParsed.data.api_key, apiSecret: confParsed.data.api_secret });
 				await testClient.list('Customer', { limit: 1 });

@@ -1,16 +1,17 @@
 import { jsonResponse, errorResponse } from '../middleware/cors';
 import { createLogger } from '../middleware/logger';
 import { getTenantId, isHQSuperAdmin, matchesTenantRow } from '../middleware/tenant';
+import { sanitizeOrderNotes } from '@aura/domain-order';
 import { createOrderFromAlias } from '../../../packages/domain/order/commands/create-order-alias';
 import type { Env } from '../types/env';
 import type { Context } from 'hono';
 
 const log = createLogger({ route: 'orders-mobile' });
 
-const VIEW_ROLES: string[] = ['owner', 'manager', 'supervisor', 'staff', 'waiter', 'kitchen', 'barista', 'chef', 'admin', 'cashier', 'shipper'];
-const CREATE_ROLES: string[] = ['owner', 'manager', 'supervisor', 'waiter', 'admin', 'cashier'];
+const VIEW_ROLES: string[] = ['owner', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'kitchen', 'barista', 'chef', 'bep', 'admin', 'cashier', 'shipper', 'rider'];
+const CREATE_ROLES: string[] = ['owner', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'admin', 'cashier'];
 const PII_MASKED_ROLES: string[] = ['kitchen', 'barista', 'chef'];
-const PII_UNMASKED_ROLES: string[] = ['owner', 'manager', 'admin', 'shipper'];
+const PII_UNMASKED_ROLES: string[] = ['owner', 'manager', 'admin'];
 
 function getRequestedTenantOverride(context: Context<{ Bindings: Env }>): string {
   const candidates: string[] = [];
@@ -53,13 +54,27 @@ function maskMobileOrderPii(
   user?: { id?: string; tenantId?: string; tenant_id?: string }
 ): Record<string, unknown> {
   const normalizedRole = role.toLowerCase();
-  if (PII_UNMASKED_ROLES.includes(normalizedRole) && !PII_MASKED_ROLES.includes(normalizedRole)) {
-    return row;
+  const isMaskedKitchen = PII_MASKED_ROLES.includes(normalizedRole) || normalizedRole === 'bep';
+  const isShipper = normalizedRole === 'shipper' || normalizedRole === 'rider';
+  if (isShipper) {
+    const assignedShipperId = String(row.assigned_shipper_id ?? row.shipper_id ?? '').trim();
+    const isAssignedDelivery =
+      String(row.order_type || '').toLowerCase() === 'delivery' &&
+      assignedShipperId.length > 0 &&
+      assignedShipperId === user?.id;
+    if (isAssignedDelivery) {
+      return row;
+    }
+    return {
+      ...row,
+      customer_phone: null,
+      customer_email: null,
+      customer_address: null,
+      delivery_address: null,
+    };
   }
-  const hasExplicitUserTenant =
-    (typeof user?.tenantId === 'string' && user.tenantId.trim().length > 0 && user?.id !== 'u-supervisor') ||
-    (typeof user?.tenant_id === 'string' && user.tenant_id.trim().length > 0);
-  if ((normalizedRole === 'supervisor' || normalizedRole === 'waiter') && !hasExplicitUserTenant) {
+  const isUnmasked = PII_UNMASKED_ROLES.includes(normalizedRole);
+  if (isUnmasked && !isMaskedKitchen) {
     return row;
   }
   return {
@@ -145,6 +160,11 @@ export async function getOrdersMobile(
       params.push(tenantId);
     }
 
+    if (role === 'shipper' || role === 'rider') {
+      query += " AND order_type = 'delivery' AND (assigned_shipper_id IS NULL OR assigned_shipper_id = ?)";
+      params.push(user?.id || '');
+    }
+
     if (tableId) {
       query += ' AND table_id = ?';
       params.push(tableId);
@@ -152,11 +172,23 @@ export async function getOrdersMobile(
 
     query += ' ORDER BY created_at DESC LIMIT 100';
 
-    const stmt = params.length > 0
-      ? await context.env.AURA_DB.prepare(query).bind(...params)
-      : await context.env.AURA_DB.prepare(query);
-
-    const { results } = await stmt.all();
+    let results: unknown[];
+    try {
+      const stmt = params.length > 0
+        ? await context.env.AURA_DB.prepare(query).bind(...params)
+        : await context.env.AURA_DB.prepare(query);
+      ({ results } = await stmt.all());
+    } catch (queryErr) {
+      if ((role === 'shipper' || role === 'rider') && /assigned_shipper_id/i.test(String((queryErr as Error)?.message || queryErr))) {
+        const legacyQuery = query.replace(/assigned_shipper_id/g, 'shipper_id');
+        const fallbackStmt = params.length > 0
+          ? await context.env.AURA_DB.prepare(legacyQuery).bind(...params)
+          : await context.env.AURA_DB.prepare(legacyQuery);
+        ({ results } = await fallbackStmt.all());
+      } else {
+        throw queryErr;
+      }
+    }
     const filteredResults = ((results as Array<Record<string, unknown>>) || []).filter((r) =>
       matchesTenantRow(r, tenantId)
     );
@@ -167,6 +199,7 @@ export async function getOrdersMobile(
         maskMobileOrderPii(
           {
             ...r,
+            notes: sanitizeOrderNotes(r.notes),
             items: normalizeOrderItems(r.items),
           },
           role,
@@ -224,8 +257,8 @@ export async function createOrderMobile(
     if ((effectiveOrderTenant === '*' || effectiveOrderTenant.toLowerCase() === 'hq') && context.env?.AURA_DB) {
       try {
         const tableRow = await context.env.AURA_DB
-          .prepare('SELECT tenant_id FROM cafe_tables WHERE id = ? OR table_number = ? LIMIT 1')
-          .bind(String(body.table_id), String(body.table_number ?? body.table_id))
+          .prepare('SELECT tenant_id FROM cafe_tables WHERE id = ? OR table_number = ? ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END, id ASC LIMIT 1')
+          .bind(String(body.table_id), String(body.table_number ?? body.table_id), String(body.table_id))
           .first<{ tenant_id?: string | null }>();
         const inherited = typeof tableRow?.tenant_id === 'string' ? tableRow.tenant_id.trim() : '';
         if (inherited && inherited !== '*' && inherited.toLowerCase() !== 'hq') {
@@ -247,8 +280,13 @@ export async function createOrderMobile(
       tenantId: effectiveOrderTenant,
     });
     if (!response.ok) return response;
-    const result = await response.json() as { data: { id: string; total: number } };
-    return jsonResponse({ success: true, order_id: result.data.id, total: result.data.total }, response.status);
+    const result = await response.json() as { data: { id: string; order_number?: string; total: number } };
+    return jsonResponse({
+      success: true,
+      order_id: result.data.id,
+      ...(result.data.order_number ? { order_number: result.data.order_number } : {}),
+      total: result.data.total,
+    }, response.status);
   } catch (err) {
     const errMsg = (err as Error).message;
     log.error('createOrderMobile error:', { message: errMsg });
@@ -312,11 +350,18 @@ export async function getOrderDetail(
     }
 
     const data = row as Record<string, unknown>;
+    if (role === 'shipper' || role === 'rider') {
+      const assignedShipperId = String(data.assigned_shipper_id ?? data.shipper_id ?? '').trim();
+      if (String(data.order_type || '').toLowerCase() !== 'delivery' || (assignedShipperId && assignedShipperId !== user?.id)) {
+        return errorResponse('Forbidden: order is not assigned to this shipper', 403);
+      }
+    }
     return jsonResponse({
       success: true,
       order: maskMobileOrderPii(
         {
           ...data,
+          notes: sanitizeOrderNotes(data.notes),
           items: normalizeOrderItems(data.items),
         },
         role,

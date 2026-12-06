@@ -22,8 +22,24 @@ import type { ReviewsPageData, LoadingStatus } from '@/components/stitch/StitchR
 import { WriteReviewForm } from './ReviewsPage-write-review-form';
 import { ReviewsPagination } from './ReviewsPage-pagination';
 import { reviewRecordToEntry } from './ReviewsPage-utils';
+import { getGuestOrderToken } from '@/lib/guest-order-token';
 
 export type { ReviewsPageData, LoadingStatus } from '@/components/stitch/StitchReviewsNew';
+
+const LIKED_REVIEWS_STORAGE_KEY = 'aura_liked_reviews';
+
+function readLikedReviewIds(): Set<string> {
+  if (typeof window === 'undefined') return new Set();
+  try {
+    const raw = window.localStorage.getItem(LIKED_REVIEWS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((id): id is string => typeof id === 'string' && id.length > 0));
+  } catch {
+    return new Set();
+  }
+}
 
 export function ReviewsPage() {
   const { t } = useTranslation('reviews');
@@ -55,24 +71,57 @@ export function ReviewsPage() {
       ? t('errorLoadMessage')
       : undefined;
 
+  const [likedIds, setLikedIds] = useState<Set<string>>(() => readLikedReviewIds());
+  const handleToggleLike = (reviewId: string) => {
+    setLikedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(reviewId)) {
+        next.delete(reviewId);
+      } else {
+        next.add(reviewId);
+      }
+      try {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(LIKED_REVIEWS_STORAGE_KEY, JSON.stringify(Array.from(next)));
+        }
+      } catch {
+        /* ignore storage errors */
+      }
+      return next;
+    });
+  };
+
   const reviewsPageData: ReviewsPageData = {
     aggregateRating: stats?.average_rating ?? 0,
     totalReviews: stats?.total_reviews ?? 0,
-    reviews: reviews.map(reviewRecordToEntry),
+    reviews: reviews.map((record) => {
+      const entry = reviewRecordToEntry(record);
+      const isLiked = likedIds.has(entry.id);
+      return {
+        ...entry,
+        liked: isLiked,
+        likeCount: entry.likeCount + (isLiked ? 1 : 0),
+      };
+    }),
   };
 
   const handleSubmitReview = async (data: {
     customer_name: string;
     rating: number;
     comment: string;
+    order_id?: string;
+    customer_phone?: string;
   }) => {
     try {
+      const orderToken = data.order_id ? getGuestOrderToken(data.order_id) : null;
       await submitReview.mutateAsync({
-        order_id: 'manual',
+        ...(data.order_id ? { order_id: data.order_id } : {}),
+        ...(orderToken ? { order_token: orderToken } : {}),
+        ...(data.customer_phone ? { customer_phone: data.customer_phone } : {}),
         customer_name: data.customer_name,
         rating: data.rating,
         comment: data.comment || undefined,
-      });
+      } as Parameters<typeof submitReview.mutateAsync>[0]);
       setShowForm(false);
     } catch {
       // Error is surfaced via submitReview.error
@@ -113,7 +162,8 @@ export function ReviewsPage() {
         data={reviewsPageData}
         loadingState={loadingState}
         errorMessage={errorMessage}
-        onToggleLike={() => {}}
+        onWriteReview={() => setShowForm((prev) => !prev)}
+        onToggleLike={handleToggleLike}
         onLoadMore={() => handlePageChange(page + 1)}
       />
 
@@ -126,3 +176,5 @@ export function ReviewsPage() {
     </div>
   );
 }
+
+export default ReviewsPage;

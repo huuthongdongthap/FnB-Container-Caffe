@@ -3,22 +3,66 @@ import { Link } from 'react-router-dom';
 import { LandingNav } from '@/components/stitch/StitchLandingNew-nav';
 import { LandingFooter } from '@/components/stitch/StitchLandingNew-footer';
 import { HelmetHead } from '@/components/seo/HelmetHead';
+import { apiFetch } from '@/lib/api-client';
 import { QrCode, Sparkles, Phone, ArrowRight, CheckCircle2, Store } from 'lucide-react';
 
 export default function CheckinNew() {
   const [phone, setPhone] = useState('');
   const [isSuccess, setIsSuccess] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pointsEarned, setPointsEarned] = useState<number | null>(null);
+  const [rewardAmount, setRewardAmount] = useState<number | null>(null);
+  const [checkinStatus, setCheckinStatus] = useState<string | null>(null);
   const phoneInputRef = useRef<HTMLInputElement | null>(null);
 
   const handlePhoneChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const digits = e.target.value.replace(/\D/g, '').slice(0, 10);
     setPhone(digits);
+    if (error) setError(null);
   };
 
-  const handleCheckin = (e: React.FormEvent) => {
+  const handleCheckin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (phone.length < 10) return;
-    setIsSuccess(true);
+    if (phone.length < 10 || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await apiFetch<{
+        success?: boolean;
+        ok?: boolean;
+        status?: string;
+        reward_amount?: number;
+        points_earned?: number;
+        points?: number;
+        data?: {
+          status?: string;
+          reward_amount?: number;
+          points_earned?: number;
+          points?: number;
+        };
+        error?: string;
+        message?: string;
+      }>('/api/checkin', {
+        method: 'POST',
+        body: JSON.stringify({ phone }),
+      });
+      if (res.success === false || res.ok === false) {
+        setError(res.error || res.message || 'Check-in thất bại. Vui lòng thử lại.');
+        return;
+      }
+      const earned = res.points_earned ?? res.points ?? res.data?.points_earned ?? res.data?.points ?? null;
+      const reward = res.reward_amount ?? res.data?.reward_amount ?? null;
+      const status = res.status ?? res.data?.status ?? null;
+      setPointsEarned(typeof earned === 'number' ? earned : null);
+      setRewardAmount(typeof reward === 'number' ? reward : null);
+      setCheckinStatus(typeof status === 'string' ? status : null);
+      setIsSuccess(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Không thể kết nối máy chủ. Vui lòng thử lại.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -36,14 +80,34 @@ export default function CheckinNew() {
             <div className="w-16 h-16 rounded-full bg-[#4A7C59]/20 border border-[#4A7C59] flex items-center justify-center mx-auto mb-6 text-[#4A7C59]">
               <CheckCircle2 className="w-10 h-10" />
             </div>
-            <span className="text-[11px] font-bold uppercase tracking-[0.25em] text-[#4A7C59] block mb-2">
-              TÍCH ĐIỂM THÀNH CÔNG
+            <span
+              data-testid="checkin-status-badge"
+              className="text-[11px] font-bold uppercase tracking-[0.25em] text-[#4A7C59] block mb-2"
+            >
+              {checkinStatus === 'pending' ? 'ĐÃ GHI NHẬN CHECK-IN • CHỜ DUYỆT' : 'TÍCH ĐIỂM THÀNH CÔNG'}
             </span>
             <h2 className="font-display text-3xl text-white font-semibold mb-3">
               Cảm Ơn Quý Khách!
             </h2>
             <p className="text-[var(--aura-chrome-soft)] text-sm max-w-sm mx-auto mb-6 font-light leading-relaxed">
-              Điểm thưởng của lượt ghé hôm nay đã được ghi nhận cho số điện thoại <span className="font-mono text-white font-semibold">{phone}</span>.
+              {checkinStatus === 'pending' ? (
+                <>
+                  Yêu cầu check-in cho số điện thoại{' '}
+                  <span className="font-mono text-white font-semibold">{phone}</span> đã được ghi nhận
+                  {rewardAmount !== null ? ` với mức thưởng +${rewardAmount.toLocaleString('vi-VN')} ₫` : ''} và đang chờ nhân viên xác nhận tại quầy.
+                </>
+              ) : (
+                <>
+                  Điểm thưởng
+                  {pointsEarned !== null
+                    ? ` (+${pointsEarned} điểm)`
+                    : rewardAmount !== null
+                      ? ` (+${rewardAmount.toLocaleString('vi-VN')} ₫)`
+                      : ''}{' '}
+                  của lượt ghé hôm nay đã được ghi nhận cho số điện thoại{' '}
+                  <span className="font-mono text-white font-semibold">{phone}</span>.
+                </>
+              )}
             </p>
             <div className="flex flex-col sm:flex-row gap-3 justify-center">
               <a
@@ -56,6 +120,9 @@ export default function CheckinNew() {
                 onClick={() => {
                   setIsSuccess(false);
                   setPhone('');
+                  setRewardAmount(null);
+                  setCheckinStatus(null);
+                  setPointsEarned(null);
                 }}
                 className="border border-white/20 text-[var(--aura-chrome-bright)] hover:border-white px-6 py-3 rounded-full font-body text-xs font-semibold uppercase tracking-widest transition-all"
               >
@@ -103,12 +170,18 @@ export default function CheckinNew() {
                 </div>
               </div>
 
+              {error && (
+                <div role="alert" className="rounded-xl border border-red-400/40 bg-red-500/15 px-4 py-3 text-xs text-red-200">
+                  {error}
+                </div>
+              )}
+
               <button
                 type="submit"
-                disabled={phone.length < 10}
+                disabled={phone.length < 10 || submitting}
                 className="w-full py-4 rounded-2xl bg-[var(--aura-chrome-bright)] text-[var(--aura-noir-deep)] font-body text-xs font-bold uppercase tracking-widest transition-all duration-300 flex items-center justify-center gap-2 shadow-xl hover:bg-white active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none cursor-pointer"
               >
-                Xác Nhận &amp; Tích Điểm
+                {submitting ? 'Đang xử lý...' : 'Xác Nhận & Tích Điểm'}
                 <ArrowRight className="w-4 h-4" />
               </button>
             </form>

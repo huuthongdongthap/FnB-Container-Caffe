@@ -31,6 +31,8 @@ export interface CustomerMenuItem {
   description: string | null;
   priceCents: number;
   category: string;
+  categoryId?: string;
+  categoryName?: string;
   imageUrl: string | null;
   tags: string[];
   available: boolean;
@@ -63,6 +65,8 @@ interface RawMenuRow {
   description: string | null;
   price: number | string;
   category: string;
+  category_id?: string | null;
+  category_name?: string | null;
   image_url: string | null;
   tags: string | string[] | null;
   available: number | boolean;
@@ -103,50 +107,64 @@ async function attachProductModifiers(
     return effectiveTenant;
   };
 
-  const placeholders = productIds.map(() => '?').join(',');
+  const chunkArray = <T,>(items: readonly T[], size = 80): T[][] => {
+    const chunks: T[][] = [];
+    for (let i = 0; i < items.length; i += size) {
+      chunks.push(items.slice(i, i + size));
+    }
+    return chunks;
+  };
   try {
-    let modRes: { results?: Array<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier> };
-    try {
-      modRes = await db.prepare(
-        `SELECT pm.product_id, mm.id, mm.group_id, mm.option_name, mm.price_delta, mm.tenant_id
-           FROM product_modifier_groups pm
-           JOIN menu_modifiers mm ON mm.group_id = pm.group_id
-          WHERE pm.product_id IN (${placeholders}) AND mm.available = 1
-          ORDER BY mm.option_name`
-      ).bind(...productIds).all<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier>();
-    } catch {
+    const rawRows: Array<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier> = [];
+    for (const idChunk of chunkArray(productIds, 80)) {
+      const placeholders = idChunk.map(() => '?').join(',');
+      let modRes: { results?: Array<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier> };
       try {
         modRes = await db.prepare(
-          `SELECT pm.product_id, mm.id, mm.group_id, mm.option_name, mm.price_delta
+          `SELECT pm.product_id, mm.id, mm.group_id, mm.option_name, mm.price_delta, mm.tenant_id
              FROM product_modifier_groups pm
              JOIN menu_modifiers mm ON mm.group_id = pm.group_id
             WHERE pm.product_id IN (${placeholders}) AND mm.available = 1
             ORDER BY mm.option_name`
-        ).bind(...productIds).all<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier>();
+        ).bind(...idChunk).all<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier>();
       } catch {
-        modRes = await db.prepare(
-          `SELECT pm.product_id, mm.id, mm.group_id, mm.name AS option_name, mm.price_adjustment AS price_delta
-             FROM product_modifier_groups pm
-             JOIN menu_modifiers mm ON mm.group_id = pm.group_id
-            WHERE pm.product_id IN (${placeholders}) AND mm.available = 1
-            ORDER BY mm.name`
-        ).bind(...productIds).all<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier>();
+        try {
+          modRes = await db.prepare(
+            `SELECT pm.product_id, mm.id, mm.group_id, mm.option_name, mm.price_delta
+               FROM product_modifier_groups pm
+               JOIN menu_modifiers mm ON mm.group_id = pm.group_id
+              WHERE pm.product_id IN (${placeholders}) AND mm.available = 1
+              ORDER BY mm.option_name`
+          ).bind(...idChunk).all<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier>();
+        } catch {
+          modRes = await db.prepare(
+            `SELECT pm.product_id, mm.id, mm.group_id, mm.name AS option_name, mm.price_adjustment AS price_delta
+               FROM product_modifier_groups pm
+               JOIN menu_modifiers mm ON mm.group_id = pm.group_id
+              WHERE pm.product_id IN (${placeholders}) AND mm.available = 1
+              ORDER BY mm.name`
+          ).bind(...idChunk).all<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier>();
+        }
       }
+      const chunkRows = (modRes.results ?? modRes ?? []) as Array<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier>;
+      rawRows.push(...chunkRows);
     }
 
-    const rawRows = (modRes.results ?? modRes ?? []) as Array<{ product_id: string; tenant_id?: string | null } & CustomerMenuItemModifier>;
     let filteredRows = rawRows.filter((row) =>
       matchesTenantRow(row as unknown as Record<string, unknown>, resolveRowTargetTenant(row.product_id))
     );
     const groupIds = Array.from(new Set(rawRows.map((r) => r.group_id).filter(Boolean)));
     if (groupIds.length > 0) {
       try {
-        const groupPlaceholders = groupIds.map(() => '?').join(',');
-        const groupRes = await db
-          .prepare(`SELECT * FROM modifier_groups WHERE id IN (${groupPlaceholders})`)
-          .bind(...groupIds)
-          .all<Record<string, unknown>>();
-        const groupRows = (groupRes?.results ?? groupRes ?? []) as Array<Record<string, unknown>>;
+        const groupRows: Array<Record<string, unknown>> = [];
+        for (const groupChunk of chunkArray(groupIds, 80)) {
+          const groupPlaceholders = groupChunk.map(() => '?').join(',');
+          const groupRes = await db
+            .prepare(`SELECT * FROM modifier_groups WHERE id IN (${groupPlaceholders})`)
+            .bind(...groupChunk)
+            .all<Record<string, unknown>>();
+          groupRows.push(...((groupRes?.results ?? groupRes ?? []) as Array<Record<string, unknown>>));
+        }
         if (groupRows.length > 0) {
           const groupById = new Map<string, Record<string, unknown>>();
           for (const g of groupRows) {
@@ -230,38 +248,55 @@ export async function getCustomerMenu(
 
     if (results.length === 0) {
       try {
-        let prodQuery = `SELECT *, id, name, name_en, description, description_en, price, category_id AS category, image_url, is_available AS available, is_featured AS featured, tags, sort_order FROM products WHERE 1 = 1`;
+        let prodQuery = `SELECT p.*, p.id, p.name, p.name_en, p.description, p.description_en, p.price, p.category_id, COALESCE(c.slug, p.category_id) AS category, c.name AS category_name, p.image_url, p.is_available AS available, p.is_featured AS featured, p.tags, p.sort_order FROM products p LEFT JOIN categories c ON c.id = p.category_id AND COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(p.tenant_id), ''), 'default') WHERE 1 = 1`;
         const prodParams: unknown[] = [];
         if (!includeUnavailable) {
-          prodQuery += ' AND is_available = 1';
+          prodQuery += ' AND p.is_available = 1';
         }
         if (opts.category) {
-          prodQuery += ' AND category_id = ?';
-          prodParams.push(opts.category);
+          prodQuery += ' AND (p.category_id = ? OR c.slug = ? OR c.name = ?)';
+          prodParams.push(opts.category, opts.category, opts.category);
         }
-        prodQuery += ' ORDER BY category_id ASC, name ASC';
+        prodQuery += ' ORDER BY COALESCE(c.slug, p.category_id) ASC, p.name ASC';
         const prodRes = await db.prepare(prodQuery).bind(...prodParams).all<RawMenuRow>();
         results = (prodRes.results ?? []).filter((row) =>
           matchesTenantRow(row as unknown as Record<string, unknown>, effectiveTenant)
         );
         primaryErr = null;
       } catch {
-        if (primaryErr) throw primaryErr;
+        try {
+          let fallbackQuery = `SELECT *, id, name, name_en, description, description_en, price, category_id, category_id AS category, image_url, is_available AS available, is_featured AS featured, tags, sort_order FROM products WHERE 1 = 1`;
+          const fallbackParams: unknown[] = [];
+          if (!includeUnavailable) {
+            fallbackQuery += ' AND is_available = 1';
+          }
+          if (opts.category) {
+            fallbackQuery += ' AND category_id = ?';
+            fallbackParams.push(opts.category);
+          }
+          fallbackQuery += ' ORDER BY category_id ASC, name ASC';
+          const prodRes = await db.prepare(fallbackQuery).bind(...fallbackParams).all<RawMenuRow>();
+          results = (prodRes.results ?? []).filter((row) =>
+            matchesTenantRow(row as unknown as Record<string, unknown>, effectiveTenant)
+          );
+          primaryErr = null;
+        } catch {
+          if (primaryErr) throw primaryErr;
+        }
       }
     }
 
     const hasPricingOverrides = Boolean(opts.channel || opts.now || opts.channelDeltas);
     let happyHourWindows: HappyHourWindow[] = [];
-    if (hasPricingOverrides) {
-      try {
-        const hhRes = await db.prepare('SELECT * FROM happy_hour_windows WHERE active = 1').all<HappyHourWindow>();
-        happyHourWindows = ((hhRes.results || hhRes || []) as HappyHourWindow[]).filter((w) =>
-          matchesTenantRow(w as unknown as Record<string, unknown>, effectiveTenant)
-        );
-      } catch {
-        happyHourWindows = [];
-      }
+    try {
+      const hhRes = await db.prepare('SELECT * FROM happy_hour_windows WHERE active = 1').all<HappyHourWindow>();
+      happyHourWindows = ((hhRes?.results || hhRes || []) as HappyHourWindow[]).filter((w) =>
+        matchesTenantRow(w as unknown as Record<string, unknown>, effectiveTenant)
+      );
+    } catch {
+      happyHourWindows = [];
     }
+    const shouldResolvePrice = hasPricingOverrides || happyHourWindows.length > 0;
 
     const productTenantMap = new Map<string, string>();
     const items: CustomerMenuItem[] = (results ?? [])
@@ -279,7 +314,7 @@ export async function getCustomerMenu(
         effectiveTenant === '*'
           ? happyHourWindows.filter((w) => matchesTenantRow(w as unknown as Record<string, unknown>, itemConcreteTenant))
           : happyHourWindows;
-      const priceCents = hasPricingOverrides
+      const priceCents = shouldResolvePrice
         ? resolveItemPrice({
             basePriceCents: basePrice,
             channel: opts.channel || 'dine_in',
@@ -288,7 +323,9 @@ export async function getCustomerMenu(
             now: opts.now || new Date(),
             channelDeltas: opts.channelDeltas,
             productId: item.id,
-            categoryId: item.category,
+            categoryId: item.category_id ?? item.category,
+            categorySlug: item.category,
+            tenantId: itemConcreteTenant,
           })
         : basePrice;
 
@@ -298,6 +335,8 @@ export async function getCustomerMenu(
         description: item.description,
         priceCents,
         category: item.category,
+        ...(item.category_id ? { categoryId: item.category_id } : {}),
+        ...(item.category_name ? { categoryName: item.category_name } : {}),
         imageUrl: item.image_url,
         tags: parseTags(item.tags),
         available: toAvailabilityFlag(item.available),
@@ -380,20 +419,25 @@ export async function getCustomerMenuItem(
     }
     const basePrice = typeof raw.price === 'string' ? parseInt(raw.price, 10) : raw.price;
 
+    const rawItemTenant = typeof raw.tenant_id === 'string' ? raw.tenant_id.trim() : '';
+    const itemConcreteTenant =
+      rawItemTenant && rawItemTenant !== '*' && rawItemTenant.toLowerCase() !== 'hq'
+        ? rawItemTenant
+        : (effectiveTenant === '*' ? 'default' : effectiveTenant);
+
     const hasPricingOverrides = Boolean(resolvedOpts.channel || resolvedOpts.now || resolvedOpts.channelDeltas);
     let happyHourWindows: HappyHourWindow[] = [];
-    if (hasPricingOverrides) {
-      try {
-        const hhRes = await db.prepare('SELECT * FROM happy_hour_windows WHERE active = 1').all<HappyHourWindow>();
-        happyHourWindows = ((hhRes.results || hhRes || []) as HappyHourWindow[]).filter((w) =>
-          matchesTenantRow(w as unknown as Record<string, unknown>, effectiveTenant)
-        );
-      } catch {
-        happyHourWindows = [];
-      }
+    try {
+      const hhRes = await db.prepare('SELECT * FROM happy_hour_windows WHERE active = 1').all<HappyHourWindow>();
+      happyHourWindows = ((hhRes?.results || hhRes || []) as HappyHourWindow[]).filter((w) =>
+        matchesTenantRow(w as unknown as Record<string, unknown>, itemConcreteTenant)
+      );
+    } catch {
+      happyHourWindows = [];
     }
+    const shouldResolvePrice = hasPricingOverrides || happyHourWindows.length > 0;
 
-    const priceCents = hasPricingOverrides
+    const priceCents = shouldResolvePrice
       ? resolveItemPrice({
           basePriceCents: basePrice,
           channel: resolvedOpts.channel || 'dine_in',
@@ -402,7 +446,9 @@ export async function getCustomerMenuItem(
           now: resolvedOpts.now || new Date(),
           channelDeltas: resolvedOpts.channelDeltas,
           productId: raw.id,
-          categoryId: raw.category,
+          categoryId: raw.category_id ?? raw.category,
+          categorySlug: raw.category,
+          tenantId: itemConcreteTenant,
         })
       : basePrice;
 
@@ -417,11 +463,6 @@ export async function getCustomerMenuItem(
       available: toAvailabilityFlag(raw.available),
       modifierChoices: [],
     };
-    const rawItemTenant = typeof raw.tenant_id === 'string' ? raw.tenant_id.trim() : '';
-    const itemConcreteTenant =
-      rawItemTenant && rawItemTenant !== '*' && rawItemTenant.toLowerCase() !== 'hq'
-        ? rawItemTenant
-        : (effectiveTenant === '*' ? 'default' : effectiveTenant);
     const singleMap = new Map<string, string>([[item.id, itemConcreteTenant]]);
     await attachProductModifiers(db, [item], effectiveTenant, singleMap);
     return item;

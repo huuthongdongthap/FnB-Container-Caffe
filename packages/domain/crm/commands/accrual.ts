@@ -64,6 +64,7 @@ const INELIGIBLE_ORDER_STATUSES = new Set([
 const ELIGIBLE_ORDER_PAYMENT_STATUSES = new Set([
   'paid',
   'completed',
+  'partially_refunded',
 ]);
 
 function isMissingColumnError(err: unknown): boolean {
@@ -329,18 +330,34 @@ async function applyAccrualAttempt(db: D1Database, policy: LoyaltyPolicy, input:
   // never decide accounting ownership, even temporarily before a later patch.
   const accountingTenantColumns = new Set<string>();
   let hasAccountMirror = false;
+  let hasAccountPointsBalance = false;
+  let hasAccountOrderCount = false;
   let hasTextAuditId = false;
+  let hasCustomerTotalSpent = false;
+  let hasCustomerTotalOrders = false;
+  let hasCustomerVisitCount = false;
+  let hasCustomerTierCol = false;
   try {
-    for (const table of ['cashback_transactions', 'loyalty_point_logs', 'loyalty_audit_log', 'loyalty_accounts']) {
+    for (const table of ['cashback_transactions', 'loyalty_point_logs', 'loyalty_audit_log', 'loyalty_accounts', 'customers']) {
       const schema = await db.prepare(`PRAGMA table_info(${table})`).all<{ name: string; type: string }>();
       if (!schema.success || !Array.isArray(schema.results)) throw new Error(`unreadable ${table} schema`);
       const hasTenantColumn = schema.results.some(column => column.name === 'tenant_id');
       if (hasTenantColumn) accountingTenantColumns.add(table);
-      if (table === 'loyalty_accounts') hasAccountMirror = schema.results.length > 0;
+      if (table === 'loyalty_accounts') {
+        hasAccountMirror = schema.results.length > 0;
+        hasAccountPointsBalance = schema.results.some(column => column.name === 'points_balance');
+        hasAccountOrderCount = schema.results.some(column => column.name === 'order_count');
+      }
       if (table === 'loyalty_audit_log') {
         hasTextAuditId = schema.results.some(column => column.name === 'id' && /^TEXT$/i.test(column.type));
       }
-      if (writeTenant !== 'default' && schema.results.length > 0 && !hasTenantColumn) {
+      if (table === 'customers') {
+        hasCustomerTotalSpent = schema.results.some(column => column.name === 'total_spent');
+        hasCustomerTotalOrders = schema.results.some(column => column.name === 'total_orders');
+        hasCustomerVisitCount = schema.results.some(column => column.name === 'visit_count');
+        hasCustomerTierCol = schema.results.some(column => column.name === 'tier');
+      }
+      if (table !== 'customers' && writeTenant !== 'default' && schema.results.length > 0 && !hasTenantColumn) {
         throw new Error(`tenant scope unavailable for ${table}`);
       }
     }
@@ -561,12 +578,33 @@ async function applyAccrualAttempt(db: D1Database, policy: LoyaltyPolicy, input:
 
   // The tier and ledger balances are calculated from the same customer snapshot.
   // Do not overwrite a tier or publish a stale balance after another mutation.
+  const extraCustomerSet: string[] = [];
+  const extraCustomerBind: unknown[] = [];
+  if (tierUpgraded) {
+    extraCustomerSet.push('loyalty_tier = ?');
+    extraCustomerBind.push(finalTier);
+    if (hasCustomerTierCol) {
+      extraCustomerSet.push('tier = ?');
+      extraCustomerBind.push(finalTier);
+    }
+  }
+  if (hasCustomerTotalSpent) {
+    extraCustomerSet.push('total_spent = COALESCE(total_spent, 0) + ?');
+    extraCustomerBind.push(Math.max(0, total - priorRefundAmount));
+  }
+  if (hasCustomerTotalOrders) {
+    extraCustomerSet.push('total_orders = COALESCE(total_orders, 0) + 1');
+  }
+  if (hasCustomerVisitCount) {
+    extraCustomerSet.push('visit_count = COALESCE(visit_count, 0) + 1');
+  }
+  const extraSetSql = extraCustomerSet.length > 0 ? `, ${extraCustomerSet.join(', ')}` : '';
   const customerUpdateStmt = db.prepare(`UPDATE customers
     SET loyalty_points = COALESCE(loyalty_points, 0) + ?, lifetime_points = COALESCE(lifetime_points, 0) + ?,
-      updated_at = ?${tierUpgraded ? ', loyalty_tier = ?' : ''}
+      updated_at = ?${extraSetSql}
     WHERE id = ?${customerScope}
       AND COALESCE(loyalty_points, 0) = ? AND COALESCE(lifetime_points, 0) = ? AND loyalty_tier IS ?`)
-    .bind(points, points, now, ...(tierUpgraded ? [finalTier] : []), ...customerArgs,
+    .bind(points, points, now, ...extraCustomerBind, ...customerArgs,
       customer.loyalty_points ?? 0, customer.lifetime_points ?? 0, customer.loyalty_tier ?? null);
 
   const orderUpdateStmt = effectiveTenant && order.tenant_id !== undefined
@@ -636,10 +674,23 @@ async function applyAccrualAttempt(db: D1Database, policy: LoyaltyPolicy, input:
     const accountScope = accountingTenantColumns.has('loyalty_accounts');
     const where = `customer_id = ?${accountScope ? " AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?" : ''}`;
     const args = [customer.id, ...(accountScope ? [writeTenant] : [])];
+    const accountSetParts = ['current_points = COALESCE(current_points, 0) + ?'];
+    const accountBind: unknown[] = [points];
+    if (hasAccountPointsBalance) {
+      accountSetParts.push('points_balance = COALESCE(points_balance, current_points, 0) + ?');
+      accountBind.push(points);
+    }
+    accountSetParts.push('lifetime_points = COALESCE(lifetime_points, 0) + ?');
+    accountBind.push(points);
+    if (hasAccountOrderCount) {
+      accountSetParts.push('order_count = COALESCE(order_count, 0) + 1');
+    }
+    accountSetParts.push('tier = ?', 'updated_at = ?');
+    accountBind.push(finalTier, now);
     // The table and a customer mirror row are optional. If a row exists it must update.
     stmts.push(db.prepare(`UPDATE loyalty_accounts
-      SET current_points = COALESCE(current_points, 0) + ?, lifetime_points = COALESCE(lifetime_points, 0) + ?, tier = ?, updated_at = ?
-      WHERE ${where}`).bind(points, points, finalTier, now, ...args),
+      SET ${accountSetParts.join(', ')}
+      WHERE ${where}`).bind(...accountBind, ...args),
     db.prepare(`SELECT CASE WHEN changes() = (SELECT COUNT(*) FROM loyalty_accounts WHERE ${where}) THEN 1
       ELSE json_extract('{}', 'accrual required write missing') END AS accrual_account`).bind(...args));
   }
@@ -654,7 +705,7 @@ async function applyAccrualAttempt(db: D1Database, policy: LoyaltyPolicy, input:
     eligibility.push("LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled', 'rejected', 'failed', 'expired', 'refunded')");
   }
   if (order.payment_status !== undefined) {
-    eligibility.push("LOWER(TRIM(COALESCE(payment_status, ''))) IN ('paid', 'completed')");
+    eligibility.push("LOWER(TRIM(COALESCE(payment_status, ''))) IN ('paid', 'completed', 'partially_refunded')");
   }
   // A refund can commit after the eligibility read. Recheck order eligibility and
   // the exact refund_loyalty_work snapshot inside the same transaction as every
@@ -692,7 +743,7 @@ async function applyAccrualAttempt(db: D1Database, policy: LoyaltyPolicy, input:
                  cashback_reversed = ?,
                  completed_at = COALESCE(completed_at, ?)
              WHERE tenant_id = ? AND reversal_key = ? AND order_id = ?
-               AND status IN ('pending', 'completed') AND amount = ?
+               AND status IN ('pending', 'completed', 'failed') AND amount = ?
                AND COALESCE(points_reversed, 0) = 0 AND COALESCE(cashback_reversed, 0) = 0`,
           )
           .bind(

@@ -28,6 +28,69 @@ import { createLogger } from '../../middleware/logger';
 
 const log = createLogger({ route: 'ti-gateway' });
 
+const WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS = 300;
+const WEBHOOK_REPLAY_TTL_SECONDS = 600;
+
+function isFreshTiWebhookTimestamp(
+  rawTs: string | undefined | null,
+  requireTimestamp = false,
+): boolean {
+  if (!rawTs || !rawTs.trim()) return !requireTimestamp;
+  const trimmed = rawTs.trim();
+  let tsSeconds = NaN;
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || num <= 0) return false;
+    tsSeconds = num > 1e11 ? Math.floor(num / 1000) : Math.floor(num);
+  } else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(trimmed)) {
+    const parsedMs = Date.parse(trimmed);
+    if (!Number.isFinite(parsedMs) || parsedMs <= 0) return false;
+    tsSeconds = Math.floor(parsedMs / 1000);
+  } else {
+    return false;
+  }
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  return Math.abs(nowSeconds - tsSeconds) <= WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS;
+}
+
+async function checkTiWebhookReplay(
+  env: Env | undefined,
+  rawBody: string,
+): Promise<{ status: 'ok' | 'duplicate' | 'unavailable'; release?: () => Promise<void> }> {
+  const kv = (env?.AUTH_KV ?? (env as unknown as Record<string, unknown>)?.AURA_KV) as
+    | import('@cloudflare/workers-types').KVNamespace
+    | undefined;
+  const envName = String(
+    (env as unknown as Record<string, unknown>)?.ENVIRONMENT ??
+      (env as unknown as Record<string, unknown>)?.NODE_ENV ??
+      ''
+  ).trim().toLowerCase();
+  const isDevOrTest = envName === 'development' || envName === 'test';
+  if (!kv || typeof kv.get !== 'function') {
+    return { status: isDevOrTest ? 'ok' : 'unavailable' };
+  }
+  // Derive replay key strictly from HMAC-authenticated body bytes; unsigned timestamp headers cannot salt a bypass.
+  const input = new TextEncoder().encode(rawBody);
+  const digest = await crypto.subtle.digest('SHA-256', input);
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const replayKey = `webhook:replay:tastyigniter:${hex}`;
+  try {
+    const existing = await kv.get(replayKey);
+    if (existing) return { status: 'duplicate' };
+    if (typeof kv.put === 'function') {
+      await kv.put(replayKey, '1', { expirationTtl: WEBHOOK_REPLAY_TTL_SECONDS });
+    }
+    return {
+      status: 'ok',
+      release: typeof kv.delete === 'function' ? async () => { await kv.delete(replayKey); } : undefined,
+    };
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
 export function hasCrossTenantOverride(c: {
   get: (_k: string) => unknown;
   req: { query: (_k: string) => string | undefined; header: (_k: string) => string | undefined };
@@ -161,26 +224,30 @@ const SyncOrderSchema = z.object({
 export function createTIRoutes() {
   const app = new Hono<{ Bindings: Env }>();
 
-  // Middleware: owner, admin, manager, supervisor, staff only
+  // Middleware: owner, admin, manager only for sync triggers; staff can read menu
   const baseAllow = requireAuth(['owner', 'admin', 'manager', 'supervisor', 'staff']);
-  const allow: MiddlewareHandler<{ Bindings: Env }> = async (c, next) => {
-    let crossTenant = false;
-    const authRes = await baseAllow(c, async () => {
-      if (hasCrossTenantOverride(c as unknown as Parameters<typeof hasCrossTenantOverride>[0])) {
-        crossTenant = true;
-        return;
+  const baseAllowManager = requireAuth(['owner', 'admin', 'manager']);
+  const wrapWithCrossTenantCheck = (authMw: MiddlewareHandler<{ Bindings: Env }>): MiddlewareHandler<{ Bindings: Env }> =>
+    async (c, next) => {
+      let crossTenant = false;
+      const authRes = await authMw(c, async () => {
+        if (hasCrossTenantOverride(c as unknown as Parameters<typeof hasCrossTenantOverride>[0])) {
+          crossTenant = true;
+          return;
+        }
+        await next();
+      });
+      if (crossTenant) {
+        return c.json({ error: 'Cross-tenant access denied', mock: false }, 403);
       }
-      await next();
-    });
-    if (crossTenant) {
-      return c.json({ error: 'Cross-tenant access denied', mock: false }, 403);
-    }
-    return authRes;
-  };
+      return authRes;
+    };
+  const allow = wrapWithCrossTenantCheck(baseAllow);
+  const allowManager = wrapWithCrossTenantCheck(baseAllowManager);
 
   // POST /api/integrations/tastyigniter/sync/menu
   // Pull menu from TI and cache locally (fire-and-forget).
-  app.post('/sync/menu', allow, async(c) => {
+  app.post('/sync/menu', allowManager, async(c) => {
     try {
       const tenantId = resolveTiTenant(c);
       let execCtx: ExecutionContext | undefined;
@@ -248,10 +315,7 @@ export function createTIRoutes() {
   app.post('/webhook', async(c) => {
     try {
       const isProd = c.env?.ENVIRONMENT === 'production' || c.env?.NODE_ENV === 'production';
-      const allowUnsignedDev = !isProd && (
-        c.env?.ENVIRONMENT === 'development' ||
-        c.env?.ENVIRONMENT === 'test'
-      );
+      const allowUnsignedDev = !isProd && (c.env as Record<string, unknown>)?.ALLOW_UNSIGNED_TASTYIGNITER_WEBHOOK === 'true';
       const secret = (c.env.TASTYIGNITER_WEBHOOK_SECRET ?? '') as string;
       if (!secret && !allowUnsignedDev) {
         return c.json({ error: 'TastyIgniter webhook secret not configured' }, 503);
@@ -267,16 +331,23 @@ export function createTIRoutes() {
         if (!sig) {
           return c.json({ error: 'Unauthorized webhook signature' }, 401);
         }
-        const directMatch = await timingSafeEqual(sig, secret);
-        let hmacMatch = false;
-        if (!directMatch) {
-          const hmacHex = await computeHmacSha256(rawBody, secret);
-          const normalizedSig = sig.replace(/^sha256=/i, '').trim().toLowerCase();
-          hmacMatch = await timingSafeEqual(normalizedSig, hmacHex.toLowerCase());
-        }
-        if (!directMatch && !hmacMatch) {
+        const hmacHex = await computeHmacSha256(rawBody, secret);
+        const normalizedSig = sig.replace(/^sha256=/i, '').trim().toLowerCase();
+        const hmacMatch = await timingSafeEqual(normalizedSig, hmacHex.toLowerCase());
+        if (!hmacMatch) {
           return c.json({ error: 'Unauthorized webhook signature' }, 401);
         }
+      }
+
+      const requireTimestamp =
+        String((c.env as unknown as Record<string, unknown>)?.WEBHOOK_REQUIRE_TIMESTAMP || '').toLowerCase() === 'true';
+      const rawTimestamp =
+        c.req.header('x-tastyigniter-timestamp') ??
+        c.req.header('X-TastyIgniter-Timestamp') ??
+        c.req.header('x-webhook-timestamp') ??
+        c.req.header('x-timestamp');
+      if (!isFreshTiWebhookTimestamp(rawTimestamp, requireTimestamp)) {
+        return c.json({ error: 'Stale or invalid webhook timestamp' }, 401);
       }
 
       let body: TIWebhookPayload | null = null;
@@ -285,7 +356,7 @@ export function createTIRoutes() {
       } catch {
         return c.json({ error: 'Invalid JSON payload' }, 400);
       }
-      if (!body || typeof body !== 'object') {
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
         return c.json({ error: 'Invalid JSON payload' }, 400);
       }
 
@@ -337,9 +408,22 @@ export function createTIRoutes() {
       if (requestedTenant && requestedTenant !== configuredWebhookTenant) {
         return c.json({ error: 'Cross-tenant webhook target denied' }, 403);
       }
-      const explicitTenant = configuredWebhookTenant;
-      const result = await processTIWebhook(c.env as Record<string, unknown>, body, explicitTenant);
-      return c.json({ ...result, success: true });
+      const replayCheck = await checkTiWebhookReplay(c.env, rawBody);
+      if (replayCheck.status === 'duplicate') {
+        return c.json({ success: false, error: 'Duplicate webhook replay detected' }, 409);
+      }
+      if (replayCheck.status === 'unavailable') {
+        return c.json({ success: false, error: 'Webhook replay store unavailable' }, 503);
+      }
+      try {
+        const result = await processTIWebhook(c.env as Record<string, unknown>, body, configuredWebhookTenant);
+        return c.json({ ...result, success: true });
+      } catch (err) {
+        if (replayCheck.release) {
+          try { await replayCheck.release(); } catch { /* preserve the processing error */ }
+        }
+        throw err;
+      }
     } catch (err) {
       log.error('ti_webhook_error', { error: (err as Error).message });
       return c.json({ success: false, error: 'Failed to process TastyIgniter webhook' }, 500);

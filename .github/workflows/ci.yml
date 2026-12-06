@@ -49,6 +49,9 @@ jobs:
     - name: Production Bundle Build
       run: npm run build
 
+    - name: Verify Staging & Rollback Readiness Gates
+      run: npm run verify:gates
+
   e2e-smoke:
     needs: lint-and-test
     runs-on: ubuntu-24.04

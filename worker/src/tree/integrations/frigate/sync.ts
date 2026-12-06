@@ -50,7 +50,7 @@ export function matchesFrigateTenant(
  */
 export async function syncFrigateEvents(
   env: FrigateSyncEnv,
-  opts?: { camera?: string; limit?: number; tenantId?: string },
+  opts?: { camera?: string; limit?: number; tenantId?: string; allowedCameras?: string[] },
   ctx?: ExecutionContext
 ): Promise<{ ok: boolean; mock?: boolean; synced?: number; reason?: string }> {
   const client = createFrigateClient(env);
@@ -61,6 +61,7 @@ export async function syncFrigateEvents(
 
   const limit = Math.min(opts?.limit ?? 50, 500);
   const camera = opts?.camera;
+  const allowedCameraSet = opts?.allowedCameras ? new Set(opts.allowedCameras) : null;
   const db = (env.AURA_DB ?? env.DB) as import('@cloudflare/workers-types').D1Database | undefined;
 
   const promise = (async() => {
@@ -68,18 +69,34 @@ export async function syncFrigateEvents(
       if (!db) {
         throw new Error('AURA_DB missing');
       }
-      const { events } = await client.getRecentEvents(camera, limit);
+      const { events, mock } = await client.getRecentEvents(camera, limit);
+      if (mock) {
+        return { ok: true, mock: true, synced: 0, reason: 'mock_mode' };
+      }
 
       let persisted = 0;
       const rawTenant = opts?.tenantId ? opts.tenantId.trim() : '';
       const effectiveTenant = rawTenant && rawTenant !== '*' && rawTenant.toLowerCase() !== 'hq' ? rawTenant : 'default';
       for (const evt of events) {
+        if (allowedCameraSet && !allowedCameraSet.has(evt.camera)) {
+          continue;
+        }
+        let changes = 0;
         try {
-          await db
+          const res = await db
             .prepare(
-              `INSERT OR IGNORE INTO frigate_events
+              `INSERT INTO frigate_events
                (id, camera, label, start_time, end_time, score, payload, received_at, tenant_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), ?)`
+               VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), ?)
+               ON CONFLICT(id) DO UPDATE SET
+                 camera = excluded.camera,
+                 label = excluded.label,
+                 start_time = excluded.start_time,
+                 end_time = excluded.end_time,
+                 score = COALESCE(excluded.score, frigate_events.score),
+                 payload = COALESCE(excluded.payload, frigate_events.payload),
+                 received_at = datetime('now')
+               WHERE COALESCE(NULLIF(TRIM(frigate_events.tenant_id), ''), 'default') = excluded.tenant_id`
             )
             .bind(
               evt.id,
@@ -92,12 +109,28 @@ export async function syncFrigateEvents(
               effectiveTenant
             )
             .run();
-        } catch {
+          changes = Number(
+            (res as unknown as { meta?: { changes?: number }; changes?: number })?.meta?.changes ??
+              (res as unknown as { changes?: number })?.changes ??
+              0
+          );
+        } catch (err) {
+          if (!/no such column.*tenant_id/i.test(String(err))) {
+            throw err;
+          }
           const fallbackRes = await db
             .prepare(
-              `INSERT OR IGNORE INTO frigate_events
+              `INSERT INTO frigate_events
                (id, camera, label, start_time, end_time, score, payload, received_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+               VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
+               ON CONFLICT(id) DO UPDATE SET
+                 camera = excluded.camera,
+                 label = excluded.label,
+                 start_time = excluded.start_time,
+                 end_time = excluded.end_time,
+                 score = COALESCE(excluded.score, frigate_events.score),
+                 payload = COALESCE(excluded.payload, frigate_events.payload),
+                 received_at = datetime('now')`
             )
             .bind(
               evt.id,
@@ -110,12 +143,12 @@ export async function syncFrigateEvents(
             )
             .run();
 
-          const insertedChanges = Number(
+          changes = Number(
             (fallbackRes as unknown as { meta?: { changes?: number }; changes?: number })?.meta?.changes ??
               (fallbackRes as unknown as { changes?: number })?.changes ??
               0
           );
-          if (insertedChanges > 0 && effectiveTenant !== 'default') {
+          if (changes > 0 && effectiveTenant !== 'default') {
             await db
               .prepare("UPDATE frigate_events SET tenant_id = ? WHERE id = ? AND (tenant_id IS NULL OR TRIM(tenant_id) = '')")
               .bind(effectiveTenant, evt.id)
@@ -124,14 +157,16 @@ export async function syncFrigateEvents(
           }
         }
 
-        persisted++;
+        if (changes > 0) {
+          persisted++;
+        }
       }
 
       log.info('frigate_events_synced', { persisted, camera });
       return { ok: true, mock: false, synced: persisted };
     } catch (err) {
       log.error('frigate_sync_error', { error: (err as Error).message });
-      return { ok: false, mock: false, reason: (err as Error).message };
+      return { ok: false, mock: false, synced: 0, reason: (err as Error).message };
     }
   })();
 
@@ -194,8 +229,19 @@ export async function getFrigateEvents(
       tenantBinds.push(cleanTenant, cleanTenant, limitBind);
     }
     rows = await db.prepare(tenantSql).bind(...tenantBinds).all<FrigateEventRow>();
-  } catch {
-    rows = await db.prepare(sql).bind(...binds).all<FrigateEventRow>();
+  } catch (err) {
+    const message = (err as Error).message;
+    log.warn('frigate_events_tenant_query_failed', { error: message });
+    const scopedToConcreteTenant = Boolean(cleanTenant) && cleanTenant !== '*';
+    if (scopedToConcreteTenant && cleanTenant !== 'default') {
+      // Unscoped rows cannot be attributed to a non-default tenant; never expose them.
+      rows = { results: [] };
+    } else if (/no such column.*tenant_id/i.test(message)) {
+      // Legacy schema without tenant_id: every row belongs to the default tenant.
+      rows = await db.prepare(sql).bind(...binds).all<FrigateEventRow>();
+    } else {
+      throw err;
+    }
   }
   const rawEvents = rows.results ?? [];
   const filtered = rawEvents.filter((r) =>

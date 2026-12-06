@@ -3,6 +3,7 @@
  * Invoice creation, VAT submission, retry.
  */
 
+import { z } from 'zod';
 import {
   createErpnextAccountingClient,
   createErpnextAccountingClientWithKv,
@@ -11,6 +12,41 @@ import {
 import { createLogger } from '../middleware/logger';
 
 const log = createLogger({ route: 'erpnext-invoices' });
+
+const createInvoiceBodySchema = z.object({
+  id: z.string().trim().min(1, 'order id required').max(128),
+  items: z.array(z.record(z.string(), z.unknown())).optional(),
+  total: z.number().finite().nonnegative().optional(),
+  discount: z.number().finite().nonnegative().optional(),
+  discount_amount: z.number().finite().nonnegative().optional(),
+  customer_name: z.string().max(200).optional(),
+  customer_phone: z.string().max(40).optional(),
+  customer_id: z.string().max(128).optional(),
+  status: z.string().max(64).optional(),
+  payment_status: z.string().max(64).optional(),
+});
+
+const updateVatBodySchema = z.object({
+  success: z.boolean(),
+  invoice_number: z.string().trim().min(1).max(128).optional(),
+});
+
+async function resolveAccountingClientForTenant(
+  env: InvoiceEnv,
+  targetTenant: string,
+) {
+  const normalized = targetTenant && targetTenant.trim() && targetTenant.trim() !== '*'
+    ? targetTenant.trim()
+    : 'default';
+  const isNonDefaultTenant = normalized !== 'default';
+  const envForKv = isNonDefaultTenant
+    ? { ...env, ERPNEXT_URL: undefined, ERPNEXT_API_KEY: undefined, ERPNEXT_API_SECRET: undefined }
+    : env;
+  return env.AUTH_KV && typeof createErpnextAccountingClientWithKv === 'function'
+    ? (await createErpnextAccountingClientWithKv(envForKv, normalized)) ??
+      (isNonDefaultTenant ? null : createErpnextAccountingClient(env))
+    : (isNonDefaultTenant ? null : createErpnextAccountingClient(env));
+}
 
 export interface InvoiceEnv {
   AURA_DB?: D1Database;
@@ -39,7 +75,11 @@ async function loadOrderForInvoice(
     return { allowed: true, orderRow: null };
   }
   const selectQueries = [
+    'SELECT id, items, total, discount_amount, discount, customer_name, customer_phone, customer_id, status, payment_status, tenant_id FROM orders WHERE id = ? LIMIT 1',
+    'SELECT id, items, total, discount, customer_name, customer_phone, customer_id, status, payment_status, tenant_id FROM orders WHERE id = ? LIMIT 1',
     'SELECT id, items, total, discount_amount, customer_name, customer_phone, customer_id, status, payment_status, tenant_id FROM orders WHERE id = ? LIMIT 1',
+    'SELECT id, items, total, discount_amount, discount, customer_name, customer_phone, customer_id, status, payment_status FROM orders WHERE id = ? LIMIT 1',
+    'SELECT id, items, total, discount, customer_name, customer_phone, customer_id, status, payment_status FROM orders WHERE id = ? LIMIT 1',
     'SELECT id, items, total, discount_amount, customer_name, customer_phone, customer_id, status, payment_status FROM orders WHERE id = ? LIMIT 1',
     'SELECT id, items, total, discount_amount, customer_name, customer_phone, customer_id, tenant_id FROM orders WHERE id = ? LIMIT 1',
     'SELECT * FROM orders WHERE id = ? LIMIT 1',
@@ -166,8 +206,19 @@ function mergeAuthoritativeOrder(
   } else if (dbTotal !== undefined || parsedItems.length > 0) {
     delete mergedRec.tax;
   }
-  const dbDiscount = orderRow.discount_amount ?? orderRow.discount;
-  if (typeof dbDiscount === 'number' && !Number.isNaN(dbDiscount)) {
+  const rawDiscountAmount = Number(orderRow.discount_amount);
+  const rawDiscountCol = Number(orderRow.discount);
+  const dbDiscount =
+    Number.isFinite(rawDiscountAmount) && rawDiscountAmount > 0
+      ? rawDiscountAmount
+      : Number.isFinite(rawDiscountCol) && rawDiscountCol > 0
+        ? rawDiscountCol
+        : Number.isFinite(rawDiscountAmount) && orderRow.discount_amount !== null && orderRow.discount_amount !== undefined
+          ? rawDiscountAmount
+          : Number.isFinite(rawDiscountCol) && orderRow.discount !== null && orderRow.discount !== undefined
+            ? rawDiscountCol
+            : undefined;
+  if (dbDiscount !== undefined) {
     mergedRec.discount_amount = dbDiscount;
     mergedRec.discount = dbDiscount;
   } else if (dbTotal !== undefined || parsedItems.length > 0) {
@@ -195,39 +246,36 @@ async function verifyInvoiceTenantOwnership(
   invoiceId: string,
   tenantId: string,
 ): Promise<boolean> {
+  if (!invoiceId || !invoiceId.trim()) return false;
   if (!db || tenantId === '*') return true;
   const scopedTenant = tenantId.trim() || 'default';
   const queries: Array<{ sql: string; binds: unknown[] }> = [
     {
-      sql: "SELECT COALESCE(NULLIF(TRIM(m.tenant_id), ''), o.tenant_id) AS tenant_id FROM erpnext_mappings m LEFT JOIN orders o ON o.id = m.local_id WHERE (m.erpnext_id = ? OR m.local_id = ?) AND COALESCE(NULLIF(TRIM(COALESCE(m.tenant_id, o.tenant_id)), ''), 'default') = ? LIMIT 1",
-      binds: [invoiceId, invoiceId, scopedTenant],
-    },
-    {
-      sql: "SELECT COALESCE(NULLIF(TRIM(m.tenant_id), ''), o.tenant_id) AS tenant_id FROM erpnext_mappings m LEFT JOIN orders o ON o.id = m.local_id WHERE m.erpnext_name = ? AND COALESCE(NULLIF(TRIM(COALESCE(m.tenant_id, o.tenant_id)), ''), 'default') = ? LIMIT 1",
+      sql: "SELECT COALESCE(NULLIF(TRIM(m.tenant_id), ''), NULLIF(TRIM(o.tenant_id), ''), 'default') AS tenant_id FROM erpnext_mappings m LEFT JOIN orders o ON o.id = m.local_id WHERE NULLIF(TRIM(m.erpnext_id), '') = ? AND COALESCE(NULLIF(TRIM(m.tenant_id), ''), NULLIF(TRIM(o.tenant_id), ''), 'default') = ? LIMIT 1",
       binds: [invoiceId, scopedTenant],
     },
     {
-      sql: "SELECT o.tenant_id AS tenant_id FROM erpnext_mappings m LEFT JOIN orders o ON o.id = m.local_id WHERE (m.erpnext_id = ? OR m.local_id = ?) AND COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = ? LIMIT 1",
-      binds: [invoiceId, invoiceId, scopedTenant],
-    },
-    {
-      sql: "SELECT o.tenant_id AS tenant_id FROM erpnext_mappings m LEFT JOIN orders o ON o.id = m.local_id WHERE m.erpnext_name = ? AND COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = ? LIMIT 1",
+      sql: "SELECT COALESCE(NULLIF(TRIM(m.tenant_id), ''), NULLIF(TRIM(o.tenant_id), ''), 'default') AS tenant_id FROM erpnext_mappings m LEFT JOIN orders o ON o.id = m.local_id WHERE NULLIF(TRIM(m.erpnext_name), '') = ? AND COALESCE(NULLIF(TRIM(m.tenant_id), ''), NULLIF(TRIM(o.tenant_id), ''), 'default') = ? LIMIT 1",
       binds: [invoiceId, scopedTenant],
     },
     {
-      sql: "SELECT tenant_id FROM erpnext_mappings WHERE erpnext_name = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1",
+      sql: "SELECT o.tenant_id AS tenant_id FROM erpnext_mappings m LEFT JOIN orders o ON o.id = m.local_id WHERE NULLIF(TRIM(m.erpnext_id), '') = ? AND COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = ? LIMIT 1",
       binds: [invoiceId, scopedTenant],
     },
     {
-      sql: "SELECT tenant_id FROM erpnext_mappings WHERE erpnext_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1",
+      sql: "SELECT o.tenant_id AS tenant_id FROM erpnext_mappings m LEFT JOIN orders o ON o.id = m.local_id WHERE NULLIF(TRIM(m.erpnext_name), '') = ? AND COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = ? LIMIT 1",
       binds: [invoiceId, scopedTenant],
     },
     {
-      sql: "SELECT tenant_id FROM erpnext_mappings WHERE erpnext_invoice_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1",
+      sql: "SELECT tenant_id FROM erpnext_mappings WHERE NULLIF(TRIM(erpnext_name), '') = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1",
       binds: [invoiceId, scopedTenant],
     },
     {
-      sql: "SELECT tenant_id FROM orders WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1",
+      sql: "SELECT tenant_id FROM erpnext_mappings WHERE NULLIF(TRIM(erpnext_id), '') = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1",
+      binds: [invoiceId, scopedTenant],
+    },
+    {
+      sql: "SELECT tenant_id FROM erpnext_mappings WHERE NULLIF(TRIM(erpnext_invoice_id), '') = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1",
       binds: [invoiceId, scopedTenant],
     },
   ];
@@ -272,55 +320,63 @@ export async function handleErpnextInvoicesRequest(
     });
 
   try {
-    const isNonDefaultTenant = Boolean(tenantId && tenantId !== 'default' && tenantId !== '*');
-    const envForKv = isNonDefaultTenant
-      ? { ...env, ERPNEXT_URL: undefined, ERPNEXT_API_KEY: undefined, ERPNEXT_API_SECRET: undefined }
-      : env;
-    const accountingClient =
-      env.AUTH_KV && typeof createErpnextAccountingClientWithKv === 'function'
-        ? (await createErpnextAccountingClientWithKv(envForKv, tenantId)) ??
-          (isNonDefaultTenant ? null : createErpnextAccountingClient(env))
-        : (isNonDefaultTenant ? null : createErpnextAccountingClient(env));
-
     // POST /api/erpnext-invoices/create — create invoice from order
     if (method === 'POST' && path === '/create') {
-      const body = await request.json() as OrderInput;
-
-      if (!body.id) {
-        return json({ success: false, error: 'order id required' }, 400);
+      let rawBody: unknown;
+      try {
+        rawBody = await request.json();
+      } catch {
+        return json({ success: false, error: 'Invalid JSON body' }, 400);
       }
+      const parsedBody = createInvoiceBodySchema.safeParse(rawBody);
+      if (!parsedBody.success) {
+        const firstIssue = parsedBody.error.issues[0];
+        const isMissingOrderId = firstIssue?.path[0] === 'id' && firstIssue.code === 'invalid_type';
+        return json({ success: false, error: isMissingOrderId ? 'order id required' : firstIssue?.message || 'Invalid invoice payload' }, 400);
+      }
+      const body = parsedBody.data as unknown as OrderInput;
 
       const { allowed, orderRow } = await loadOrderForInvoice(env.AURA_DB, body.id, tenantId);
       if (!allowed) {
         return json({ success: false, error: 'Order not found' }, 404);
       }
-      const rawOrderStatus = typeof (orderRow?.status ?? (body as unknown as Record<string, unknown>).status) === 'string'
-        ? String(orderRow?.status ?? (body as unknown as Record<string, unknown>).status).trim().toLowerCase()
+      const bodyRec = body as unknown as Record<string, unknown>;
+      const statusSource: Record<string, unknown> = orderRow ? (orderRow as Record<string, unknown>) : bodyRec;
+      const hasOrderStatus = 'status' in statusSource;
+      const hasPaymentStatus = 'payment_status' in statusSource;
+      const rawOrderStatus = typeof statusSource.status === 'string'
+        ? statusSource.status.trim().toLowerCase()
         : '';
-      const rawPaymentStatus = typeof (orderRow?.payment_status ?? (body as unknown as Record<string, unknown>).payment_status) === 'string'
-        ? String(orderRow?.payment_status ?? (body as unknown as Record<string, unknown>).payment_status).trim().toLowerCase()
+      const rawPaymentStatus = typeof statusSource.payment_status === 'string'
+        ? statusSource.payment_status.trim().toLowerCase()
         : '';
       if (
-        ['cancelled', 'canceled', 'failed', 'rejected', 'expired', 'refunded'].includes(rawOrderStatus) ||
-        ['refunded', 'failed', 'cancelled', 'canceled'].includes(rawPaymentStatus)
+        (hasOrderStatus && ['cancelled', 'canceled', 'failed', 'rejected', 'expired', 'refunded'].includes(rawOrderStatus)) ||
+        (hasPaymentStatus && ['refunded', 'failed', 'cancelled', 'canceled'].includes(rawPaymentStatus))
       ) {
         return json({ success: false, error: 'Cannot invoice a cancelled, failed, or refunded order' }, 409);
       }
-
-      if (!accountingClient) {
-        return json({ success: false, error: 'ERPNext accounting not configured' }, 503);
+      if (hasPaymentStatus && !['paid', 'completed', 'partially_refunded'].includes(rawPaymentStatus)) {
+        return json({ success: false, error: 'Cannot invoice an unpaid or pending order' }, 409);
       }
 
-      const authoritativeOrder = mergeAuthoritativeOrder(body, orderRow);
       const rawOrderTenant = typeof orderRow?.tenant_id === 'string' && orderRow.tenant_id.trim()
         ? orderRow.tenant_id.trim()
         : '';
       const effectiveTenant = tenantId && tenantId !== '*'
         ? tenantId
         : (rawOrderTenant && rawOrderTenant !== '*' ? rawOrderTenant : 'default');
-      const result = await accountingClient.processOrderToInvoice(authoritativeOrder, env, effectiveTenant);
+      const orderAccountingClient = await resolveAccountingClientForTenant(env, effectiveTenant);
+      if (!orderAccountingClient) {
+        return json({ success: false, error: 'ERPNext accounting not configured' }, 503);
+      }
+
+      const authoritativeOrder = mergeAuthoritativeOrder(body, orderRow);
+      const result = await orderAccountingClient.processOrderToInvoice(authoritativeOrder, env, effectiveTenant);
       return json({ success: true, data: result }, 201);
     }
+
+    const accountingClient = await resolveAccountingClientForTenant(env, tenantId);
 
     // GET /api/erpnext-invoices/list — list all invoice mappings
     if (method === 'GET' && path === '/list') {
@@ -333,13 +389,13 @@ export async function handleErpnextInvoicesRequest(
         try {
           const res = await db.prepare(`
             SELECT m.id, m.local_id as order_id, m.erpnext_id, m.erpnext_model, m.sync_status,
-                   m.attempts, m.created_at, m.last_synced_at, o.customer_name, o.total_amount,
+                   m.attempts, m.created_at, m.last_synced_at, o.customer_name, o.total AS total_amount,
                    o.customer_email, o.customer_phone,
-                   COALESCE(NULLIF(TRIM(m.tenant_id), ''), o.tenant_id) AS tenant_id
+                   COALESCE(NULLIF(TRIM(m.tenant_id), ''), NULLIF(TRIM(o.tenant_id), ''), 'default') AS tenant_id
             FROM erpnext_mappings m
             LEFT JOIN orders o ON o.id = m.local_id
             WHERE m.local_type = ?
-              AND (? = '*' OR COALESCE(NULLIF(TRIM(COALESCE(m.tenant_id, o.tenant_id)), ''), 'default') = ?)
+              AND (? = '*' OR COALESCE(NULLIF(TRIM(m.tenant_id), ''), NULLIF(TRIM(o.tenant_id), ''), 'default') = ?)
             ORDER BY m.created_at DESC LIMIT 100
           `).bind('order', tenantId, tenantId).all<Record<string, unknown>>();
           results = res.results;
@@ -347,7 +403,7 @@ export async function handleErpnextInvoicesRequest(
           try {
             const res = await db.prepare(`
               SELECT m.id, m.local_id as order_id, m.erpnext_id, m.erpnext_model, m.sync_status,
-                     m.attempts, m.created_at, m.last_synced_at, o.customer_name, o.total_amount,
+                     m.attempts, m.created_at, m.last_synced_at, o.customer_name, o.total AS total_amount,
                      o.customer_email, o.customer_phone, o.tenant_id
               FROM erpnext_mappings m
               LEFT JOIN orders o ON o.id = m.local_id
@@ -359,7 +415,7 @@ export async function handleErpnextInvoicesRequest(
           } catch {
             const res = await db.prepare(`
               SELECT m.id, m.local_id as order_id, m.erpnext_id, m.erpnext_model, m.sync_status,
-                     m.attempts, m.created_at, m.last_synced_at, o.customer_name, o.total_amount,
+                     m.attempts, m.created_at, m.last_synced_at, o.customer_name, o.total AS total_amount,
                      o.customer_email, o.customer_phone, o.tenant_id
               FROM erpnext_mappings m
               LEFT JOIN orders o ON o.id = m.local_id
@@ -397,7 +453,7 @@ export async function handleErpnextInvoicesRequest(
         let res: { results?: Array<{ local_id: string; tenant_id?: string | null }> };
         try {
           res = await db.prepare(
-            "SELECT m.local_id, COALESCE(NULLIF(TRIM(m.tenant_id), ''), o.tenant_id) AS tenant_id FROM erpnext_mappings m LEFT JOIN orders o ON o.id = m.local_id WHERE m.sync_status = 'failed' AND m.attempts < 5 AND (? = '*' OR COALESCE(NULLIF(TRIM(COALESCE(m.tenant_id, o.tenant_id)), ''), 'default') = ?) ORDER BY m.created_at ASC LIMIT 10"
+            "SELECT m.local_id, COALESCE(NULLIF(TRIM(m.tenant_id), ''), NULLIF(TRIM(o.tenant_id), ''), 'default') AS tenant_id FROM erpnext_mappings m LEFT JOIN orders o ON o.id = m.local_id WHERE m.sync_status = 'failed' AND m.attempts < 5 AND (? = '*' OR COALESCE(NULLIF(TRIM(m.tenant_id), ''), NULLIF(TRIM(o.tenant_id), ''), 'default') = ?) ORDER BY m.created_at ASC LIMIT 10"
           ).bind(tenantId, tenantId).all<{ local_id: string; tenant_id?: string | null }>();
         } catch {
           try {
@@ -436,7 +492,8 @@ export async function handleErpnextInvoicesRequest(
           const retryPayStatus = typeof loaded.orderRow?.payment_status === 'string' ? loaded.orderRow.payment_status.trim().toLowerCase() : '';
           if (
             ['cancelled', 'canceled', 'failed', 'rejected', 'expired', 'refunded'].includes(retryStatus) ||
-            ['refunded', 'failed', 'cancelled', 'canceled'].includes(retryPayStatus)
+            ['refunded', 'failed', 'cancelled', 'canceled'].includes(retryPayStatus) ||
+            (retryPayStatus && !['paid', 'completed', 'partially_refunded'].includes(retryPayStatus))
           ) {
             continue;
           }
@@ -446,9 +503,14 @@ export async function handleErpnextInvoicesRequest(
               ? (loaded.orderRow.tenant_id as string).trim()
               : 'default';
           const effectiveTenant = tenantId && tenantId !== '*' ? tenantId : rawRowTenant;
+          const rowClient = await resolveAccountingClientForTenant(env, effectiveTenant);
+          if (!rowClient) {
+            failed.push({ orderId: row.local_id, error: 'ERPNext accounting not configured for tenant' });
+            continue;
+          }
           const baseOrder: OrderInput = { id: row.local_id, items: [] };
           const order = mergeAuthoritativeOrder(baseOrder, loaded.orderRow);
-          await accountingClient.processOrderToInvoice(order, env, effectiveTenant);
+          await rowClient.processOrderToInvoice(order, env, effectiveTenant);
           retried.push(row.local_id);
         } catch (e: unknown) {
           log.error('erpnext_invoice_retry_failed', { orderId: row.local_id, error: e instanceof Error ? e.message : String(e) });
@@ -480,20 +542,67 @@ export async function handleErpnextInvoicesRequest(
         return json({ success: false, error: 'Invoice not found' }, 404);
       }
       if (!accountingClient) return json({ success: false, error: 'ERPNext accounting not configured' }, 503);
-      const body = await request.json() as { success: boolean; invoice_number?: string };
-      await accountingClient.updateInvoiceVAT(invoiceId, body);
+      let rawBody: unknown;
+      try {
+        rawBody = await request.json();
+      } catch {
+        return json({ success: false, error: 'Invalid JSON body' }, 400);
+      }
+      const parsedVat = updateVatBodySchema.safeParse(rawBody);
+      if (!parsedVat.success) {
+        return json({ success: false, error: parsedVat.error.issues[0]?.message || 'Invalid VAT payload' }, 400);
+      }
+      await accountingClient.updateInvoiceVAT(invoiceId, parsedVat.data);
       return json({ success: true, message: 'VAT status updated' });
     }
 
-    // GET /api/erpnext-invoices/:id/pdf — generate PDF
+    // GET /api/erpnext-invoices/:id/pdf — proxy authenticated PDF from ERPNext
     if (method === 'GET' && path.endsWith('/pdf')) {
-      const invoiceId = path.replace('/pdf', '').slice(1);
+      let invoiceId: string;
+      try {
+        invoiceId = decodeURIComponent(path.slice(1, -'/pdf'.length));
+      } catch {
+        return json({ success: false, error: 'Invalid invoice ID' }, 400);
+      }
+      if (!invoiceId || invoiceId.includes('..') || /[\x00-\x1f]/.test(invoiceId)) {
+        return json({ success: false, error: 'Invalid invoice ID' }, 400);
+      }
       if (!(await verifyInvoiceTenantOwnership(env.AURA_DB, invoiceId, tenantId))) {
         return json({ success: false, error: 'Invoice not found' }, 404);
       }
       if (!accountingClient) return json({ success: false, error: 'ERPNext accounting not configured' }, 503);
-      const pdfInfo = await accountingClient.generateInvoicePDF(invoiceId);
-      return json({ success: true, data: pdfInfo });
+      const MAX_PDF_BYTES = 10 * 1024 * 1024;
+      let upstream: Response;
+      try {
+        upstream = await accountingClient.fetchInvoicePDF(invoiceId);
+      } catch {
+        return json({ success: false, error: 'ERPNext PDF fetch failed' }, 502);
+      }
+      const upstreamContentType = (upstream.headers.get('content-type') || '').toLowerCase();
+      if (!upstream.ok || !upstreamContentType.includes('application/pdf')) {
+        return json({ success: false, error: 'ERPNext PDF fetch failed' }, 502);
+      }
+      const contentLengthHeader = upstream.headers.get('content-length');
+      if (contentLengthHeader !== null) {
+        const parsedLength = Number(contentLengthHeader);
+        if (Number.isFinite(parsedLength) && parsedLength > MAX_PDF_BYTES) {
+          return json({ success: false, error: 'Invoice PDF exceeds maximum allowed size' }, 413);
+        }
+      }
+      const pdfBytes = await upstream.arrayBuffer();
+      if (pdfBytes.byteLength > MAX_PDF_BYTES) {
+        return json({ success: false, error: 'Invoice PDF exceeds maximum allowed size' }, 413);
+      }
+      const safeFileName = invoiceId.replace(/[^a-zA-Z0-9._-]/g, '_');
+      return new Response(pdfBytes, {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/pdf',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Disposition': `inline; filename="${safeFileName}.pdf"`,
+          'Cache-Control': 'private, max-age=60',
+        },
+      });
     }
 
     if (!accountingClient) return json({ success: false, error: 'ERPNext accounting not configured' }, 503);

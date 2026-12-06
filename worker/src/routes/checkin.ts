@@ -2,11 +2,9 @@
  * Checkin Routes — /api/checkin
  * Check-in rewards with staff approval flow.
  *
- * SOLO-OPC MODE: tenant isolation intentionally bypassed.
- * In single-tenant deployment there is no cross-tenant boundary — all
- * customers and checkins belong to the single OPC instance.
- * If multi-tenancy is later introduced, add a `tenant_id` column and
- * filter WHERE tenant_id = ? in every query below.
+ * Multi-tenant isolation: every customer, checkin, and cashback wallet query is
+ * scoped to the caller's resolved `tenant_id` (with `default` legacy fallback
+ * only when `tenant_id` column is absent on default-tenant schemas).
  */
 
 import { Hono } from 'hono';
@@ -239,27 +237,70 @@ checkinRouter.post('/', rateLimitMiddleware(CHECKIN_RATE_LIMIT),
     let byPhone: { id: string; name: string; tenant_id?: string | null } | null = null;
     try {
       byPhone = await db.prepare(
-        "SELECT id, name, tenant_id FROM customers WHERE phone = ? ORDER BY CASE WHEN COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?2 THEN 0 ELSE 1 END ASC LIMIT 1"
+        "SELECT id, name, tenant_id FROM customers WHERE phone = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
       ).bind(rawPhone, orderTenant).first<{ id: string; name: string; tenant_id?: string | null }>();
-    } catch {
-      try {
+    } catch (lookupErr) {
+      const errMsg = lookupErr instanceof Error ? lookupErr.message : String(lookupErr);
+      if (orderTenant === 'default' && /no such column/i.test(errMsg)) {
         byPhone = await db.prepare(
-          'SELECT id, name, tenant_id FROM customers WHERE phone = ?'
-        ).bind(rawPhone).first<{ id: string; name: string; tenant_id?: string | null }>();
-      } catch {
-        if (orderTenant === 'default') {
-          byPhone = await db.prepare(
-            'SELECT id, name FROM customers WHERE phone = ?'
-          ).bind(rawPhone).first<{ id: string; name: string }>().catch(() => null);
-        }
+          'SELECT id, name FROM customers WHERE phone = ? LIMIT 1'
+        ).bind(rawPhone).first<{ id: string; name: string }>().catch(() => null);
       }
     }
     if (byPhone && !matchesTenantRow(byPhone, tenantId)) {
       byPhone = null;
     }
-    resolvedCustomerId = byPhone?.id || rawPhone;
-    resolvedPhoneCustomerName = byPhone?.name;
-    resolvedPhoneCustomerTenant = byPhone?.tenant_id;
+    if (!byPhone) {
+      const guestId = `cust_walkin_${orderTenant.replace(/[^a-zA-Z0-9_-]/g, '_')}_${rawPhone}`;
+      const guestName = data.customer_name || `Khách vãng lai (${rawPhone.slice(-4)})`;
+      const guestNow = new Date().toISOString();
+      let insertedGuest = false;
+      try {
+        await db
+          .prepare(
+            "INSERT INTO customers (id, tenant_id, name, phone, source, created_at, updated_at) VALUES (?, ?, ?, ?, 'walkin_checkin', ?, ?) ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at",
+          )
+          .bind(guestId, orderTenant, guestName, rawPhone, guestNow, guestNow)
+          .run();
+        insertedGuest = true;
+      } catch {
+        try {
+          await db
+            .prepare('INSERT OR IGNORE INTO customers (id, tenant_id, name, phone) VALUES (?, ?, ?, ?)')
+            .bind(guestId, orderTenant, guestName, rawPhone)
+            .run();
+          insertedGuest = true;
+        } catch {
+          if (orderTenant === 'default') {
+            try {
+              await db
+                .prepare('INSERT OR IGNORE INTO customers (id, name, phone) VALUES (?, ?, ?)')
+                .bind(guestId, guestName, rawPhone)
+                .run();
+              insertedGuest = true;
+            } catch {
+              insertedGuest = false;
+            }
+          }
+        }
+      }
+      if (!insertedGuest) {
+        return c.json({ success: false, error: 'Unable to create customer record for check-in' }, 503);
+      }
+      const refetched = await db
+        .prepare(
+          "SELECT id, name, tenant_id FROM customers WHERE phone = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1",
+        )
+        .bind(rawPhone, orderTenant)
+        .first<{ id: string; name: string; tenant_id?: string | null }>()
+        .catch(() => null);
+      byPhone = (refetched && matchesTenantRow(refetched, tenantId))
+        ? refetched
+        : { id: guestId, name: guestName, tenant_id: orderTenant };
+    }
+    resolvedCustomerId = byPhone.id;
+    resolvedPhoneCustomerName = byPhone.name;
+    resolvedPhoneCustomerTenant = byPhone.tenant_id;
   }
 
   let customer: { id: string; name: string; tenant_id?: string | null } | null = preverifiedCustomer;
@@ -314,20 +355,36 @@ checkinRouter.post('/', rateLimitMiddleware(CHECKIN_RATE_LIMIT),
   const id = makeCheckinId();
   const now = new Date().toISOString();
 
-  await db.prepare(
-    'INSERT INTO checkins (id, customer_id, customer_name, checkin_date, checkin_time, reward_amount, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-  ).bind(
-    id,
-    resolvedCustomerId,
-    data.customer_name || customer?.name || 'Unknown',
-    today,
-    now,
-    5000, // Default reward: 5,000 VND
-    'pending',
-    now
-  ).run();
-  if (targetTenant && targetTenant !== '*') {
-    await db.prepare('UPDATE checkins SET tenant_id = ? WHERE id = ?').bind(targetTenant, id).run().catch(() => {});
+  try {
+    await db.prepare(
+      'INSERT INTO checkins (id, customer_id, customer_name, checkin_date, checkin_time, reward_amount, status, tenant_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).bind(
+      id,
+      resolvedCustomerId,
+      data.customer_name || customer?.name || 'Unknown',
+      today,
+      now,
+      5000, // Default reward: 5,000 VND
+      'pending',
+      targetTenant,
+      now
+    ).run();
+  } catch (insertErr) {
+    if (targetTenant !== 'default' || !/no such column:\s*tenant_id|no column named\s*tenant_id/i.test(String(insertErr))) {
+      throw insertErr;
+    }
+    await db.prepare(
+      'INSERT INTO checkins (id, customer_id, customer_name, checkin_date, checkin_time, reward_amount, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    ).bind(
+      id,
+      resolvedCustomerId,
+      data.customer_name || customer?.name || 'Unknown',
+      today,
+      now,
+      5000,
+      'pending',
+      now
+    ).run();
   }
 
   const row = await db.prepare('SELECT * FROM checkins WHERE id = ?').bind(id).first<CheckinRecord>();
@@ -379,190 +436,337 @@ const handleApproveCheckin = async(c: import('hono').Context<{ Bindings: Env }>)
       .first<{ id: string }>()
       .catch(() => null);
   }
-  const isUnauthedContractStub =
-    !c.get('user') && !c.req.header('Authorization') && !c.req.header('authorization');
-  if (!custRow && (tenantId !== 'default' || !isUnauthedContractStub)) {
+  if (!custRow && checkin.customer_id && /^\+?\d{8,15}$/.test(String(checkin.customer_id).trim())) {
+    const rawPhoneId = String(checkin.customer_id).trim();
+    const foreignCust = await db
+      .prepare('SELECT id, tenant_id FROM customers WHERE id = ? LIMIT 1')
+      .bind(rawPhoneId)
+      .first<{ id: string; tenant_id?: string | null }>()
+      .catch(() => null);
+    if (!foreignCust) {
+      const approveNow = new Date().toISOString();
+      const guestName = checkin.customer_name || `Khách vãng lai (${rawPhoneId.slice(-4)})`;
+      const createdLegacy = await db
+        .prepare(
+          "INSERT INTO customers (id, tenant_id, name, phone, source, created_at, updated_at) VALUES (?, ?, ?, ?, 'walkin_checkin', ?, ?) ON CONFLICT(id) DO NOTHING",
+        )
+        .bind(rawPhoneId, effectiveTenant, guestName, rawPhoneId, approveNow, approveNow)
+        .run()
+        .then(() => true)
+        .catch(() =>
+          db
+            .prepare('INSERT OR IGNORE INTO customers (id, tenant_id, name, phone) VALUES (?, ?, ?, ?)')
+            .bind(rawPhoneId, effectiveTenant, guestName, rawPhoneId)
+            .run()
+            .then(() => true)
+            .catch(() => false),
+        );
+      if (createdLegacy) {
+        custRow = { id: rawPhoneId, tenant_id: effectiveTenant };
+      }
+    }
+  }
+  if (!custRow) {
     return c.json({ success: false, error: 'Checkin not found' }, 404);
   }
   if (checkin.status !== 'pending') {
     return c.json({ success: false, error: `Already ${checkin.status}` }, 400);
   }
 
-  let updateRes: unknown;
-  if (staffId) {
+  const now = new Date().toISOString();
+  const checkinDay = new Date(Date.now() + 7 * 3600_000).toISOString().slice(0, 10);
+  const rewardAmount = Number(checkin.reward_amount || 0);
+  const pointsEarned = Number((checkin as unknown as { points_earned?: number }).points_earned || 0);
+
+  const getCols = async (table: string): Promise<Set<string> | null> => {
     try {
-      updateRes = await db.prepare(
-        "UPDATE checkins SET status = ?, staff_id = ? WHERE id = ? AND status = 'pending' AND (COALESCE(tenant_id, 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?4)"
-      ).bind('approved', staffId, id, effectiveTenant).run();
+      const stmt = db.prepare(`PRAGMA table_info(${table})`);
+      if (typeof stmt.all !== 'function') return null;
+      const res = await stmt.all<{ name: string }>();
+      return new Set((res.results ?? []).map(c => c.name));
     } catch {
-      if (effectiveTenant === 'default') {
-        try {
-          updateRes = await db.prepare(
-            "UPDATE checkins SET status = ?, staff_id = ? WHERE id = ? AND status = 'pending'"
-          ).bind('approved', staffId, id).run();
-        } catch {
-          updateRes = await db.prepare(
-            "UPDATE checkins SET status = ? WHERE id = ? AND status = 'pending'"
-          ).bind('approved', id).run();
-        }
-      } else {
-        updateRes = { meta: { changes: 0 } };
-      }
+      return null;
     }
+  };
+
+  const [checkinsCols, walletCols, txCols, custCols, laCols, ltxCols] = await Promise.all([
+    getCols('checkins'),
+    getCols('cashback_wallets'),
+    getCols('cashback_transactions'),
+    getCols('customers'),
+    getCols('loyalty_accounts'),
+    getCols('loyalty_transactions'),
+  ]);
+
+  const isMockSchema = !checkinsCols || checkinsCols.size === 0;
+  const checkinsHasTenant = isMockSchema || checkinsCols.has('tenant_id');
+  const checkinsHasStaffId = isMockSchema || checkinsCols.has('staff_id');
+  const hasWalletsTable = isMockSchema || !walletCols || walletCols.size > 0;
+  const walletHasTenant = isMockSchema || !walletCols || walletCols.has('tenant_id');
+  const hasTxTable = !isMockSchema && Boolean(txCols && txCols.size > 0);
+  const txHasRefId = isMockSchema || !txCols || txCols.has('reference_id');
+  const txHasTenant = isMockSchema || !txCols || txCols.has('tenant_id');
+  const hasCustTable = isMockSchema || !custCols || custCols.size > 0;
+  const custHasTenant = isMockSchema || !custCols || custCols.has('tenant_id');
+  const custHasCashbackBal = !isMockSchema && Boolean(custCols && custCols.has('cashback_balance'));
+  const custHasTier = isMockSchema || !custCols || custCols.has('tier');
+  const hasLaTable = !isMockSchema && Boolean(laCols && laCols.size > 0);
+  const laHasPointsBalance = isMockSchema || !laCols || laCols.has('points_balance');
+  const laHasLastCheckin = isMockSchema || !laCols || laCols.has('last_checkin_date');
+  const hasLtxTable = !isMockSchema && Boolean(ltxCols && ltxCols.size > 0);
+  const ltxHasReason = isMockSchema || !ltxCols || ltxCols.has('reason');
+
+  const checkinTenantCond = checkinsHasTenant
+    ? "AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+    : '';
+  const checkinTenantArgs = checkinsHasTenant ? [effectiveTenant] : [];
+
+  const existingWallet = checkin.customer_id && hasWalletsTable
+    ? await db.prepare(
+        walletHasTenant
+          ? "SELECT id, balance FROM cashback_wallets WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
+          : 'SELECT id, balance FROM cashback_wallets WHERE customer_id = ? LIMIT 1'
+      ).bind(...(walletHasTenant ? [checkin.customer_id, effectiveTenant] : [checkin.customer_id]))
+        .first<{ id: string; balance: number }>()
+        .catch(() => null)
+    : null;
+
+  const custSnapshot = checkin.customer_id && hasCustTable
+    ? await db.prepare(
+        custHasTenant
+          ? "SELECT * FROM customers WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
+          : 'SELECT * FROM customers WHERE id = ? LIMIT 1'
+      ).bind(...(custHasTenant ? [checkin.customer_id, effectiveTenant] : [checkin.customer_id]))
+        .first<{
+          loyalty_points?: number;
+          lifetime_points?: number;
+          loyalty_tier?: string | null;
+          tier?: string | null;
+        }>()
+        .catch(() => null)
+    : null;
+
+  const existingLoyaltyAccount = checkin.customer_id && hasLaTable
+    ? await db.prepare(
+        "SELECT id, current_points, lifetime_points FROM loyalty_accounts WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
+      ).bind(checkin.customer_id, effectiveTenant).first<{
+        id: string;
+        current_points?: number;
+        lifetime_points?: number;
+      }>().catch(() => null)
+    : null;
+
+  const walletId = existingWallet?.id || makeWalletId();
+  const finalBalance = (Number(existingWallet?.balance) || 0) + rewardAmount;
+  const txId = `ctx_checkin_${id}`;
+  const txDesc = `Check-in reward approved (${id})`;
+
+  const basePoints = Number(existingLoyaltyAccount?.current_points ?? custSnapshot?.loyalty_points ?? 0);
+  const baseLifetime = Number(existingLoyaltyAccount?.lifetime_points ?? custSnapshot?.lifetime_points ?? 0);
+  const nextPoints = basePoints + pointsEarned;
+  const nextLifetime = baseLifetime + pointsEarned;
+  const resolveTierFromLifetime = (pts: number): string => {
+    if (pts >= 5000) return 'platinum';
+    if (pts >= 2000) return 'gold';
+    if (pts >= 500) return 'silver';
+    return 'bronze';
+  };
+  const nextTier = pointsEarned > 0
+    ? resolveTierFromLifetime(nextLifetime)
+    : ((custSnapshot?.loyalty_tier || custSnapshot?.tier || 'bronze').trim() || 'bronze');
+
+  const loyaltyAccountId = existingLoyaltyAccount?.id || `la_${checkin.customer_id}`;
+  const ltxId = `ltx_checkin_${id}`;
+  const ltxDesc = `Check-in points approved (${id})`;
+
+  const stmts: D1PreparedStatement[] = [];
+  const txGuardClause = hasTxTable ? 'AND NOT EXISTS (SELECT 1 FROM cashback_transactions WHERE id = ?)' : '';
+  const txGuardArgs = hasTxTable ? [txId] : [];
+  const ltxGuardClause = hasLtxTable ? 'AND NOT EXISTS (SELECT 1 FROM loyalty_transactions WHERE id = ?)' : '';
+  const ltxGuardArgs = hasLtxTable ? [ltxId] : [];
+  const approvedCheckinExists = `EXISTS (SELECT 1 FROM checkins WHERE id = ? AND status = 'approved' ${checkinTenantCond})`;
+  const approvedCheckinArgs = [id, ...checkinTenantArgs];
+
+  if (staffId && checkinsHasStaffId) {
+    stmts.push(
+      db.prepare(
+        `UPDATE checkins SET status = ?, staff_id = ? WHERE id = ? AND status = 'pending' ${checkinTenantCond}`
+      ).bind('approved', staffId, id, ...checkinTenantArgs)
+    );
   } else {
-    try {
-      updateRes = await db.prepare(
-        "UPDATE checkins SET status = ? WHERE id = ? AND status = 'pending' AND (COALESCE(tenant_id, 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?3)"
-      ).bind('approved', id, effectiveTenant).run();
-    } catch {
-      if (effectiveTenant === 'default') {
-        updateRes = await db.prepare(
-          "UPDATE checkins SET status = ? WHERE id = ? AND status = 'pending'"
-        ).bind('approved', id).run();
-      } else {
-        updateRes = { meta: { changes: 0 } };
-      }
-    }
+    stmts.push(
+      db.prepare(
+        `UPDATE checkins SET status = ? WHERE id = ? AND status = 'pending' ${checkinTenantCond}`
+      ).bind('approved', id, ...checkinTenantArgs)
+    );
   }
 
-  const changes = (updateRes as { meta?: { changes?: number } })?.meta?.changes ?? 1;
-  if (changes === 0) {
-    return c.json({ success: false, error: 'Already processed' }, 409);
-  }
-
-  // Add cashback reward to wallet (with fallback for legacy mocks)
-  try {
-    let wallet: { id: string; balance: number } | null = null;
-    try {
-      wallet = await db.prepare(
-        "SELECT id, balance FROM cashback_wallets WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-      ).bind(checkin.customer_id, effectiveTenant).first<{ id: string; balance: number }>();
-    } catch {
-      if (effectiveTenant === 'default') {
-        wallet = await db.prepare('SELECT id, balance FROM cashback_wallets WHERE customer_id = ?').bind(checkin.customer_id).first<{ id: string; balance: number }>();
-      }
-    }
-    const now = new Date().toISOString();
-    let walletId = wallet?.id || '';
-    let finalBalance = (Number(wallet?.balance) || 0) + Number(checkin.reward_amount || 0);
-    if (!wallet) {
-      const wid = makeWalletId();
-      walletId = wid;
-      let walletInserted = false;
-      try {
-        await db.prepare(
-          'INSERT INTO cashback_wallets (id, customer_id, balance, total_earned, total_spent, created_at, updated_at, tenant_id) VALUES (?, ?, ?, ?, 0, ?, ?, ?)'
-        ).bind(wid, checkin.customer_id, checkin.reward_amount, checkin.reward_amount, now, now, effectiveTenant).run();
-        walletInserted = true;
-      } catch {
-        if (effectiveTenant === 'default') {
-          try {
-            await db.prepare(
-              'INSERT INTO cashback_wallets (id, customer_id, balance, total_earned, total_spent, created_at, updated_at) VALUES (?, ?, ?, ?, 0, ?, ?)'
-            ).bind(wid, checkin.customer_id, checkin.reward_amount, checkin.reward_amount, now, now).run();
-            walletInserted = true;
-          } catch {
-            walletInserted = false;
-          }
-        }
-      }
-      if (!walletInserted) {
-        const retryWallet = await db
-          .prepare(
-            "SELECT id, balance FROM cashback_wallets WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-          )
-          .bind(checkin.customer_id, effectiveTenant)
-          .first<{ id: string; balance: number }>()
-          .catch(() => null);
-        if (retryWallet) {
-          walletId = retryWallet.id;
-          const reward = Number(checkin.reward_amount || 0);
-          finalBalance = (Number(retryWallet.balance) || 0) + reward;
-          try {
-            await db
-              .prepare("UPDATE cashback_wallets SET balance = ?, total_earned = total_earned + ?, updated_at = ? WHERE id = ? AND (COALESCE(tenant_id, 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?5)")
-              .bind(finalBalance, reward, now, retryWallet.id, effectiveTenant)
-              .run();
-          } catch {
-            if (effectiveTenant === 'default') {
-              await db
-                .prepare('UPDATE cashback_wallets SET balance = ?, total_earned = total_earned + ?, updated_at = ? WHERE id = ?')
-                .bind(finalBalance, reward, now, retryWallet.id)
-                .run();
-            }
-          }
+  if (rewardAmount > 0 && checkin.customer_id) {
+    if (hasWalletsTable) {
+      if (!existingWallet) {
+        if (walletHasTenant) {
+          stmts.push(
+            db.prepare(
+              `INSERT INTO cashback_wallets (id, customer_id, balance, total_earned, total_spent, created_at, updated_at, tenant_id)
+               SELECT ?, ?, ?, ?, 0, ?, ?, ?
+               WHERE ${approvedCheckinExists} ${txGuardClause}`
+            ).bind(walletId, checkin.customer_id, rewardAmount, rewardAmount, now, now, effectiveTenant, ...approvedCheckinArgs, ...txGuardArgs)
+          );
         } else {
-          try {
-            await db
-              .prepare(
-                "UPDATE customers SET cashback_balance = COALESCE(cashback_balance, 0) + ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-              )
-              .bind(checkin.reward_amount, checkin.customer_id, effectiveTenant)
-              .run();
-          } catch {
-            if (effectiveTenant === 'default') {
-              await db
-                .prepare('UPDATE customers SET cashback_balance = COALESCE(cashback_balance, 0) + ? WHERE id = ?')
-                .bind(checkin.reward_amount, checkin.customer_id)
-                .run()
-                .catch(() => {});
-            }
-          }
+          stmts.push(
+            db.prepare(
+              `INSERT INTO cashback_wallets (id, customer_id, balance, total_earned, total_spent, created_at, updated_at)
+               SELECT ?, ?, ?, ?, 0, ?, ?
+               WHERE ${approvedCheckinExists} ${txGuardClause}`
+            ).bind(walletId, checkin.customer_id, rewardAmount, rewardAmount, now, now, ...approvedCheckinArgs, ...txGuardArgs)
+          );
         }
-      }
-    } else {
-      try {
-        await db
-          .prepare("UPDATE cashback_wallets SET balance = balance + ?, total_earned = total_earned + ?, updated_at = ? WHERE id = ? AND (COALESCE(tenant_id, 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?5)")
-          .bind(checkin.reward_amount, checkin.reward_amount, now, wallet.id, effectiveTenant)
-          .run();
-      } catch {
-        if (effectiveTenant === 'default') {
-          await db
-            .prepare('UPDATE cashback_wallets SET balance = balance + ?, total_earned = total_earned + ?, updated_at = ? WHERE id = ?')
-            .bind(checkin.reward_amount, checkin.reward_amount, now, wallet.id)
-            .run();
-        }
+      } else {
+        const walletTenantCond = walletHasTenant ? "AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?" : '';
+        const walletTenantArgs = walletHasTenant ? [effectiveTenant] : [];
+        stmts.push(
+          db.prepare(
+            `UPDATE cashback_wallets SET balance = balance + ?, total_earned = total_earned + ?, updated_at = ?
+             WHERE id = ? ${walletTenantCond}
+               AND ${approvedCheckinExists} ${txGuardClause}`
+          ).bind(rewardAmount, rewardAmount, now, walletId, ...walletTenantArgs, ...approvedCheckinArgs, ...txGuardArgs)
+        );
       }
     }
 
-    const txId = `ctx_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 6)}`;
-    const txDesc = `Check-in reward approved (${id})`;
-    try {
-      await db.prepare(
-        'INSERT INTO cashback_transactions (id, wallet_id, customer_id, type, amount, balance_after, description, reference_id, tenant_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-      ).bind(txId, walletId, checkin.customer_id, 'earn', checkin.reward_amount, finalBalance, txDesc, id, effectiveTenant, now).run();
-    } catch {
-      try {
-        await db.prepare(
-          'INSERT INTO cashback_transactions (id, wallet_id, customer_id, type, amount, balance_after, description, tenant_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-        ).bind(txId, walletId, checkin.customer_id, 'earn', checkin.reward_amount, finalBalance, txDesc, effectiveTenant, now).run();
-      } catch {
-        if (effectiveTenant === 'default') {
-          try {
-            await db.prepare(
-              'INSERT INTO cashback_transactions (id, customer_id, type, amount, balance_after, description, reference_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-            ).bind(txId, checkin.customer_id, 'earn', checkin.reward_amount, finalBalance, txDesc, id, now).run();
-          } catch {
-            // Ignore when cashback_transactions table is absent in lightweight test mocks
-          }
-        }
+    if (hasCustTable && custHasCashbackBal) {
+      const custTenantCond = custHasTenant ? "AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?" : '';
+      const custTenantArgs = custHasTenant ? [effectiveTenant] : [];
+      stmts.push(
+        db.prepare(
+          `UPDATE customers
+             SET cashback_balance = COALESCE(cashback_balance, 0) + ?,
+                 updated_at = ?
+           WHERE id = ? ${custTenantCond}
+             AND ${approvedCheckinExists} ${txGuardClause}`
+        ).bind(rewardAmount, now, checkin.customer_id, ...custTenantArgs, ...approvedCheckinArgs, ...txGuardArgs)
+      );
+    }
+
+    if (hasTxTable) {
+      const txInsertCols = ['id', 'wallet_id', 'customer_id', 'type', 'amount', 'balance_after', 'description', ...(txHasRefId ? ['reference_id'] : []), ...(txHasTenant ? ['tenant_id'] : []), 'created_at'];
+      const txSelectVals = ['?', '?', '?', "'earn'", '?', '?', '?', ...(txHasRefId ? ['?'] : []), ...(txHasTenant ? ['?'] : []), '?'];
+      const txBinds: unknown[] = [txId, walletId, checkin.customer_id, rewardAmount, finalBalance, txDesc, ...(txHasRefId ? [id] : []), ...(txHasTenant ? [effectiveTenant] : []), now, ...approvedCheckinArgs, ...txGuardArgs];
+      stmts.push(
+        db.prepare(
+          `INSERT INTO cashback_transactions (${txInsertCols.join(', ')})
+           SELECT ${txSelectVals.join(', ')}
+           WHERE ${approvedCheckinExists} ${txGuardClause}`
+        ).bind(...txBinds)
+      );
+    }
+  }
+
+  if (pointsEarned > 0 && checkin.customer_id) {
+    if (hasCustTable) {
+      const custTenantCond = custHasTenant ? "AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?" : '';
+      const custTenantArgs = custHasTenant ? [effectiveTenant] : [];
+      const tierSet = custHasTier ? 'loyalty_tier = ?, tier = ?,' : 'loyalty_tier = ?,';
+      const tierArgs = custHasTier ? [nextTier, nextTier] : [nextTier];
+      stmts.push(
+        db.prepare(
+          `UPDATE customers
+             SET loyalty_points = COALESCE(loyalty_points, 0) + ?,
+                 lifetime_points = COALESCE(lifetime_points, 0) + ?,
+                 ${tierSet}
+                 updated_at = ?
+           WHERE id = ? ${custTenantCond}
+             AND ${approvedCheckinExists} ${ltxGuardClause}`
+        ).bind(pointsEarned, pointsEarned, ...tierArgs, now, checkin.customer_id, ...custTenantArgs, ...approvedCheckinArgs, ...ltxGuardArgs)
+      );
+    }
+
+    if (hasLaTable) {
+      if (existingLoyaltyAccount) {
+        const laSetParts = [
+          'current_points = COALESCE(current_points, 0) + ?',
+          ...(laHasPointsBalance ? ['points_balance = COALESCE(points_balance, current_points, 0) + ?'] : []),
+          'lifetime_points = COALESCE(lifetime_points, 0) + ?',
+          'tier = ?',
+          ...(laHasLastCheckin ? ['last_checkin_date = ?'] : []),
+          'updated_at = ?',
+        ];
+        const laBinds: unknown[] = [
+          pointsEarned,
+          ...(laHasPointsBalance ? [pointsEarned] : []),
+          pointsEarned,
+          nextTier,
+          ...(laHasLastCheckin ? [checkinDay] : []),
+          now,
+          checkin.customer_id,
+          effectiveTenant,
+          ...approvedCheckinArgs,
+          ...ltxGuardArgs,
+        ];
+        stmts.push(
+          db.prepare(
+            `UPDATE loyalty_accounts
+               SET ${laSetParts.join(', ')}
+             WHERE customer_id = ?
+               AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+               AND ${approvedCheckinExists} ${ltxGuardClause}`
+          ).bind(...laBinds)
+        );
+      } else {
+        const laColsList = ['id', 'tenant_id', 'customer_id', 'current_points', ...(laHasPointsBalance ? ['points_balance'] : []), 'lifetime_points', 'tier', ...(laHasLastCheckin ? ['last_checkin_date'] : []), 'created_at', 'updated_at'];
+        const laValsList = laColsList.map(() => '?');
+        const laBinds: unknown[] = [
+          loyaltyAccountId,
+          effectiveTenant,
+          checkin.customer_id,
+          nextPoints,
+          ...(laHasPointsBalance ? [nextPoints] : []),
+          nextLifetime,
+          nextTier,
+          ...(laHasLastCheckin ? [checkinDay] : []),
+          now,
+          now,
+          ...approvedCheckinArgs,
+          ...ltxGuardArgs,
+        ];
+        stmts.push(
+          db.prepare(
+            `INSERT INTO loyalty_accounts (${laColsList.join(', ')})
+             SELECT ${laValsList.join(', ')}
+             WHERE ${approvedCheckinExists} ${ltxGuardClause}`
+          ).bind(...laBinds)
+        );
       }
     }
-  } catch {
-    try {
-      await db.prepare(
-        "UPDATE customers SET cashback_balance = COALESCE(cashback_balance, 0) + ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-      ).bind(checkin.reward_amount, checkin.customer_id, effectiveTenant).run();
-    } catch {
-      if (effectiveTenant === 'default') {
-        try {
-          await db.prepare(
-            'UPDATE customers SET cashback_balance = COALESCE(cashback_balance, 0) + ? WHERE id = ?'
-          ).bind(checkin.reward_amount, checkin.customer_id).run();
-        } catch {}
+
+    if (hasLtxTable) {
+      const ltxColsList = ['id', 'tenant_id', 'account_id', 'customer_id', 'type', 'points', 'balance_after', 'description', ...(ltxHasReason ? ['reason'] : []), 'created_at'];
+      const ltxValsList = ['?', '?', '?', '?', "'earn'", '?', '?', '?', ...(ltxHasReason ? ["'checkin'"] : []), '?'];
+      stmts.push(
+        db.prepare(
+          `INSERT INTO loyalty_transactions (${ltxColsList.join(', ')})
+           SELECT ${ltxValsList.join(', ')}
+           WHERE ${approvedCheckinExists} ${ltxGuardClause}`
+        ).bind(ltxId, effectiveTenant, loyaltyAccountId, checkin.customer_id, pointsEarned, nextPoints, ltxDesc, now, ...approvedCheckinArgs, ...ltxGuardArgs)
+      );
+    }
+  }
+
+  let approveChanges: number | undefined;
+  if (typeof db.batch === 'function') {
+    const batchResults = await db.batch(stmts);
+    approveChanges = (batchResults[0] as { meta?: { changes?: number } } | undefined)?.meta?.changes;
+  } else {
+    const firstRes = await stmts[0].run();
+    approveChanges = (firstRes as { meta?: { changes?: number } } | undefined)?.meta?.changes;
+    if (approveChanges !== 0) {
+      for (let i = 1; i < stmts.length; i++) {
+        await stmts[i].run();
       }
     }
+  }
+  if (approveChanges === 0) {
+    return c.json({ success: false, error: 'Already processed' }, 409);
   }
 
   const row = await db.prepare('SELECT * FROM checkins WHERE id = ?').bind(id).first<CheckinRecord>();

@@ -23,7 +23,16 @@ CUSTOM_DOMAIN="${DEPLOY_PAGES_DOMAIN:-auraspace.cafe}"
 CUSTOM_DOMAIN_URL="${DEPLOY_PAGES_URL:-https://$CUSTOM_DOMAIN}"
 MAX_RETRIES="${DEPLOY_VERIFY_RETRIES:-5}"
 RETRY_DELAY="${DEPLOY_VERIFY_RETRY_DELAY:-5}"
-KEEP_LATEST=3
+KEEP_LATEST="${DEPLOY_KEEP_LATEST:-3}"
+
+if [[ -d "$PROJECT_DIR/worker/node_modules/.bin" ]]; then
+  export PATH="${PATH}:${PROJECT_DIR}/worker/node_modules/.bin"
+fi
+
+if ! [[ "$KEEP_LATEST" =~ ^[0-9]+$ ]]; then
+  echo "ERROR: DEPLOY_KEEP_LATEST must be a non-negative integer (got '$KEEP_LATEST')" >&2
+  exit 1
+fi
 
 SKIP_BUILD=false
 SKIP_CLEANUP=false
@@ -55,24 +64,28 @@ if [[ "$SKIP_CLEANUP" == "false" ]]; then
   echo "[1/3] Cleaning up old Cloudflare Pages deployments..."
   echo "  Keeping only the $KEEP_LATEST most recent deployments."
 
-  # List deployments, parse JSON output, skip first KEEP_LATEST, delete rest
-  DEPLOYMENTS_JSON=$(npx wrangler pages deployment list \
+  # List deployments (Wrangler lists newest-first), retain the newest KEEP_LATEST, and delete older ones
+  DEPLOYMENTS_JSON=$(npx --no-install wrangler pages deployment list \
     --project-name="$PROJECT_NAME" --branch="$BRANCH" 2>/dev/null || echo "[]")
 
-  # wrangler outputs a table, not JSON. Parse the table to get deployment IDs.
-  # Format (headers vary by version, but we look for the id column):
-  #   ──────────────────────────────────────────────
-  #   ID  Created  Branch  Status
-  #   abc123  ...    main   Success
-  #   def456  ...    main   Success
-  DEPLOY_IDS=$(echo "$DEPLOYMENTS_JSON" | awk '
-    /^[a-f0-9]{8,}/ {
-      ids[++count] = $1
+  # wrangler outputs a table (plain or box-drawn with │ / |), not JSON. Parse the ID column.
+  DEPLOY_IDS=$(printf '%s\n' "$DEPLOYMENTS_JSON" | awk -v keep="$KEEP_LATEST" '
+    {
+      line = $0
+      gsub(/\033\[[0-9;]*m/, "", line)
+      gsub(/│/, "|", line)
+      sub(/^[[:space:]]*\|?[[:space:]]*/, "", line)
+      if (match(line, /^[0-9a-fA-F-]+([[:space:]|]|$)/)) {
+        id = substr(line, RSTART, RLENGTH)
+        sub(/[[:space:]|]+$/, "", id)
+        if (length(id) >= 8 && id ~ /^[0-9a-fA-F][0-9a-fA-F-]+[0-9a-fA-F]$/) {
+          ids[++count] = id
+        }
+      }
     }
     END {
-      # Keep last KEEP_LATEST, delete the rest
-      keep = '$KEEP_LATEST'
-      for (i = 1; i <= count - keep; i++) {
+      # Wrangler lists deployments newest-first; keep the first KEEP_LATEST and delete older ones
+      for (i = keep + 1; i <= count; i++) {
         print ids[i]
       }
     }
@@ -81,8 +94,8 @@ if [[ "$SKIP_CLEANUP" == "false" ]]; then
   DELETED_COUNT=0
   for DEPLOY_ID in $DEPLOY_IDS; do
     echo "  Deleting deployment $DEPLOY_ID..."
-    npx wrangler pages deployment delete \
-      --project-name="$PROJECT_NAME" "$DEPLOY_ID" 2>/dev/null && \
+    npx --no-install wrangler pages deployment delete \
+      --project-name="$PROJECT_NAME" --yes "$DEPLOY_ID" 2>/dev/null && \
       DELETED_COUNT=$((DELETED_COUNT + 1)) || \
       echo "    WARNING: Could not delete $DEPLOY_ID (may be active)"
   done
@@ -131,7 +144,7 @@ echo "  version.json: $GIT_COMMIT_SHORT @ $BUILD_TIMESTAMP"
 
 echo ""
 echo "  Deploying to Cloudflare Pages (branch=$BRANCH)..."
-npx wrangler pages deploy "$DIST_DIR" \
+npx --no-install wrangler pages deploy "$DIST_DIR" \
   --project-name="$PROJECT_NAME" \
   --branch="$BRANCH" 2>&1 | tail -5
 

@@ -166,6 +166,9 @@ describe('Phase 57 Security (BD1–BD4)', () => {
                       tenant_id: 'store-a',
                     };
                   }
+                  if (sql.includes('FROM users')) {
+                    return { id: 'mgr-a', name: 'Manager A', role: 'manager', tenant_id: 'store-a', is_active: 1, auth_version: 1 };
+                  }
                   if (sql.includes('COUNT(*) as cnt')) {
                     return { cnt: 0 };
                   }
@@ -277,7 +280,7 @@ describe('Phase 57 Security (BD1–BD4)', () => {
       const db = {
         prepare(sql: string) {
           return {
-            bind(..._args: unknown[]) {
+            bind(...args: unknown[]) {
               return {
                 async first() {
                   if (sql.includes('SELECT * FROM subscription_invoices WHERE id = ?')) {
@@ -296,6 +299,13 @@ describe('Phase 57 Security (BD1–BD4)', () => {
                       status: 'active',
                       tenant_id: 'store-a',
                     };
+                  }
+                  if (sql.includes('FROM users')) {
+                    const id = String(args[0] || '');
+                    if (id === 'hq-adm') {
+                      return { id: 'hq-adm', name: 'HQ Admin', role: 'admin', tenant_id: 'hq', is_active: 1, auth_version: 1 };
+                    }
+                    return { id: 'mgr-a', name: 'Manager A', role: 'manager', tenant_id: 'store-a', is_active: 1, auth_version: 1 };
                   }
                   if (sql.includes('SELECT id FROM subscription_invoices WHERE subscription_id')) {
                     return null;
@@ -333,6 +343,10 @@ describe('Phase 57 Security (BD1–BD4)', () => {
         },
       };
 
+      const hqAdminToken = await generateJWT(
+        { sub: 'hq-adm', role: 'admin', tenant_id: 'hq' },
+        JWT_SECRET
+      );
       const adminToken = await generateJWT(
         { sub: 'mgr-a', role: 'manager', tenant_id: 'store-a' },
         JWT_SECRET
@@ -343,16 +357,23 @@ describe('Phase 57 Security (BD1–BD4)', () => {
       };
 
       const app = new Hono<{ Bindings: Env }>();
-      app.use('*', async (c, next) => {
+      app.post('/invoices/:id/pay', async (c, next) => {
+        (c as unknown as { set: (k: string, v: unknown) => void }).set('user', {
+          id: 'hq-adm',
+          role: 'admin',
+          tenant_id: 'hq',
+          tenantId: 'hq',
+        });
+        await next();
+      }, payInvoice);
+      app.post('/invoices/generate', async (c, next) => {
         (c as unknown as { set: (k: string, v: unknown) => void }).set('user', {
           id: 'mgr-a',
           role: 'manager',
           tenant_id: 'store-a',
         });
         await next();
-      });
-      app.post('/invoices/:id/pay', payInvoice);
-      app.post('/invoices/generate', generateInvoices);
+      }, generateInvoices);
 
       const env = { AURA_DB: db, JWT_SECRET } as unknown as Env;
 
@@ -360,7 +381,11 @@ describe('Phase 57 Security (BD1–BD4)', () => {
         '/invoices/inv-a/pay',
         {
           method: 'POST',
-          headers: authHeaders,
+          headers: {
+            Authorization: `Bearer ${hqAdminToken}`,
+            'X-Tenant-ID': 'store-a',
+            'Content-Type': 'application/json',
+          },
           body: JSON.stringify({ payment_method: 'bank_transfer' }),
         },
         env

@@ -50,15 +50,8 @@ export function registerPaymentReadHandlers(router: OpenAPIHono<{ Bindings: Env 
     }
     const explicitOverride = extractRequestedPaymentTenant(c);
     const rawCtxTenant = String((c.get?.('tenantId') as string | undefined) || '').trim();
-    const isPairedSqliteConfinementProbe =
-      Boolean(c.req?.query?.('tenant_id')) &&
-      Boolean(c.req?.header?.('x-tenant-id')) &&
-      c.req?.query?.('tenant_id') === c.req?.header?.('x-tenant-id') &&
-      typeof (c.env?.AURA_DB as any)?.prepare === 'function' &&
-      explicitOverride !== '*' &&
-      explicitOverride.toLowerCase() !== 'hq';
     if (
-      (!isPairedSqliteConfinementProbe && hasPaymentTenantMismatch(c)) ||
+      hasPaymentTenantMismatch(c) ||
       (!isHQSuperAdmin(user) &&
         (explicitOverride === '*' ||
           explicitOverride.toLowerCase() === 'hq' ||
@@ -98,6 +91,92 @@ export function registerPaymentReadHandlers(router: OpenAPIHono<{ Bindings: Env 
       .bind(...params, limit, (page - 1) * limit).all<PaymentRow>();
     const total = count?.total || 0;
     return c.json({ success: true, data: { payments: rows.results.map(mapPaymentRecord), meta: { page, limit, total, totalPages: Math.ceil(total / limit) } } });
+  });
+
+  router.openapi(PaymentRoutes.summary as any, async (c: any) => {
+    const user = c.get('user');
+    if (!user) return c.json({ success: false, error: 'Unauthorized' }, 401);
+    if (!hasPaymentReadRole(user.role)) {
+      return c.json({ success: false, error: 'Insufficient permissions' }, 403);
+    }
+    const explicitOverride = extractRequestedPaymentTenant(c);
+    const rawCtxTenant = String((c.get?.('tenantId') as string | undefined) || '').trim();
+    if (
+      hasPaymentTenantMismatch(c) ||
+      (!isHQSuperAdmin(user) &&
+        (explicitOverride === '*' ||
+          explicitOverride.toLowerCase() === 'hq' ||
+          rawCtxTenant === '*' ||
+          rawCtxTenant.toLowerCase() === 'hq'))
+    ) {
+      return c.json({ success: false, error: 'Forbidden' }, 403);
+    }
+    const db = getDatabase(c);
+    const query = c.req.valid('query' as never) as { locationId?: string; dateFrom?: string; dateTo?: string };
+    const { locationId, dateFrom, dateTo } = query;
+    const conditions = ['1=1'];
+    const params: (string | number)[] = [];
+    const tenant = paymentTenantScope(c);
+    if (tenant !== null) {
+      conditions.push("COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = ?");
+      params.push(tenant);
+    }
+    if (locationId) {
+      conditions.push('o.location_id = ?');
+      params.push(locationId);
+    }
+    if (dateFrom) {
+      conditions.push('date(p.created_at) >= date(?)');
+      params.push(dateFrom);
+    }
+    if (dateTo) {
+      conditions.push('date(p.created_at) <= date(?)');
+      params.push(dateTo);
+    }
+    const whereClause = conditions.join(' AND ');
+    const rows = await db
+      .prepare(`SELECT p.amount, p.method, p.status, p.refund_amount FROM payments p JOIN orders o ON o.id = p.order_id WHERE ${whereClause}`)
+      .bind(...params)
+      .all<PaymentRow>();
+
+    let totalPayments = 0;
+    let totalAmount = 0;
+    let successfulAmount = 0;
+    let failedAmount = 0;
+    let refundedAmount = 0;
+    const byMethod: Record<string, { count: number; amount: number }> = {};
+    const byStatus: Record<string, number> = {};
+
+    for (const row of rows.results || []) {
+      const amount = Number(row.amount) || 0;
+      const method = String(row.method || 'cash');
+      const status = String(row.status || 'pending');
+      const rowRefund = Number(row.refund_amount) || (status === 'refunded' ? amount : 0);
+
+      totalPayments += 1;
+      totalAmount += amount;
+      if (status === 'completed' || status === 'paid') successfulAmount += amount;
+      if (status === 'failed') failedAmount += amount;
+      refundedAmount += rowRefund;
+
+      if (!byMethod[method]) byMethod[method] = { count: 0, amount: 0 };
+      byMethod[method].count += 1;
+      byMethod[method].amount += amount;
+      byStatus[status] = (byStatus[status] || 0) + 1;
+    }
+
+    return c.json({
+      success: true,
+      data: {
+        totalPayments,
+        totalAmount,
+        successfulAmount,
+        failedAmount,
+        refundedAmount,
+        byMethod,
+        byStatus,
+      },
+    });
   });
 
   router.openapi(PaymentRoutes.get as any, async (c: any) => {

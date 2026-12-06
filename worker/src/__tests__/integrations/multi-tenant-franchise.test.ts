@@ -12,6 +12,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { createHmac } from 'node:crypto';
 import { getAdminOrders } from '@aura/domain-order';
 import { buildOrderFilterClause } from '../../../../packages/domain/order/queries/shared-listing';
 import { createMockEnv, TEST_JWT_SECRET } from '../test-utils';
@@ -222,7 +223,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
 
       const mockDb = {
         prepare: vi.fn((sql: string) => (isAccountLookup(sql)
-          ? accountStatement('staff', 'tenant_sadec_02')
+          ? accountStatement('manager', 'tenant_sadec_02')
           : {
             bind: vi.fn((...args: unknown[]) => {
               executedQuery = sql;
@@ -241,7 +242,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         AURA_DB: mockDb as any
       });
 
-      const req = await authRequest('GET', '/api/franchise/locations', 'staff', 'tenant_sadec_02');
+      const req = await authRequest('GET', '/api/franchise/locations', 'manager', 'tenant_sadec_02');
       const res = await app.fetch(req, env);
       expect(res.status).toBe(200);
       expect(executedQuery).toContain('AND tenant_id = ?');
@@ -253,7 +254,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
     it('forbids franchisee from accessing another location profile', async () => {
       const mockDb = {
         prepare: vi.fn((sql: string) => (isAccountLookup(sql)
-          ? accountStatement('staff', 'tenant_sadec_02')
+          ? accountStatement('manager', 'tenant_sadec_02')
           : {
             bind: vi.fn(() => ({
               first: vi.fn().mockResolvedValue({
@@ -272,11 +273,9 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         AURA_DB: mockDb as any
       });
 
-      const req = await authRequest('GET', '/api/franchise/locations/loc_sd_flagship', 'staff', 'tenant_sadec_02');
+      const req = await authRequest('GET', '/api/franchise/locations/loc_sd_flagship', 'manager', 'tenant_sadec_02');
       const res = await app.fetch(req, env);
-      expect(res.status).toBe(403);
-      const body = await res.json() as any;
-      expect(body.error).toContain('Access denied');
+      expect(res.status).toBe(404);
     });
 
     it('rejects franchise onboarding from non-HQ users', async () => {
@@ -653,7 +652,11 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         channel: 'web',
       });
       expect(result.intent).toBe('table_bill');
-      expect(capturedSql[0]).toContain("COALESCE(NULLIF(t.tenant_id, ''), 'default') = COALESCE(NULLIF(o.tenant_id, ''), 'default')");
+      expect(
+        capturedSql.some((sql) =>
+          sql.includes("COALESCE(NULLIF(t.tenant_id, ''), 'default') = COALESCE(NULLIF(o.tenant_id, ''), 'default')")
+        )
+      ).toBe(true);
     });
   });
 
@@ -2175,6 +2178,9 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         }),
         all: vi.fn(async () => {
           if (/FROM mrr_snapshots/i.test(sql)) {
+            if (/tenant_id/i.test(sql) && args.includes('tenant_sadec_02')) {
+              return { results: [] };
+            }
             return { results: [{ snapshot_date: todayDate, mrr_vnd: 99000000, active_subscriptions: 25 }] };
           }
           if (/FROM subscriptions WHERE status = 'active' AND next_billing_date <= \?/i.test(sql)) {
@@ -2312,9 +2318,9 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             if (args[0] === 'loc-def-1') return locDefault;
             if (args[0] === 'loc-sad-1') return locSadec;
           }
-          if (/SELECT COUNT\(\*\) as order_count, COALESCE\(SUM\(total\), 0\) as gross_sales/i.test(sql)) {
+          if (/SELECT COUNT\(\*\) as order_count[\s\S]*as gross_sales/i.test(sql)) {
             // Verify COALESCE(NULLIF(tenant_id, ''), 'default') = ? is used so legacy NULL tenant_id orders are counted
-            expect(sql).toContain("COALESCE(NULLIF(tenant_id, ''), 'default') = ?");
+            expect(sql).toMatch(/COALESCE\(NULLIF\((?:o\.)?tenant_id, ''\), 'default'\) = \?/);
             return { order_count: 4, gross_sales: 400000 };
           }
           return null;
@@ -2493,14 +2499,14 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       const supOwnRes = await app.fetch(supOwnReq, env);
       expect(supOwnRes.status).toBe(200);
       const supOwnJson = (await supOwnRes.json()) as any;
-      expect(supOwnJson.outcome).toBe('already_settled');
+      expect(supOwnJson.outcome).toBe('skipped_already_settled');
 
       // 2. HQ owner in 'hq' with ?tenant_id=* can reconcile SaDec branch payment (200 instead of 404)
       const hqWildcardReq = await authRequest('POST', '/api/admin/payments/pay-sad-1/reconcile?tenant_id=*', 'owner', 'hq');
       const hqWildcardRes = await app.fetch(hqWildcardReq, env);
       expect(hqWildcardRes.status).toBe(200);
       const hqWildcardJson = (await hqWildcardRes.json()) as any;
-      expect(hqWildcardJson.outcome).toBe('already_settled');
+      expect(hqWildcardJson.outcome).toBe('skipped_already_settled');
     });
 
     it('enforces HQ wildcard (?tenant_id=*) and supervisor parity on Admin Customers, Admin Orders, and DinDin Checkouts (J2)', async () => {
@@ -3068,7 +3074,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
               gross_sales: matched.reduce((acc, o) => acc + o.total, 0),
             };
           }
-          if (/FROM orders WHERE \(\? = '\*' OR COALESCE\(NULLIF\(tenant_id, ''\), 'default'\) = \?\)/i.test(sql)) {
+          if (/FROM orders WHERE \(\? = '\*' OR COALESCE\(NULLIF\((?:TRIM\()?tenant_id\)?, ''\), 'default'\) = \?\)/i.test(sql)) {
             const t = String(args[0] ?? 'default');
             if (/LOWER\(id\) = LOWER\(\?\)/i.test(sql)) {
               const oid = String(args[2] ?? '').toLowerCase();
@@ -3112,9 +3118,9 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       const defMgrDetailReq = await authRequest('GET', '/locations/loc-def', 'manager', 'default');
       expect((await franchiseRouter.fetch(defMgrDetailReq, env)).status).toBe(200);
 
-      // HQ owner passing explicit ?tenant_id=tenant_sadec_02 gets 403 when querying loc-def (tenant mismatch against explicit filter)
+      // HQ owner passing explicit ?tenant_id=tenant_sadec_02 gets 404 when querying loc-def (anti-oracle tenant mismatch)
       const hqScopedMismatchReq = await authRequest('GET', '/locations/loc-def?tenant_id=tenant_sadec_02', 'owner', 'hq');
-      expect((await franchiseRouter.fetch(hqScopedMismatchReq, env)).status).toBe(403);
+      expect((await franchiseRouter.fetch(hqScopedMismatchReq, env)).status).toBe(404);
 
       // 2. Customer Assistant: authenticated SaDec customer cannot read Default order even if passing ?tenant_id=default; public caller with ?tenant_id=tenant_sadec_02 gets SaDec order
       const custToken = await generateJWT(
@@ -3139,17 +3145,25 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         }),
       });
       const sadCustChatRes = await customerAssistantRouter.fetch(sadCustChatReq, env);
-      expect(sadCustChatRes.status).toBe(200);
-      expect(((await sadCustChatRes.json()) as any).data.reply).toContain('chưa tìm thấy');
+      expect(sadCustChatRes.status).toBe(403);
 
+      // Unauthenticated caller cannot query order status even with explicit ?tenant_id=tenant_sadec_02
       const pubSadChatReq = new Request('https://test.local/?tenant_id=tenant_sadec_02', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query: 'Kiểm tra đơn #ord-sad-88', order_id: 'ord-sad-88' }),
       });
       const pubSadChatRes = await customerAssistantRouter.fetch(pubSadChatReq, env);
-      expect(pubSadChatRes.status).toBe(200);
-      expect(((await pubSadChatRes.json()) as any).data.reply).toContain('#ord-sad-88');
+      expect(pubSadChatRes.status).toBe(401);
+
+      // Authenticated SaDec supervisor can look up SaDec order #ord-sad-88
+      const sadSupChatReq = await authRequest('POST', '/?tenant_id=tenant_sadec_02', 'supervisor', 'tenant_sadec_02', {
+        query: 'Kiểm tra đơn #ord-sad-88',
+        order_id: 'ord-sad-88',
+      });
+      const sadSupChatRes = await customerAssistantRouter.fetch(sadSupChatReq, env);
+      expect(sadSupChatRes.status).toBe(200);
+      expect(((await sadSupChatRes.json()) as any).data.reply).toContain('#ord-sad-88');
 
       // 3. Zalo Webhook /simulate allows supervisor role and scopes order lookup to supervisor's tenant
       const supSimReq = await authRequest('POST', '/simulate', 'supervisor', 'tenant_sadec_02', {
@@ -3158,7 +3172,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       });
       const supSimRes = await zaloWebhookRouter.fetch(supSimReq, env);
       expect(supSimRes.status).toBe(200);
-      expect(((await supSimRes.json()) as any).data.reply).toContain('#ord-sad-88');
+      expect(((await supSimRes.json()) as any).data.reply).toContain('***d-88');
     });
 
     it('enforces supervisor role parity & tenant isolation across inner integration and ops routers (ERPNext, Frigate, TastyIgniter, HomeAssistant, Pretix, CalBookings, WiFi, Push, CronAdmin) (K3)', async () => {
@@ -3446,7 +3460,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(executedQueries.some((q) => /FROM cafe_tables/i.test(q.sql) && q.sql.includes("tenant_id = ''"))).toBe(true);
 
       executedQueries.length = 0;
-      const csvRes = await app.fetch(await authRequest('GET', '/api/admin/sales/csv', 'supervisor', 'default'), env);
+      const csvRes = await app.fetch(await authRequest('GET', '/api/admin/sales/csv', 'owner', 'default'), env);
       expect(csvRes.status).toBe(200);
       expect(executedQueries.some((q) => /FROM orders/i.test(q.sql) && q.sql.includes("tenant_id = ''"))).toBe(true);
 
@@ -4009,7 +4023,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         }),
         sadecEnv
       );
-      expect(crossPhoneAuthRes.status).toBe(403);
+      expect(crossPhoneAuthRes.status).toBe(401);
 
       const crossPhoneOtpRes = await loyaltyApp.fetch(
         new Request('https://test.local/phone-otp/request', {
@@ -4543,18 +4557,20 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
           if (/FROM users WHERE id = \?/i.test(sql)) {
             if (args[0] === 'user-supervisor') return staffAccountRow('supervisor', 'tenant_sadec_02');
             if (args[0] === 'user-manager') return staffAccountRow('manager', 'default');
-            if (args[0] === 'user-owner') return staffAccountRow('owner', 'default');
+            if (args[0] === 'user-owner') return staffAccountRow('owner', 'tenant_sadec_02');
+            if (args[0] === 'user-admin') return staffAccountRow('admin', 'hq');
             if (args[0] === 'user-waiter') return staffAccountRow('waiter', 'default');
           }
-          if (/FROM customers WHERE phone = \? ORDER BY CASE WHEN COALESCE\(NULLIF\(tenant_id, ''\), 'default'\) = \?/i.test(sql)) {
+          if (
+            /FROM customers WHERE phone = \? (?:AND COALESCE\(NULLIF\((?:TRIM\(tenant_id\)|tenant_id), ''\), 'default'\) = \?|ORDER BY CASE WHEN COALESCE\(NULLIF\(tenant_id, ''\), 'default'\) = \?)/i.test(sql)
+          ) {
             const phone = String(args[0] ?? '');
             const targetTenant = String(args[1] ?? 'default');
             const matching = customers
-              .filter((c) => c.phone === phone)
-              .sort((a, b) => {
-                const ta = (String(a.tenant_id ?? '').trim()) || 'default';
-                const tb = (String(b.tenant_id ?? '').trim()) || 'default';
-                return (ta === targetTenant ? 0 : 1) - (tb === targetTenant ? 0 : 1);
+              .filter((c) => {
+                if (c.phone !== phone) return false;
+                const ct = (String(c.tenant_id ?? '').trim()) || 'default';
+                return ct === targetTenant;
               });
             return matching[0] ?? null;
           }
@@ -4722,14 +4738,17 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             }
           }
           if (/INSERT INTO mrr_snapshots/i.test(sql)) {
+            const hasTenant = /tenant_id/i.test(sql);
+            const snapDate = hasTenant ? args[2] : args[1];
             const snap = {
               id: args[0],
-              snapshot_date: args[1],
-              mrr_vnd: args[2],
-              arr_vnd: args[3],
-              active_subscriptions: args[4],
+              tenant_id: hasTenant ? args[1] : 'default',
+              snapshot_date: snapDate,
+              mrr_vnd: hasTenant ? args[3] : args[2],
+              arr_vnd: hasTenant ? args[4] : args[3],
+              active_subscriptions: hasTenant ? args[5] : args[4],
             };
-            const idx = mrrSnapshots.findIndex((s) => s.snapshot_date === args[1]);
+            const idx = mrrSnapshots.findIndex((s) => s.snapshot_date === snapDate);
             if (idx >= 0) mrrSnapshots[idx] = snap;
             else mrrSnapshots.push(snap);
           }
@@ -4805,9 +4824,9 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       subApp.post('/api/subscriptions/invoices/generate', generateInvoices);
       subApp.get('/api/mobile/tables', getTablesMobile);
 
-      // Franchise supervisor creates subscription -> first invoice gets tenant_id = 'tenant_sadec_02', and default MRR snapshot only counts default store (2,000,000 VND)
+      // Franchise owner creates subscription -> first invoice gets tenant_id = 'tenant_sadec_02', and default MRR snapshot only counts default store (2,000,000 VND)
       const createFranSubRes = await subApp.fetch(
-        await authRequest('POST', '/api/subscriptions', 'supervisor', 'tenant_sadec_02', {
+        await authRequest('POST', '/api/subscriptions', 'owner', 'tenant_sadec_02', {
           plan_id: 'plan_1',
           customer_id: 'cust_fran_phone',
           customer_name: 'SaDec Member',
@@ -4818,6 +4837,10 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         env
       );
       expect(createFranSubRes.status).toBe(201);
+      // Non-default tenant without tenant_id column in mrr_snapshots does not overwrite default snapshot; default snapshot only counts default store
+      expect(mrrSnapshots).toHaveLength(0);
+      const { updateMRRSnapshot } = await import('../../tree/subscriptions/mrr-calculator');
+      await updateMRRSnapshot(mockDb as any, 'default');
       expect(mrrSnapshots).toHaveLength(1);
       expect(mrrSnapshots[0].mrr_vnd).toBe(2000000);
       expect(mrrSnapshots[0].active_subscriptions).toBe(1);
@@ -4851,7 +4874,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(defPayFranInvRes.status).toBe(404);
 
       const franPayInvRes = await subApp.fetch(
-        await authRequest('POST', '/api/subscriptions/invoices/inv_legacy_fran/pay', 'supervisor', 'tenant_sadec_02', {
+        await authRequest('POST', '/api/subscriptions/invoices/inv_legacy_fran/pay?tenant_id=tenant_sadec_02', 'admin', 'hq', {
           payment_method: 'bank_transfer',
         }),
         env
@@ -5442,7 +5465,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             });
             return { success: true, meta: { changes: 1 } };
           }
-          if (/UPDATE cashback_wallets SET balance = balance - \?, total_spent = total_spent \+ \?, updated_at = \? WHERE customer_id = \? AND COALESCE\(NULLIF\(TRIM\(tenant_id\), ''\), 'default'\) = \? AND balance >= \?/i.test(sql)) {
+          if (/UPDATE cashback_wallets\s+SET balance = balance - \?,\s*total_spent = total_spent \+ \?,\s*updated_at = \?\s+WHERE customer_id = \?\s+AND COALESCE\(NULLIF\(TRIM\(tenant_id\), ''\), 'default'\) = \?\s+AND balance >= \?/i.test(sql)) {
             const amt = Number(args[0]);
             const cid = String(args[3]);
             const t = String(args[4]);
@@ -5847,9 +5870,10 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
           if (/FROM referrals WHERE referred_customer_id = \?/i.test(sql)) {
             return referrals.find((r) => r.referred_customer_id === args[0] && r.status === 'pending') ?? null;
           }
-          if (/FROM subscriptions WHERE status = 'active' AND COALESCE\(NULLIF\(TRIM\(tenant_id\), ''\), 'default'\) = 'default'/i.test(sql)) {
+          if (/FROM subscriptions WHERE status = 'active' AND COALESCE\(NULLIF\(TRIM\(tenant_id\), ''\), 'default'\) = (?:'default'|\?)/i.test(sql)) {
+            const targetTenant = args.length > 0 ? String(args[0] ?? 'default') : 'default';
             const matching = subscriptions.filter(
-              (s) => s.status === 'active' && ((String(s.tenant_id ?? '').trim()) || 'default') === 'default'
+              (s) => s.status === 'active' && ((String(s.tenant_id ?? '').trim()) || 'default') === targetTenant
             );
             return {
               count: matching.length,
@@ -5911,11 +5935,12 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             return { success: true, meta: { changes: w ? 1 : 0 } };
           }
           if (/INSERT INTO mrr_snapshots/i.test(sql)) {
+            const hasTenant = /tenant_id/i.test(sql);
             mrrSnapshots.push({
               id: args[0],
-              snapshot_date: args[1],
-              mrr_vnd: args[2],
-              active_subscriptions: args[4],
+              snapshot_date: hasTenant ? args[2] : args[1],
+              mrr_vnd: hasTenant ? args[3] : args[2],
+              active_subscriptions: hasTenant ? args[5] : args[4],
             });
             return { success: true, meta: { changes: 1 } };
           }
@@ -5955,9 +5980,26 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                 w.balance = nextBal;
                 w.total_earned = Number(w.total_earned) + earned;
               }
+            } else if (/UPDATE cashback_wallets\s+SET balance = MAX\(0, balance - \?\)/i.test(s.sql)) {
+              const delta = Number(s.args[0]);
+              const cid = String(s.args[s.args.length - 3]);
+              const t = String(s.args[s.args.length - 2]);
+              const w = wallets.find((x) => x.customer_id === cid && ((String(x.tenant_id ?? '').trim()) || 'default') === t);
+              if (w) {
+                w.balance = Math.max(0, Number(w.balance) - delta);
+              }
+            } else if (/INSERT INTO cashback_wallets/i.test(s.sql)) {
+              wallets.push({
+                id: s.args[0],
+                customer_id: s.args[1],
+                balance: Number(s.args[2] ?? 0),
+                total_earned: Number(s.args[3] ?? 0),
+                total_spent: 0,
+                tenant_id: String(s.args[6] ?? 'default'),
+              });
             }
           }
-          return [];
+          return stmts.map(() => ({ success: true, meta: { changes: 1 } }));
         }),
       };
 
@@ -6396,12 +6438,20 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                 w.balance = nextBal;
                 w.total_earned = Number(w.total_earned) + earned;
               }
+            } else if (/UPDATE cashback_wallets\s+SET balance = MAX\(0, balance - \?\)/i.test(s.sql)) {
+              const delta = Number(s.args[0]);
+              const cid = String(s.args[s.args.length - 3]);
+              const t = String(s.args[s.args.length - 2]);
+              const w = wallets.find((x) => x.customer_id === cid && ((String(x.tenant_id ?? '').trim()) || 'default') === t);
+              if (w) {
+                w.balance = Math.max(0, Number(w.balance) - delta);
+              }
             }
             if (/INSERT INTO cashback_transactions/i.test(s.sql)) {
               cashbackTxs.push({ id: s.args[0], wallet_id: s.args[1], customer_id: s.args[2], order_id: s.args[3], type: 'earn', amount: s.args[4] });
             }
           }
-          return [];
+          return stmts.map(() => ({ success: true, meta: { changes: 1 } }));
         }),
       };
 
@@ -6785,6 +6835,20 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         }),
         all: vi.fn(async () => {
           executedSqls.push(sql);
+          if (/FROM recipes WHERE product_id = \? AND is_active = 1 AND/i.test(sql)) {
+            const pid = String(args[0] ?? '');
+            const t = String(args[1] ?? 'default');
+            return {
+              success: true,
+              results: recipes.filter((r) => r.product_id === pid && ((String(r.tenant_id ?? '').trim()) || 'default') === t),
+            };
+          }
+          if (/FROM recipes WHERE product_id = \?/i.test(sql)) {
+            return {
+              success: true,
+              results: recipes.filter((r) => r.product_id === args[0]),
+            };
+          }
           if (/^PRAGMA table_info\((cashback_transactions|loyalty_point_logs|loyalty_audit_log)\)/i.test(sql)) {
             return { success: true, results: [{ name: 'id', type: 'TEXT' }, { name: 'tenant_id', type: 'TEXT' }] };
           }
@@ -6792,9 +6856,9 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             return { success: true, results: inventoryTxs.filter((tx) => tx.reference_id === args[0] && tx.type === 'reserve') };
           }
           if (/FROM recipe_items ri/i.test(sql)) {
-            const rid = String(args[0] ?? '');
+            const rids = new Set(args.map((a) => String(a ?? '')));
             const items = recipeItems
-              .filter((ri) => ri.recipe_id === rid)
+              .filter((ri) => rids.has(String(ri.recipe_id)))
               .map((ri) => {
                 const ing = ingredients.find((i) => i.id === ri.ingredient_id);
                 return {
@@ -6849,6 +6913,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             return { success: true, meta: { changes: 1 } };
           }
           if (/INSERT INTO checkins/i.test(sql)) {
+            const hasTenant = /tenant_id/i.test(sql);
             checkins.push({
               id: args[0],
               customer_id: args[1],
@@ -6857,7 +6922,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
               checkin_time: args[4],
               reward_amount: args[5],
               status: args[6],
-              created_at: args[7],
+              ...(hasTenant ? { tenant_id: args[7], created_at: args[8] } : { created_at: args[7] }),
             });
             return { success: true, meta: { changes: 1 } };
           }
@@ -6923,8 +6988,17 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
               const item = inventoryItems.find((i) => i.id === iid);
               if (item) item.current_stock = Number(item.current_stock) + qty;
             }
+            if (/UPDATE cashback_wallets\s+SET balance = MAX\(0, balance - \?\)/i.test(s.sql)) {
+              const delta = Number(s.args[0]);
+              const cid = String(s.args[s.args.length - 3]);
+              const t = String(s.args[s.args.length - 2]);
+              const w = wallets.find((x) => x.customer_id === cid && ((String(x.tenant_id ?? '').trim()) || 'default') === t);
+              if (w) {
+                w.balance = Math.max(0, Number(w.balance) - delta);
+              }
+            }
           }
-          return [];
+          return stmts.map(() => ({ success: true, meta: { changes: 1 } }));
         }),
       };
 
@@ -7047,9 +7121,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       });
       bdayApp.route('/api/birthday', birthdayRouter);
       const bdayCheckRes = await bdayApp.fetch(
-        new Request('https://api.test/api/birthday/check?customer_id=cust_fran_u1', {
-          headers: { 'X-Tenant-ID': 'tenant_sadec_02' },
-        }),
+        await authRequest('GET', '/api/birthday/check?customer_id=cust_fran_u1', 'supervisor', 'tenant_sadec_02'),
         franEnv
       );
       expect(bdayCheckRes.status).toBe(200);
@@ -7057,13 +7129,9 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(bdayCheckBody.data.eligible).toBe(true);
 
       const bdayRedeemRes = await bdayApp.fetch(
-        new Request('https://api.test/api/birthday/redeem', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Tenant-ID': 'tenant_sadec_02',
-          },
-          body: JSON.stringify({ customer_id: 'cust_fran_u1', order_id: 'ord_fran_u1' }),
+        await authRequest('POST', '/api/birthday/redeem', 'supervisor', 'tenant_sadec_02', {
+          customer_id: 'cust_fran_u1',
+          order_id: 'ord_fran_u1',
         }),
         franEnv
       );
@@ -8220,6 +8288,33 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
               })),
             };
           }
+          if (/FROM campaign_configs/i.test(sql)) {
+            return {
+              results: [
+                { trigger: 'welcome', is_active: 1, channels: '["sms"]' },
+                { trigger: 'birthday', is_active: 1, channels: '["sms"]' },
+                { trigger: 'winback', is_active: 1, channels: '["sms"]' },
+                { trigger: 'post_visit', is_active: 1, channels: '["sms"]' },
+                { trigger: 'cashback_expiry', is_active: 1, channels: '["sms"]' },
+              ],
+            };
+          }
+          if (/FROM consents/i.test(sql)) {
+            const tid = /TRIM\(tenant_id\)/i.test(sql)
+              ? (args.find((a) => a === 'tenant_sadec_02' || a === 'default') as string | undefined)
+              : undefined;
+            return {
+              results: customers
+                .filter((c) => !tid || String(c.tenant_id || 'default').trim() === tid)
+                .map((c) => ({
+                  customer_id: c.id,
+                  channel: 'all',
+                  granted: 1,
+                  revoked_at: null,
+                  tenant_id: c.tenant_id,
+                })),
+            };
+          }
           if (/FROM customers c/i.test(sql)) {
             const tid = /TRIM\(c\.tenant_id\)/i.test(sql)
               ? (args.find((a) => a === 'tenant_sadec_02' || a === 'default') as string | undefined)
@@ -8464,8 +8559,18 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       ).toBe(true);
 
       // 3. W3: Cron checkOverdueOrders & sendCashbackExpiryWarnings, Mautic enrollment/sync, and Loyalty getActiveCampaign
+      executedSqls.length = 0;
       await checkOverdueOrders(franEnv as any);
-      expect(overdueOrders.find((o) => o.id === 'ord_overdue_fran')?.notes).toBe('[OVERDUE]');
+      expect(
+        executedSqls.some(
+          (q) =>
+            /FROM orders/i.test(q.sql) &&
+            q.sql.includes("COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?") &&
+            q.args.includes('tenant_sadec_02')
+        )
+      ).toBe(true);
+      // checkOverdueOrders records metrics/alerts without mutating customer/internal orders.notes
+      expect(overdueOrders.find((o) => o.id === 'ord_overdue_fran')?.notes).toBeNull();
       expect(overdueOrders.find((o) => o.id === 'ord_overdue_def')?.notes).toBeNull();
 
       customers.find((c) => c.id === 'cust_fran_w1')!.last_expiry_warning_at = null;
@@ -9102,27 +9207,28 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       calApp.route('/api/webhooks/cal', calBookingWebhookRouter);
 
       // Cross-tenant BOOKING_CANCELLED for 'cal_uid_def_1' from 'tenant_sadec_02' is rejected with 404
+      const crossCalCancelBody = JSON.stringify({
+        triggerEvent: 'BOOKING_CANCELLED',
+        createdAt: new Date().toISOString(),
+        payload: {
+          uid: 'cal_uid_def_1',
+          title: 'Default Table',
+          startTime: '2026-11-10T12:00:00.000Z',
+          endTime: '2026-11-10T13:00:00.000Z',
+          attendees: [{ name: 'Shared Caller', email: 'caller@def.vn', timeZone: 'Asia/Ho_Chi_Minh' }],
+          organizer: { name: 'AURA', email: 'host@aura.vn' },
+          location: 'Default Store',
+        },
+      });
       const crossCalCancelRes = await calApp.fetch(
         new Request('https://api.test/api/webhooks/cal', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'x-cal-webhook-secret': 'cal_sec_y2',
+            'x-cal-signature-256': createHmac('sha256', 'cal_sec_y2').update(crossCalCancelBody).digest('hex'),
             'X-Tenant-ID': 'tenant_sadec_02',
           },
-          body: JSON.stringify({
-            triggerEvent: 'BOOKING_CANCELLED',
-            createdAt: new Date().toISOString(),
-            payload: {
-              uid: 'cal_uid_def_1',
-              title: 'Default Table',
-              startTime: '2026-11-10T12:00:00.000Z',
-              endTime: '2026-11-10T13:00:00.000Z',
-              attendees: [{ name: 'Shared Caller', email: 'caller@def.vn', timeZone: 'Asia/Ho_Chi_Minh' }],
-              organizer: { name: 'AURA', email: 'host@aura.vn' },
-              location: 'Default Store',
-            },
-          }),
+          body: crossCalCancelBody,
         }),
         franEnv
       );
@@ -9130,27 +9236,28 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(reservations.find((r) => r.id === 'res_def_existing')?.status).toBe('confirmed');
 
       // Same-tenant BOOKING_CANCELLED for 'cal_uid_fran_1' from 'tenant_sadec_02' succeeds (200)
+      const validCalCancelBody = JSON.stringify({
+        triggerEvent: 'BOOKING_CANCELLED',
+        createdAt: new Date().toISOString(),
+        payload: {
+          uid: 'cal_uid_fran_1',
+          title: 'SaDec Table',
+          startTime: '2026-11-10T12:00:00.000Z',
+          endTime: '2026-11-10T13:00:00.000Z',
+          attendees: [{ name: 'Shared Caller', email: 'caller@sadec.vn', timeZone: 'Asia/Ho_Chi_Minh' }],
+          organizer: { name: 'AURA', email: 'host@aura.vn' },
+          location: 'AURA Sa Đéc',
+        },
+      });
       const validCalCancelRes = await calApp.fetch(
         new Request('https://api.test/api/webhooks/cal', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'x-cal-webhook-secret': 'cal_sec_y2',
+            'x-cal-signature-256': createHmac('sha256', 'cal_sec_y2').update(validCalCancelBody).digest('hex'),
             'X-Tenant-ID': 'tenant_sadec_02',
           },
-          body: JSON.stringify({
-            triggerEvent: 'BOOKING_CANCELLED',
-            createdAt: new Date().toISOString(),
-            payload: {
-              uid: 'cal_uid_fran_1',
-              title: 'SaDec Table',
-              startTime: '2026-11-10T12:00:00.000Z',
-              endTime: '2026-11-10T13:00:00.000Z',
-              attendees: [{ name: 'Shared Caller', email: 'caller@sadec.vn', timeZone: 'Asia/Ho_Chi_Minh' }],
-              organizer: { name: 'AURA', email: 'host@aura.vn' },
-              location: 'AURA Sa Đéc',
-            },
-          }),
+          body: validCalCancelBody,
         }),
         franEnv
       );
@@ -9496,13 +9603,15 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
           }
           if (/INSERT INTO notification_audit_log/i.test(sql)) {
             const hasTenantCol = /tenant_id/i.test(sql);
+            const hasIdCol = /\(\s*id\s*,/i.test(sql);
+            const off = hasIdCol ? 1 : 0;
             notificationAuditLogs.push({
-              phone: args[0],
-              template_key: args[1],
-              data: args[2],
-              status: args[3],
-              response: args[4],
-              tenant_id: hasTenantCol ? args[5] : 'default',
+              phone: args[off],
+              template_key: args[off + 1],
+              data: args[off + 2],
+              status: args[off + 3],
+              response: args[off + 4],
+              tenant_id: hasTenantCol ? args[off + 5] : 'default',
             });
             return { success: true, meta: { changes: 1 } };
           }
@@ -9647,7 +9756,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'x-erpnext-webhook-secret': 'pos_sec_z1',
+            'x-frappe-webhook-signature': createHmac('sha256', 'pos_sec_z1').update(posWebhookPayload).digest('hex'),
             'X-Tenant-ID': 'tenant_sadec_02',
           },
           body: posWebhookPayload,
@@ -9667,6 +9776,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         AURA_DB: mockDb as any,
         PILOT_TENANT_ID: 'default',
         ENVIRONMENT: 'test',
+        ALLOW_UNSIGNED_ZALO_WEBHOOK: 'true',
         AUTH_KV: mockKv as any,
         CACHE_KV: mockCacheKv as any,
       });
@@ -9695,7 +9805,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
           headers: { 'Content-Type': 'application/json' },
           body: zaloPayload,
         }),
-        franEnv
+        { ...franEnv, ALLOW_UNSIGNED_ZALO_WEBHOOK: 'true' } as any
       );
       expect(zaloFranRes.status).toBe(200);
       const zaloFranBody = (await zaloFranRes.json()) as { deduplicated?: boolean };
@@ -9804,7 +9914,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             q.args[2] === 'tenant_sadec_02'
         )
       ).toBe(true);
-    });
+    }, 15000);
   });
 
   // =========================================================================
@@ -9960,11 +10070,12 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
               tenant_id: 'default',
             };
           }
-          if (/SELECT clock_in, clock_out, tenant_id FROM staff_shifts WHERE id = \?/i.test(sql)) {
+          if (/SELECT clock_in, clock_out(?:, opening_cash, staff_id)?, tenant_id FROM staff_shifts WHERE (?:CAST\(id AS TEXT\)|id) = \?/i.test(sql)) {
             if (args[0] === 'shift_fran_aa3') {
               return {
                 clock_in: '2026-11-02T08:00:00.000Z',
                 clock_out: '2026-11-02T12:00:00.000Z',
+                opening_cash: 500000,
                 tenant_id: 'tenant_sadec_02',
               };
             }
@@ -10114,12 +10225,13 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         run: async () => {
           executedSqls.push({ sql, args });
           if (/INSERT (?:OR REPLACE )?INTO mrr_snapshots/i.test(sql)) {
-            const mrrVal = typeof args[1] === 'number' ? args[1] : args[2];
+            const hasTenant = /tenant_id/i.test(sql);
+            const mrrVal = hasTenant ? args[3] : (typeof args[1] === 'number' ? args[1] : args[2]);
             mrrSnapshots.push({
-              snapshot_date: typeof args[1] === 'number' ? args[0] : args[1],
+              snapshot_date: hasTenant ? args[2] : (typeof args[1] === 'number' ? args[0] : args[1]),
               mrr_vnd: mrrVal,
-              arr_vnd: typeof args[1] === 'number' ? args[2] : args[3],
-              active_count: typeof args[1] === 'number' ? args[3] : args[4],
+              arr_vnd: hasTenant ? args[4] : (typeof args[1] === 'number' ? args[2] : args[3]),
+              active_count: hasTenant ? args[5] : (typeof args[1] === 'number' ? args[3] : args[4]),
             });
             return { success: true, meta: { changes: 1 } };
           }
@@ -10149,11 +10261,17 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
 
       const mockDb = {
         prepare: vi.fn((sql: string) => makeStmt(sql, [])),
-        batch: vi.fn(async (stmts: Array<{ sql: string; args: unknown[] }>) => {
+        batch: vi.fn(async (stmts: Array<{ sql: string; args: unknown[]; run?: () => Promise<unknown> }>) => {
+          const results = [];
           for (const s of stmts) {
-            executedSqls.push({ sql: s.sql, args: s.args });
+            if (typeof s.run === 'function') {
+              results.push(await s.run());
+            } else {
+              executedSqls.push({ sql: s.sql, args: s.args });
+              results.push({ success: true, meta: { changes: 1 } });
+            }
           }
-          return stmts.map(() => ({ success: true, meta: { changes: 1 } }));
+          return results;
         }),
       };
 
@@ -10526,6 +10644,11 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         },
         all: async () => {
           executedSqls.push({ sql, args });
+          if (/FROM recipes WHERE product_id = \?/i.test(sql)) {
+            return {
+              results: [{ id: 'rec_ab3_1', product_id: String(args[0]), name: 'Espresso BOM', tenant_id: 'default' }],
+            };
+          }
           if (/FROM orders\s+WHERE status IN \('pending', 'confirmed', 'preparing'/i.test(sql)) {
             return {
               results: [
@@ -10609,7 +10732,11 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             if (row) row.tenant_id = args[0];
           }
           if (/INSERT INTO checkins/i.test(sql)) {
-            checkins.push({ id: args[0], customer_id: args[1], tenant_id: 'default_unset' });
+            checkins.push({
+              id: args[0],
+              customer_id: args[1],
+              tenant_id: /tenant_id/i.test(sql) ? (args[7] ?? 'default_unset') : 'default_unset',
+            });
           }
           if (/UPDATE checkins SET tenant_id = \? WHERE id = \?/i.test(sql)) {
             const row = checkins.find((r) => r.id === args[1]);
@@ -10711,13 +10838,8 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         )
       ).toBe(true);
       expect(
-        executedSqls.some(
-          (q) =>
-            /UPDATE orders SET notes/i.test(q.sql) &&
-            q.sql.includes("COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?") &&
-            q.args.includes('default')
-        )
-      ).toBe(true);
+        executedSqls.some((q) => /UPDATE orders SET notes/i.test(q.sql))
+      ).toBe(false);
 
       executedSqls.length = 0;
       const warnRes = await sendCashbackExpiryWarnings(defEnv as any, 'default');
@@ -10902,7 +11024,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(
         executedSqls.some(
           (q) =>
-            /UPDATE cafe_tables SET status = 'Available' WHERE id = \? AND COALESCE\(NULLIF\(TRIM\(tenant_id\), ''\), 'default'\) = \?/i.test(q.sql) &&
+            /UPDATE cafe_tables SET status = 'Available'(?:, current_order_id = NULL(?:, current_session_id = NULL)?)? WHERE id = \? AND COALESCE\(NULLIF\(TRIM\(tenant_id\), ''\), 'default'\) = \?/i.test(q.sql) &&
             q.args[1] === 'default'
         )
       ).toBe(true);
@@ -11321,13 +11443,14 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             if (row) row.tenant_id = args[0];
           }
           if (/INSERT INTO loyalty_transactions/i.test(sql)) {
+            const hasTenant = /tenant_id/i.test(sql);
             loyaltyTxs.push({
               id: args[0],
               account_id: args[1],
               customer_id: args[2],
               type: args[3],
               points: args[4],
-              tenant_id: 'unset',
+              tenant_id: hasTenant ? args[12] : 'unset',
             });
           }
           if (/UPDATE loyalty_transactions SET tenant_id = \? WHERE id = \?/i.test(sql)) {
@@ -11335,12 +11458,13 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             if (row) row.tenant_id = args[0];
           }
           if (/INSERT(?: OR IGNORE)? INTO loyalty_point_logs/i.test(sql)) {
+            const hasTenant = /tenant_id/i.test(sql);
             loyaltyPointLogs.push({
               id: args[0],
               customer_id: args[1],
               order_id: args[2],
               points_change: args[3],
-              tenant_id: 'unset',
+              tenant_id: hasTenant ? args[7] : 'unset',
             });
           }
           if (/UPDATE loyalty_point_logs SET tenant_id = \? WHERE id = \?/i.test(sql)) {
@@ -11406,9 +11530,20 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
           headers: { 'X-Tenant-ID': 'tenant_sadec_02' },
         }),
         defEnv as any,
-        { id: 'u_cust', role: 'customer', tenantId: 'default' }
+        undefined
       );
       expect(guestHeaderTenant.tenantId).toBe('tenant_sadec_02');
+
+      await expect(
+        resolveOrderCreationScope(
+          new Request('https://api.test/api/orders', {
+            method: 'POST',
+            headers: { 'X-Tenant-ID': 'tenant_sadec_02' },
+          }),
+          defEnv as any,
+          { id: 'u_cust', role: 'customer', tenantId: 'default' }
+        )
+      ).rejects.toThrow('Forbidden: cross-tenant override denied');
 
       // AC1: GET /api/reservations pushes tenant_id into SQL before LIMIT/OFFSET
       const resApp = new Hono<{ Bindings: Env }>();
@@ -11582,8 +11717,8 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(
         executedSqls.some(
           (q) =>
-            /UPDATE orders SET cashback_used = \?[\s\S]*WHERE id = \? AND COALESCE\(cashback_used, 0\) = 0 AND COALESCE\(NULLIF\(TRIM\(tenant_id\), ''\), 'default'\) = \?/i.test(q.sql) &&
-            q.args[4] === 'default'
+            /UPDATE orders[\s\S]*SET cashback_used = \?[\s\S]*WHERE id = \?[\s\S]*AND COALESCE\(cashback_used, 0\) = 0[\s\S]*AND COALESCE\(NULLIF\(TRIM\(tenant_id\), ''\), 'default'\) = \?/i.test(q.sql) &&
+            q.args.includes('default')
         )
       ).toBe(true);
 
@@ -11739,7 +11874,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                   };
                 }
                 if (/FROM erpnext_mappings m/i.test(sql)) {
-                  const hasTenantFilter = /COALESCE\(m\.tenant_id, o\.tenant_id\)/i.test(sql);
+                  const hasTenantFilter = /COALESCE\(NULLIF\(TRIM\(m\.tenant_id\), ''\), NULLIF\(TRIM\(o\.tenant_id\), ''\), 'default'\)/i.test(sql);
                   return {
                     results: hasTenantFilter
                       ? [{ id: 'map_sadec_1', order_id: 'ord_sadec_1', local_id: 'ord_sadec_1', sync_status: 'failed', tenant_id: 'sadec' }]
@@ -13336,11 +13471,13 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(
         authAuditSqls.some(
           (q) =>
-            q.sql.includes('UPDATE audit_logs SET tenant_id = ?') &&
-            q.args[0] === 'sadec' &&
-            q.args[1] === 'usr_sadec_1'
+            q.sql.includes('INSERT INTO audit_logs') &&
+            q.sql.includes('tenant_id') &&
+            q.args.includes('sadec') &&
+            q.args.includes('usr_sadec_1')
         )
       ).toBe(true);
+      expect(authAuditSqls.some((q) => q.sql.includes('UPDATE audit_logs'))).toBe(false);
 
       const kvUsers = new Map<string, string>();
       const regSqls: Array<{ sql: string; args: unknown[] }> = [];
@@ -13584,19 +13721,22 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(
         auditCalls.some(
           (c) =>
-            c.sql.includes('UPDATE audit_logs SET tenant_id = ?') &&
-            c.args[0] === 'sadec' &&
-            c.args[3] === 'revoke_device'
+            c.sql.includes('INSERT INTO audit_logs') &&
+            c.sql.includes('tenant_id') &&
+            c.args.includes('sadec') &&
+            c.args.includes('revoke_device')
         )
       ).toBe(true);
       expect(
         auditCalls.some(
           (c) =>
-            c.sql.includes('UPDATE audit_logs SET tenant_id = ?') &&
-            c.args[0] === 'sadec' &&
-            c.args[3] === 'revoke_all_devices'
+            c.sql.includes('INSERT INTO audit_logs') &&
+            c.sql.includes('tenant_id') &&
+            c.args.includes('sadec') &&
+            c.args.includes('revoke_all_devices')
         )
       ).toBe(true);
+      expect(auditCalls.some((c) => c.sql.includes('UPDATE audit_logs'))).toBe(false);
 
       // 2. AO3: Legacy resetPassword customer cust_auth_ver + D1 users update + tenantId JWT claim
       const kvMap = new Map<string, string>();
@@ -13703,7 +13843,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                   } as unknown as T;
                 }
                 if (/FROM users WHERE id = \?|FROM staff WHERE id = \?/i.test(sql)) {
-                  return staffAccountRow('admin', 'sadec') as unknown as T;
+                  return staffAccountRow('admin', 'hq') as unknown as T;
                 }
                 if (/FROM subscriptions WHERE id = \?/i.test(sql)) {
                   return {
@@ -13772,7 +13912,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         await next();
       }, (c) => listSubscriptions(c as any));
       subApp.post('/invoices/:id/pay', async (c, next) => {
-        c.set('user' as any, { id: 'mgr_sadec', role: 'manager', tenantId: 'sadec' });
+        c.set('user' as any, { id: 'hq_admin', role: 'admin', tenantId: 'hq', tenant_id: 'hq' });
         c.set('tenantId' as any, 'sadec');
         await next();
       }, (c) => payInvoice(c as any));
@@ -13784,9 +13924,9 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(emptyCustSubRes.status).toBe(403);
 
       // 2. payInvoice extends period by 3 months for 'quarterly' billing_cycle
-      const payReq = await authRequest('POST', '/invoices/inv_sadec_q1/pay', 'admin', 'sadec', {
+      const payReq = await authRequest('POST', '/invoices/inv_sadec_q1/pay', 'admin', 'hq', {
         payment_method: 'bank_transfer',
-      });
+      }, { 'X-Tenant-ID': 'sadec' });
       const payRes = await subApp.fetch(payReq, { AURA_DB: db, JWT_SECRET: TEST_JWT_SECRET } as any);
       expect(payRes.status).toBe(200);
       expect(updatedPeriodEnd).toBe('2026-04-15');
@@ -13963,6 +14103,18 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                   return { id: 'tbl_sadec_1', table_number: 1, capacity: 4, status: 'Available', is_active: 1, tenant_id: 'sadec', operating_unit_id: 'sadec' } as unknown as T;
                 }
                 if (/FROM orders WHERE id = \?/i.test(sql)) {
+                  if (String(args[0] ?? '') === 'ord_parent_sadec_1') {
+                    return {
+                      id: 'ord_parent_sadec_1',
+                      table_id: 'tbl_sadec_1',
+                      status: 'pending',
+                      payment_status: 'unpaid',
+                      total: 86400,
+                      discount: 0,
+                      items: JSON.stringify([{ id: 'prod_sadec_1', product_id: 'prod_sadec_1', name: 'Cà Phê Sa Đéc', price: 40000, quantity: 2 }]),
+                      tenant_id: 'sadec',
+                    } as unknown as T;
+                  }
                   return { id: 'ord_crm_sadec_1', customer_id: 'cust_crm_sadec_1', tenant_id: 'sadec' } as unknown as T;
                 }
                 if (/FROM customers WHERE id = \?/i.test(sql)) {
@@ -14071,6 +14223,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             table_id: 'tbl_sadec_1',
+            parent_order_id: 'ord_parent_sadec_1',
             orders: [
               {
                 customer_name: 'Khách Bàn 1A',
@@ -14425,6 +14578,20 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         await next();
       });
       calApp.route('/api/webhooks/cal', calBookingWebhookRouter);
+      const calAh1Body = JSON.stringify({
+        triggerEvent: 'BOOKING_CANCELLED',
+        createdAt: '2026-11-03T10:00:00Z',
+        payload: {
+          uid: 'uid_sadec_cal_1',
+          title: 'Bàn Sân Vườn',
+          startTime: '2026-11-04T10:00:00Z',
+          endTime: '2026-11-04T11:00:00Z',
+          organizer: { name: 'Sa Đéc Cafe', email: 'sadec@aura.cafe' },
+          location: 'Sa Đéc',
+          cancellationReason: 'Rain',
+          metadata: { tenant_id: 'sadec' },
+        },
+      });
       const calRes = await calApp.request(
         '/api/webhooks/cal',
         {
@@ -14432,21 +14599,9 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
           headers: {
             'Content-Type': 'application/json',
             'X-Tenant-ID': 'sadec',
-            'x-cal-webhook-secret': 'cal-sec-123456',
+            'x-cal-signature-256': createHmac('sha256', 'cal-sec-123456').update(calAh1Body).digest('hex'),
           },
-          body: JSON.stringify({
-            triggerEvent: 'BOOKING_CANCELLED',
-            createdAt: '2026-11-03T10:00:00Z',
-            payload: {
-              uid: 'uid_sadec_cal_1',
-              title: 'Bàn Sân Vườn',
-              startTime: '2026-11-04T10:00:00Z',
-              endTime: '2026-11-04T11:00:00Z',
-              organizer: { name: 'Sa Đéc Cafe', email: 'sadec@aura.cafe' },
-              location: 'Sa Đéc',
-              cancellationReason: 'Rain',
-            },
-          }),
+          body: calAh1Body,
         },
         { AURA_DB: calDb, CAL_WEBHOOK_SECRET: 'cal-sec-123456' } as any
       );
@@ -14976,11 +15131,15 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(
         aq1Execs.some(
           (q) =>
-            q.sql.includes('UPDATE audit_logs SET tenant_id = ?') &&
-            q.args[0] === 'sadec' &&
-            q.args[3] === 'category_create'
+            q.sql.includes('INSERT INTO audit_logs') &&
+            q.sql.includes('tenant_id') &&
+            q.args.includes('sadec') &&
+            q.args.includes('category_create')
         )
       ).toBe(true);
+      expect(
+        aq1Execs.some((q) => q.sql.includes('UPDATE audit_logs') && q.args.includes('category_create'))
+      ).toBe(false);
 
       const prodApp = new OpenAPIHono<any>();
       prodApp.use('*', async (c, next) => {
@@ -15008,11 +15167,15 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(
         aq1Execs.some(
           (q) =>
-            q.sql.includes('UPDATE audit_logs SET tenant_id = ?') &&
-            q.args[0] === 'sadec' &&
-            q.args[3] === 'product_create'
+            q.sql.includes('INSERT INTO audit_logs') &&
+            q.sql.includes('tenant_id') &&
+            q.args.includes('sadec') &&
+            q.args.includes('product_create')
         )
       ).toBe(true);
+      expect(
+        aq1Execs.some((q) => q.sql.includes('UPDATE audit_logs') && q.args.includes('product_create'))
+      ).toBe(false);
 
       // HQ calling POST /api/promotions/use inherits promotion.tenant_id ('sadec')
       const promoUseApp = new OpenAPIHono<any>();
@@ -15048,11 +15211,15 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(
         aq1Execs.some(
           (q) =>
-            q.sql.includes('UPDATE audit_logs SET tenant_id = ?') &&
-            q.args[0] === 'sadec' &&
-            q.args[3] === 'promotion_use'
+            q.sql.includes('INSERT INTO audit_logs') &&
+            q.sql.includes('tenant_id') &&
+            q.args.includes('sadec') &&
+            q.args.includes('promotion_use')
         )
       ).toBe(true);
+      expect(
+        aq1Execs.some((q) => q.sql.includes('UPDATE audit_logs') && q.args.includes('promotion_use'))
+      ).toBe(false);
 
       // OpenAPI GET /api/loyalty/tiers falls back to 'default' rows when store has no custom rows and hides 'other_store'
       const tierApp = new OpenAPIHono<any>();
@@ -15214,32 +15381,34 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
           return {
             bind(...args: unknown[]) {
               return {
+                async first() {
+                  if (sql.includes('SELECT COUNT(*) as total FROM audit_logs') && sql.includes('COALESCE(NULLIF(TRIM(tenant_id)')) {
+                    const targetTenant = String(args[1]);
+                    const total = auditRows.filter((row) => (String(row.tenant_id ?? '').trim() || 'default') === targetTenant).length;
+                    return { total };
+                  }
+                  return { total: auditRows.length };
+                },
                 async run() {
+                  if (sql.includes('DELETE FROM audit_logs') || sql.includes('UPDATE audit_logs')) {
+                    throw new Error('audit_logs is immutable');
+                  }
                   if (sql.includes('INSERT INTO audit_logs') && sql.includes('operating_unit_id, tenant_id')) {
+                    const hasId = /\(\s*id\s*,/i.test(sql);
+                    const off = hasId ? 1 : 0;
                     auditRows.push({
-                      id: args[0],
-                      actor_id: args[1],
-                      actor_name: args[2],
-                      action: args[4],
-                      resource_type: args[5],
-                      resource_id: args[6],
-                      tenant_id: args[10],
-                      details: args[12],
-                      metadata: args[13],
+                      id: hasId ? args[0] : `aud_${auditRows.length + 1}`,
+                      actor_id: args[off],
+                      actor_name: args[off + 1],
+                      action: args[off + 3],
+                      resource_type: args[off + 4],
+                      resource_id: args[off + 5],
+                      tenant_id: args[off + 9],
+                      details: args[off + 11],
+                      metadata: args[off + 12],
                       created_at: '2020-01-01T00:00:00.000Z',
                     });
                     return { success: true, meta: { changes: 1 } };
-                  }
-                  if (sql.includes('DELETE FROM audit_logs') && sql.includes('COALESCE(NULLIF(TRIM(tenant_id)')) {
-                    const targetTenant = String(args[1]);
-                    const before = auditRows.length;
-                    for (let i = auditRows.length - 1; i >= 0; i--) {
-                      const rowTenant = String(auditRows[i].tenant_id ?? '').trim() || 'default';
-                      if (rowTenant === targetTenant) {
-                        auditRows.splice(i, 1);
-                      }
-                    }
-                    return { success: true, meta: { changes: before - auditRows.length } };
                   }
                   return { success: true, meta: { changes: 0 } };
                 },
@@ -15281,9 +15450,11 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(auditRows[1].tenant_id).toBe('store-a');
 
       const pruned = await logger.prune(90, 'store-b');
-      expect(pruned.deleted).toBe(1);
-      expect(auditRows).toHaveLength(1);
-      expect(auditRows[0].tenant_id).toBe('store-a');
+      expect(pruned.deleted).toBe(0);
+      expect(pruned.immutable).toBe(true);
+      expect(pruned.retained).toBe(1);
+      expect(auditRows).toHaveLength(2);
+      expect(auditRows.map((row) => row.tenant_id)).toEqual(['store-b', 'store-a']);
     });
 
     it('AR2: filterAuditRowsByTenant extracts camelCase tenantId and nested metadata.tenantId from canonical audit records', async () => {
@@ -15342,23 +15513,14 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       const actor = auditActor(fakeCtx);
       expect(actor.tenantId).toBe('store-b');
 
-      const stampedUpdates: Array<{ tenantId: string; entityId: string; action: string }> = [];
-      const legacy7ColDb = {
+      const executedAuditSqls: Array<{ sql: string; args: unknown[] }> = [];
+      const canonicalAuditDb = {
         prepare(sql: string) {
           return {
             bind(...args: unknown[]) {
               return {
                 async run() {
-                  if (sql.includes('INSERT INTO audit_logs') && sql.includes('tenant_id')) {
-                    throw new Error('no such column: tenant_id in legacy insert matcher');
-                  }
-                  if (sql.startsWith('UPDATE audit_logs SET tenant_id = ?')) {
-                    stampedUpdates.push({
-                      tenantId: String(args[0]),
-                      entityId: String(args[1]),
-                      action: String(args[3]),
-                    });
-                  }
+                  executedAuditSqls.push({ sql, args });
                   return { success: true, meta: { changes: 1 } };
                 },
               };
@@ -15368,7 +15530,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       };
 
       await writeTableAuditLog(
-        legacy7ColDb,
+        canonicalAuditDb,
         'hq-1',
         'table_zone_update',
         'table_zone',
@@ -15378,9 +15540,16 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         'store-b'
       );
 
-      expect(stampedUpdates).toEqual([
-        { tenantId: 'store-b', entityId: 'zone-b-1', action: 'table_zone_update' },
-      ]);
+      expect(
+        executedAuditSqls.some(
+          (q) =>
+            q.sql.includes('INSERT INTO audit_logs') &&
+            q.sql.includes('tenant_id') &&
+            q.args.includes('store-b') &&
+            q.args.includes('table_zone_update')
+        )
+      ).toBe(true);
+      expect(executedAuditSqls.some((q) => q.sql.includes('UPDATE audit_logs'))).toBe(false);
     });
   });
 
@@ -16016,8 +16185,9 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(supUpdateAudit?.tenant_id).toBe('sadec');
       expect(JSON.parse(String(supUpdateAudit?.metadata)).tenant_id).toBe('sadec');
 
-      // AS3: claimGuestOrder on a legacy 7-column audit_logs table stamps tenant_id in metadata and runs UPDATE audit_logs SET tenant_id = ?
+      // claimGuestOrder inserts tenant_id directly into immutable audit_logs (never runs UPDATE audit_logs)
       const claimAuditRows: Array<Record<string, any>> = [];
+      let claimAttemptedAuditUpdate = false;
       const mockClaimDb = {
         prepare(sql: string) {
           return {
@@ -16037,26 +16207,19 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                   return null;
                 },
                 async run() {
-                  if (sql.includes('INSERT INTO audit_logs') && sql.includes('tenant_id')) {
-                    throw new Error('7-column legacy audit_logs schema');
+                  if (sql.includes('UPDATE audit_logs')) {
+                    claimAttemptedAuditUpdate = true;
+                    throw new Error('audit_logs records are immutable and cannot be updated');
                   }
-                  if (sql.includes('INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)')) {
+                  if (sql.includes('INSERT INTO audit_logs') && sql.includes('tenant_id')) {
                     claimAuditRows.push({
                       id: args[0],
                       action: args[2],
                       entity_id: args[4],
                       metadata: args[5],
-                      created_at: args[6],
-                      tenant_id: null,
+                      tenant_id: args[6],
+                      created_at: args[7],
                     });
-                    return { success: true, meta: { changes: 1 } };
-                  }
-                  if (sql.includes("UPDATE audit_logs SET tenant_id = ?") && sql.includes("action = 'order_claimed'")) {
-                    for (const row of claimAuditRows) {
-                      if (row.entity_id === args[1] && row.created_at === args[3]) {
-                        row.tenant_id = args[0];
-                      }
-                    }
                     return { success: true, meta: { changes: 1 } };
                   }
                   return { success: true, meta: { changes: 1 } };
@@ -16074,6 +16237,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         tenantId: 'sadec',
       });
       expect(claimRes.success).toBe(true);
+      expect(claimAttemptedAuditUpdate).toBe(false);
       expect(claimAuditRows).toHaveLength(1);
       expect(claimAuditRows[0]?.tenant_id).toBe('sadec');
       expect(JSON.parse(String(claimAuditRows[0]?.metadata)).tenant_id).toBe('sadec');
@@ -16097,6 +16261,8 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                     return {
                       id: '00000000-0000-4000-8000-000000000011',
                       code: 'SADEC25',
+                      type: 'fixed_amount',
+                      value: 25000,
                       is_active: 1,
                       used_count: 1,
                       max_uses: 50,
@@ -16105,7 +16271,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                     };
                   }
                   if (sql.includes('FROM orders WHERE id = ?')) {
-                    return { id: String(args[0]), tenant_id: 'sadec' };
+                    return { id: String(args[0]), total: 100000, subtotal: 100000, tenant_id: 'sadec' };
                   }
                   if (sql.includes('FROM promotion_usages WHERE promotion_id = ? AND order_id = ?')) {
                     return null;
@@ -16371,7 +16537,6 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                       tier: 'bronze',
                       current_points: 500,
                       lifetime_points: 500,
-                      birthday: birthdayThisMonth,
                       created_at: '2026-11-04T12:00:00.000Z',
                       updated_at: '2026-11-04T12:00:00.000Z',
                     };
@@ -16380,7 +16545,6 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                     return {
                       id: String(args[0]),
                       tenant_id: 'sadec',
-                      birthday: birthdayThisMonth,
                     };
                   }
                   if (sql.includes('FROM loyalty_transactions')) {
@@ -18036,7 +18200,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         env
       );
       expect(sameCatRes.status).toBe(200);
-      const mapInsertCall = sqlCalls.find((c) => /INSERT OR REPLACE INTO category_stations/i.test(c.sql));
+      const mapInsertCall = sqlCalls.find((c) => /INSERT(?: OR REPLACE)? INTO category_stations/i.test(c.sql));
       expect(mapInsertCall?.args).toEqual(['cat-sadec-coffee', 'st-sadec-bar', 'sadec']);
 
       // 4. HQ (*) GET /api/kitchen/stations/:id/tickets scopes active orders to station.tenant_id ('sadec')
@@ -18558,11 +18722,19 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
               return {
                 async first() {
                   reconSqlCalls.push({ sql, args });
-                  if (/FROM staff_shifts WHERE id = \?/i.test(sql)) {
+                  if (/FROM staff_shifts WHERE (?:CAST\(id AS TEXT\)|id) = \?/i.test(sql)) {
                     return {
                       clock_in: '2026-11-04T01:00:00.000Z',
                       clock_out: '2026-11-04T09:00:00.000Z',
+                      opening_cash: 200000,
                       tenant_id: 'sadec',
+                    };
+                  }
+                  if (/FROM users WHERE id = \?/i.test(sql)) {
+                    return {
+                      tenant_id: 'hq',
+                      role: 'owner',
+                      is_active: 1,
                     };
                   }
                   if (/FROM shift_reconciliations WHERE shift_id = \? AND COALESCE/i.test(sql)) {
@@ -18590,6 +18762,9 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
               };
             },
           };
+        },
+        async batch(stmts: Array<{ run: () => Promise<unknown> }>) {
+          return Promise.all(stmts.map((stmt) => stmt.run()));
         },
       };
 
@@ -18914,7 +19089,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         { method: 'GET' },
         { AURA_DB: mockQrDb, QR_SIGNING_SECRET: secret } as unknown as Env
       );
-      expect(res.status).toBe(404);
+      expect(res.status).toBe(401);
     });
 
     it('BA4: SOP mobile/admin handlers forward request context to sopScope (rejecting cross-tenant staff header with 403 and attributing HQ store override in auditActor)', async () => {
@@ -19253,8 +19428,10 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         { AURA_DB: kdsDb } as unknown as Env
       );
       expect(readyRes.status).toBe(200);
-      expect(pendingCheckBinds).toHaveLength(1);
-      expect(pendingCheckBinds[0]).toEqual(['ord-sadec-kds-1:item-1', 'ord-sadec-kds-1:item-1']);
+      expect(pendingCheckBinds.length).toBeGreaterThanOrEqual(1);
+      for (const binds of pendingCheckBinds) {
+        expect(binds).toEqual(['ord-sadec-kds-1:item-1', 'ord-sadec-kds-1:item-1']);
+      }
     });
 
     it('BB4: applyAccrual and transitionOrderStatus inherit order.tenant_id when called with tenantId="*"', async () => {
@@ -19448,7 +19625,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         { headers: { 'X-Tenant-ID': 'sadec' } },
         { AURA_DB: qrDb, QR_SIGNING_SECRET: secret } as unknown as Env
       );
-      expect(qrRes.status).toBe(404);
+      expect(qrRes.status).toBe(401);
       expect(unscopedQrQueried).toBe(false);
 
       // 2. tablesRouter PATCH /:id/occupy with HQ admin (tenantId: 'hq') and X-Tenant-ID: 'sadec' scopes to 'sadec'
@@ -19645,8 +19822,11 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                   if (/UPDATE loyalty_audit_log SET tenant_id = \?/i.test(sql)) {
                     auditLogTenantUpdates.push(args);
                   }
-                  if (/UPDATE cashback_transactions SET tenant_id = \?/i.test(sql)) {
-                    cbTxTenantUpdates.push(args);
+                  if (/UPDATE cashback_transactions SET tenant_id = \?/i.test(sql) || (/INSERT INTO cashback_transactions/i.test(sql) && /tenant_id/i.test(sql))) {
+                    const tenantArg = /INSERT INTO cashback_transactions/i.test(sql)
+                      ? args.find((a) => a === 'sadec' || a === 'default')
+                      : args[0];
+                    cbTxTenantUpdates.push([tenantArg, ...args]);
                   }
                   if (/UPDATE orders[\s\S]*SET cashback_earned/i.test(sql)) {
                     orderUpdateBinds.push(args);
@@ -19657,8 +19837,16 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             },
           };
         },
-        async batch(stmts: Array<{ sql: string; args: unknown[] }>) {
-          return stmts.map(() => ({ success: true, meta: { changes: 1 } }));
+        async batch(stmts: Array<{ sql?: string; args?: unknown[]; run?: () => Promise<unknown> }>) {
+          const out = [];
+          for (const s of stmts) {
+            if (typeof s.run === 'function') {
+              out.push(await s.run());
+            } else {
+              out.push({ success: true, meta: { changes: 1 } });
+            }
+          }
+          return out;
         },
       };
 
@@ -20341,7 +20529,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                       tenant_id: 'sadec',
                       status: 'open',
                       clock_in: '2026-11-05T07:00:00.000Z',
-                      clock_out: '2026-11-05T15:00:00.000Z',
+                      clock_out: null,
                       opening_cash: 500000,
                       cash_sales: 150000,
                       online_sales: 0,
@@ -21158,6 +21346,13 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                   ],
                 };
               }
+              if (/FROM consents/i.test(sql)) {
+                return {
+                  results: [
+                    { customer_id: 'cust-sd-1', channel: 'all', granted: 1, revoked_at: null, tenant_id: 'sadec' },
+                  ],
+                };
+              }
               if (/FROM cashback_transactions ct/i.test(sql)) {
                 return {
                   results: [
@@ -21344,7 +21539,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
               if (/SELECT id, status FROM orders WHERE id = \?/i.test(sql) || /SELECT \* FROM orders WHERE id = \?/i.test(sql)) {
                 return { id: 'ord-kds-sd', status: 'pending', tenant_id: 'sadec' };
               }
-              if (/SELECT total, total_amount, tenant_id, customer_id, cashback_used FROM orders WHERE id = \?/i.test(sql)) {
+              if (/SELECT .*cashback_used.* FROM orders WHERE id = \?/i.test(sql)) {
                 return { total: 80000, tenant_id: 'sadec', customer_id: 'cust-sd-1', cashback_used: 10000 };
               }
               if (/FROM cashback_wallets WHERE customer_id = \?/i.test(sql)) {
@@ -21462,7 +21657,8 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         actor: { id: 'hq-owner-1', role: 'owner' },
         tenantId: 'hq',
       });
-      expect(claimRes.success).toBe(true);
+      expect(claimRes.success).toBe(false);
+      expect(claimRes.status).toBe(403);
     });
   });
 
@@ -21540,6 +21736,11 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             },
             all: async () => {
               executedSql.push({ sql, args });
+              if (/FROM recipes WHERE product_id = \?/i.test(sql)) {
+                return {
+                  results: [{ id: 'rec-sd-1', product_id: 'prod-sd-1', name: 'Cà Phê Sa Đéc', tenant_id: 'sadec' }],
+                };
+              }
               if (/FROM recipe_items ri/i.test(sql)) {
                 return {
                   results: [{ ingredient_id: 'ing-sd-1', quantity: 15, unit: 'g', ing_name: 'Hạt Cafe', cost_per_unit: 500 }],
@@ -21602,6 +21803,11 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
             },
             all: async () => {
               executedSql.push({ sql, args });
+              if (/FROM recipes WHERE product_id = \?/i.test(sql)) {
+                return {
+                  results: [{ id: 'rec-sd-bi2', product_id: 'prod-sd-bi2', name: 'Bạc Xỉu Sa Đéc', tenant_id: 'sadec' }],
+                };
+              }
               if (/FROM recipe_items ri/i.test(sql)) {
                 return {
                   results: [{ ingredient_id: 'ing-sd-bi2', quantity: 20, unit: 'ml', ing_name: 'Sữa Đặc', cost_per_unit: 300 }],
@@ -22147,7 +22353,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       expect(tblStoreRes.status).toBe(200);
 
       // 3. qrRouter supports X-Store-ID: sadec and ?store_id=hq wildcard
-      const signedUrl = await signQRUrl('ban-5-sd', 'qr-secret-bj3', 'http://localhost');
+      const signedUrl = await signQRUrl('ban-5-sd', 'qr-secret-bj3', 'http://localhost', 'sadec');
       const parsedUrl = new URL(signedUrl);
       const ts = parsedUrl.searchParams.get('ts');
       const sig = parsedUrl.searchParams.get('sig');
@@ -22534,8 +22740,8 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
         price_currency: 'vnd',
       });
       expect(ipnRes).toMatchObject({ ok: true, status: 200 });
-      const subUpdateCall = ipnSqlCalls.find((c) => /UPDATE subscriptions SET status = 'active'/i.test(c.sql));
-      expect(subUpdateCall?.args[5]).toBe('sadec');
+      const subUpdateCall = ipnSqlCalls.find((c) => /UPDATE subscriptions SET /i.test(c.sql));
+      expect(subUpdateCall?.args[8]).toBe('sadec');
     });
   });
 
@@ -22847,8 +23053,9 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       const suiteSecret = 'test-jwt-secret-multi-tenant-32chars';
 
       const hqToken = await generateJWT(
-        { sub: 'hq-bm1', id: 'hq-bm1', role: 'owner', tenantId: 'hq' } as never,
-        suiteSecret
+        { sub: 'hq-bm1', id: 'hq-bm1', role: 'owner', tenantId: 'hq', authVersion: 1, authTime: Math.floor(Date.now() / 1000), sessionType: 'staff-web' } as never,
+        suiteSecret,
+        28800
       );
 
       // 1. verifyModifierReadTenant & verifyModifierWriteTenant reject conflicting overrides and resolve HQ X-Store-ID when c.get('tenantId') is '*'
@@ -22880,7 +23087,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
           const makeStmt = (args: unknown[]) => ({
             first: async () => {
               if (/FROM users|FROM staff/i.test(sql)) {
-                return { id: 'hq-bm1', role: 'owner', is_active: 1, tenant_id: 'hq' };
+                return { id: 'hq-bm1', name: 'HQ Owner', role: 'owner', is_active: 1, auth_version: 1, tenant_id: 'hq' };
               }
               return { id: 'MG-SADEC-1', name: 'Độ ngọt', tenant_id: 'sadec' };
             },

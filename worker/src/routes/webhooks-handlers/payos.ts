@@ -1,11 +1,17 @@
 import type { Hono, Context } from 'hono';
-import { publishOrderEvent } from '@aura/domain-order';
+import {
+  fanOutOrderBroadcast,
+  normalizeBroadcastTotal,
+  parseBroadcastItems,
+  parseBroadcastTimestamp,
+  publishOrderEvent,
+} from '@aura/domain-order';
 import { getDatabase } from '../../lib/db';
 import { payosWebhookSchema } from '../../lib/validators';
 import { createMetricsCollector } from '../../lib/metrics-collector';
 import type { Env } from '../../types/env';
 import { log, verifySignature } from './helpers';
-import { sendOrderPaidNotifications } from './notifications';
+import { sendKdsReleasePushNotification, sendOrderPaidNotifications } from './notifications';
 import { isEnrolledSaasTenant, resolveMerchantPaymentConfig } from '../../lib/merchant-payment';
 import { settlePayOS, type SettlementPayment } from './payos-settlement';
 import { writePaymentReviewMarker } from '../../../../packages/domain/payment/commands/payos-reconcile-lease';
@@ -35,8 +41,30 @@ export async function handlePayosWebhook(
   const ack = (message: string) => openApi
     ? c.json({ success: true, data: { received: true } })
     : c.json({ error: 0, message, data: null });
+  let payload: Record<string, unknown>;
   try {
-    const payload = await c.req.json() as Record<string, unknown>;
+    const raw = await c.req.json();
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return c.json({ error: 1, message: 'Invalid JSON payload' }, 400);
+    }
+    payload = raw as Record<string, unknown>;
+  } catch {
+    return c.json({ error: 1, message: 'Invalid JSON payload' }, 400);
+  }
+  try {
+    // Authenticate signature before schema validation so unauthenticated probes
+    // receive an identical 401 regardless of tenant existence or payload shape.
+    const signature = (payload.signature as string) || c.req.header('x-payos-signature');
+    if (!signature) return c.json({ error: 1, message: 'Invalid signature' }, 401);
+    if (
+      !payload.data ||
+      typeof payload.data !== 'object' ||
+      Array.isArray(payload.data) ||
+      !Object.keys(payload.data).length
+    ) {
+      return c.json({ error: 1, message: 'Invalid signature' }, 401);
+    }
+
     let targetTenantId = 'default';
     if (explicitTenantSlugOrId) {
       const tenantRow = await db
@@ -45,7 +73,7 @@ export async function handlePayosWebhook(
         .first<{ id: string }>()
         .catch(() => null);
       if (!tenantRow) {
-        return c.json({ error: 1, message: 'Unknown tenant webhook endpoint' }, 404);
+        return c.json({ error: 1, message: 'Invalid signature' }, 401);
       }
       targetTenantId = tenantRow.id;
     }
@@ -55,14 +83,9 @@ export async function handlePayosWebhook(
       merchantPayment.payos?.checksumKey ||
       (!explicitTenantSlugOrId ? c.env.PAYOS_CHECKSUM_KEY : undefined);
     if (!checksumKey) {
-      return c.json({ error: 1, message: 'Merchant PayOS checksum key not configured' }, explicitTenantSlugOrId ? 400 : 500);
+      return c.json({ error: 1, message: 'Invalid signature' }, 401);
     }
 
-    if (!payload.data || typeof payload.data !== 'object' || !Object.keys(payload.data).length) return ack('Webhook endpoint alive');
-    const signature = (payload.signature as string) || c.req.header('x-payos-signature');
-    if (!signature) return c.json({ error: 1, message: 'Invalid signature' }, 401);
-    const parsed = payosWebhookSchema.safeParse(payload);
-    if (!parsed.success) return c.json({ error: 1, message: 'Invalid PayOS webhook payload' }, 400);
     const data = payload.data as Record<string, unknown>;
     if (!await verifySignature(data, signature, checksumKey)) {
       await writePaymentReviewMarker(c.env.AUTH_KV, {
@@ -74,6 +97,8 @@ export async function handlePayosWebhook(
       });
       return c.json({ error: 1, message: 'Invalid signature' }, 401);
     }
+    const parsed = payosWebhookSchema.safeParse(payload);
+    if (!parsed.success) return c.json({ error: 1, message: 'Invalid PayOS webhook payload' }, 400);
     // Signed registration probe: acknowledged without touching any business table.
     if (Number(data.orderCode) === PAYOS_PROBE_ORDER_CODE) {
       return openApi
@@ -83,16 +108,33 @@ export async function handlePayosWebhook(
     const orderCode = String(data.orderCode);
     type WebhookPayment = SettlementPayment & { tenant_id?: string | null; payment_url?: string | null };
     let payment: WebhookPayment | null = null;
-    try {
-      payment = await db.prepare('SELECT id, order_id, status, amount, method, tenant_id, payment_url FROM payments WHERE transaction_id = ?')
-        .bind(orderCode).first<WebhookPayment>();
-    } catch {
+    if (explicitTenantSlugOrId) {
       try {
-        payment = await db.prepare('SELECT id, order_id, status, amount, method, tenant_id FROM payments WHERE transaction_id = ?')
+        payment = await db.prepare(
+          "SELECT id, order_id, status, amount, method, tenant_id, payment_url FROM payments WHERE transaction_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
+        ).bind(orderCode, targetTenantId).first<WebhookPayment>();
+      } catch {
+        try {
+          payment = await db.prepare(
+            "SELECT id, order_id, status, amount, method, tenant_id FROM payments WHERE transaction_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
+          ).bind(orderCode, targetTenantId).first<WebhookPayment>();
+        } catch {
+          payment = await db.prepare('SELECT id, order_id, status, amount, method FROM payments WHERE transaction_id = ? LIMIT 1')
+            .bind(orderCode).first<WebhookPayment>();
+        }
+      }
+    } else {
+      try {
+        payment = await db.prepare('SELECT id, order_id, status, amount, method, tenant_id, payment_url FROM payments WHERE transaction_id = ?')
           .bind(orderCode).first<WebhookPayment>();
       } catch {
-        payment = await db.prepare('SELECT id, order_id, status, amount, method FROM payments WHERE transaction_id = ?')
-          .bind(orderCode).first<WebhookPayment>();
+        try {
+          payment = await db.prepare('SELECT id, order_id, status, amount, method, tenant_id FROM payments WHERE transaction_id = ?')
+            .bind(orderCode).first<WebhookPayment>();
+        } catch {
+          payment = await db.prepare('SELECT id, order_id, status, amount, method FROM payments WHERE transaction_id = ?')
+            .bind(orderCode).first<WebhookPayment>();
+        }
       }
     }
     if (!payment) {
@@ -179,8 +221,16 @@ export async function handlePayosWebhook(
     }
     const initialOrderStatus = String((order as Record<string, unknown>).status || '').trim().toLowerCase();
     const isInitialTerminalOrder = ['cancelled', 'canceled', 'rejected', 'failed', 'expired', 'refunded'].includes(initialOrderStatus);
-    if (payment.status === 'refunded' || order.payment_status === 'refunded') return ack('Already processed');
-    if (payment.status === 'completed' && (!success || order.payment_status === 'paid' || isInitialTerminalOrder)) return ack('Already processed');
+    const normalizedInitialOrderPayStatus = String(order.payment_status || '').trim().toLowerCase();
+    if (payment.status === 'refunded' || normalizedInitialOrderPayStatus === 'refunded') return ack('Already processed');
+    if (
+      payment.status === 'completed' &&
+      (!success ||
+        ['paid', 'partially_refunded', 'completed'].includes(normalizedInitialOrderPayStatus) ||
+        isInitialTerminalOrder)
+    ) {
+      return ack('Already processed');
+    }
     const status = success ? 'completed' : rawStatus === 'EXPIRED' ? 'expired' : rawStatus === 'CANCELLED' ? 'cancelled' : 'failed';
     const providerReference = typeof data.reference === 'string' ? data.reference.trim() : '';
     let settled: Awaited<ReturnType<typeof settlePayOS>>;
@@ -207,7 +257,9 @@ export async function handlePayosWebhook(
     if (settled.paymentChanged) {
       const metrics = createMetricsCollector(db);
       safeWaitUntil(c, metrics.recordMetric(success ? 'payment_success' : 'payment_failed', Number(payment.amount), { provider: 'payos', order_id: payment.order_id, tenant_id: settledOrderTenant }));
-      if (success) safeWaitUntil(c, metrics.recordMetric('revenue', Number(payment.amount), { provider: 'payos', tenant_id: settledOrderTenant }));
+      if (success && !isInitialTerminalOrder) {
+        safeWaitUntil(c, metrics.recordMetric('revenue', Number(payment.amount), { provider: 'payos', tenant_id: settledOrderTenant }));
+      }
     }
     if (success && (settled.orderChanged || settled.paymentChanged)) {
       const orderRecord = order as Record<string, unknown>;
@@ -283,61 +335,35 @@ export async function handlePayosWebhook(
         }
         if (c.env.ORDER_BROADCASTER) {
           try {
-            const ns = c.env.ORDER_BROADCASTER;
-            const doChannel =
-              settledOrderTenant !== 'default'
-                ? `${settledOrderTenant}:${payment.order_id}`
-                : payment.order_id;
-            const stub = ns.get(ns.idFromName(doChannel));
-            let parsedItems: unknown[] = [];
-            if (Array.isArray(effectiveOrderRecord.items)) {
-              parsedItems = effectiveOrderRecord.items;
-            } else if (typeof effectiveOrderRecord.items === 'string') {
-              try {
-                parsedItems = JSON.parse(effectiveOrderRecord.items) as unknown[];
-              } catch {
-                parsedItems = [];
-              }
-            }
             const eventPayload = {
               orderId: payment.order_id,
               status: String(effectiveOrderRecord.status || 'pending'),
               payment_status: 'paid',
-              items: parsedItems,
-              total: Number(effectiveOrderRecord.total ?? effectiveOrderRecord.total_amount ?? payment.amount ?? 0),
+              items: parseBroadcastItems(effectiveOrderRecord.items),
+              total: normalizeBroadcastTotal(effectiveOrderRecord.total ?? effectiveOrderRecord.total_amount ?? payment.amount ?? 0),
               customer_name: String(effectiveOrderRecord.customer_name ?? ''),
               customer_phone: String(effectiveOrderRecord.customer_phone ?? ''),
               table_id: effectiveOrderRecord.table_id ? String(effectiveOrderRecord.table_id) : null,
               ...(settledOrderTenant !== 'default' ? { tenant_id: settledOrderTenant } : {}),
-              createdAt: effectiveOrderRecord.created_at
-                ? new Date(String(effectiveOrderRecord.created_at)).getTime()
-                : Date.now(),
+              createdAt: parseBroadcastTimestamp(effectiveOrderRecord.created_at),
               updatedAt: Date.now(),
             };
-            const rpcStub = stub as unknown as {
-              broadcast?: (msg: unknown) => Promise<void>;
-              fetch?: (input: RequestInfo, init?: RequestInit) => Promise<Response>;
-            };
-            const doPromise =
-              typeof rpcStub.broadcast === 'function'
-                ? rpcStub.broadcast(eventPayload)
-                : typeof rpcStub.fetch === 'function'
-                  ? rpcStub.fetch('https://do/broadcast', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify(eventPayload),
-                    })
-                  : Promise.resolve();
-            safeWaitUntil(c, Promise.resolve(doPromise));
+            safeWaitUntil(
+              c,
+              fanOutOrderBroadcast(c.env.ORDER_BROADCASTER, payment.order_id, settledOrderTenant, eventPayload),
+            );
           } catch {
             /* Non-blocking realtime broadcast */
           }
         }
         // One notification per successful payment transition; repair/replay cannot double-send.
-        if (settled.paymentChanged && details) {
-          try {
-            await sendOrderPaidNotifications(c, { ...details, total: details.total ?? details.total_amount }, now);
-          } catch (err) { log.error('Order notifications failed', { message: (err as Error).message }); }
+        if (settled.paymentChanged) {
+          await sendKdsReleasePushNotification(c, effectiveOrderRecord, settledOrderTenant);
+          if (details) {
+            try {
+              await sendOrderPaidNotifications(c, { ...details, total: details.total ?? details.total_amount }, now);
+            } catch (err) { log.error('Order notifications failed', { message: (err as Error).message }); }
+          }
         }
       }
       if (!isCancelledOrFailedOrder && (orderRecord.customer_id || orderRecord.customer_phone || orderRecord.customer_email)) {

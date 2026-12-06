@@ -36,12 +36,21 @@ describe('Inventory / Recipe Contract', () => {
             return null as T;
           },
           all: async <T = unknown>() => {
+            if (sql.includes('recipes WHERE product_id')) {
+              return { results: recipes.filter(r => r.product_id === binds[0]) } as any;
+            }
             if (sql.includes('FROM recipe_items ri')) {
               const joined = recipe_items.filter(ri => ri.recipe_id === binds[0]).map(ri => {
                 const ing = ingredients.find(i => i.id === ri.ingredient_id);
                 return { ...ri, ing_name: ing?.name, cost_per_unit: ing?.cost_per_unit ?? 0 };
               });
               return { results: joined } as any;
+            }
+            if (sql.includes('stock_movements WHERE reference_id')) {
+              const matched = stock_movements.filter(
+                m => m.reference_id === binds[0] && m.reference_type === 'order'
+              );
+              return { results: matched } as any;
             }
             return { results: [] } as any;
           },
@@ -219,7 +228,7 @@ describe('Inventory / Recipe Contract', () => {
           all: async () => {
             if (sql.includes('FROM inventory_transactions')) return { results: [] };
             if (sql.includes("FROM stock_movements WHERE reference_id = ? AND type = 'out'")) return { results: [] };
-            if (sql.includes("FROM stock_movements") && sql.includes("type = 'consumption'")) {
+            if (sql.includes("FROM stock_movements") && (sql.includes("type = 'consumption'") || sql.includes("'consumption'"))) {
               return { results: [{ id: 'sm_1', ingredient_id: 'ing_coffee', quantity: -20 }] };
             }
             return { results: [] };
@@ -271,6 +280,9 @@ describe('Inventory / Recipe Contract', () => {
             return null;
           },
           all: async () => {
+            if (sql.includes('recipes WHERE product_id')) {
+              return { results: binds[0] === 'prod_espresso' ? [{ id: 'rec_esp', product_id: 'prod_espresso', name: 'Espresso BOM' }] : [] };
+            }
             if (sql.includes('FROM recipe_items ri')) {
               return {
                 results: [{ id: 'ri_1', recipe_id: 'rec_esp', ingredient_id: 'ing_beans', quantity: 18, unit: 'g', ing_name: 'Beans', cost_per_unit: 500 }],

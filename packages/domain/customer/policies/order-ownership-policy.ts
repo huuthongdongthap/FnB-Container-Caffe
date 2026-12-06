@@ -295,6 +295,7 @@ export interface EvaluateOrderClaimPolicyInput {
     customer_id?: string | null;
     customer_phone?: string | null;
     table_id?: string | null;
+    guest_token_hash?: string | null;
     order_token?: string | null;
   };
   customerProfilePhone?: string | null;
@@ -380,6 +381,10 @@ export function evaluateOrderClaimPolicy(
       return { allowed: false, statusCode: 403, error: 'A verified phone number or valid order token is required to claim this order' };
     }
     return { allowed: true, statusCode: 200 };
+  }
+
+  if (hasGuestTokenHash(order)) {
+    return { allowed: false, statusCode: 403, error: 'Valid order token is required to claim this guest order' };
   }
 
   const orderTableId = typeof order.table_id === 'string' && order.table_id.trim() ? order.table_id.trim() : null;
@@ -659,6 +664,14 @@ export async function claimGuestOrder(input: ClaimGuestOrderInput): Promise<Clai
         error: decision.error || 'Verification required to claim this guest order',
       };
     }
+  } else {
+    return {
+      success: false,
+      ok: false,
+      status: 403,
+      statusCode: 403,
+      error: 'Only customers can claim guest orders',
+    };
   }
 
   const now = new Date().toISOString();
@@ -737,20 +750,29 @@ export async function claimGuestOrder(input: ClaimGuestOrderInput): Promise<Clai
     } catch {
       try {
         await db.prepare(
-          'INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+          'INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, tenant_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
         ).bind(
-          `audit_${Date.now()}`, actor.id, 'order_claimed', 'order', orderId,
-          auditMeta, now
+          actor.id, actor.id, 'order_claimed', 'order', orderId,
+          auditMeta, auditTenant, now
         ).run();
       } catch {
         try {
           await db.prepare(
-            'INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
           ).bind(
-            actor.id, actor.id, actor.id, 'order_claimed', 'order', orderId, 'order', orderId,
-            auditMeta, auditMeta, now
+            `audit_${Date.now()}`, actor.id, 'order_claimed', 'order', orderId,
+            auditMeta, now
           ).run();
-        } catch { /* best-effort non-blocking audit */ }
+        } catch {
+          try {
+            await db.prepare(
+              'INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            ).bind(
+              actor.id, actor.id, actor.id, 'order_claimed', 'order', orderId, 'order', orderId,
+              auditMeta, auditMeta, now
+            ).run();
+          } catch { /* best-effort non-blocking audit */ }
+        }
       }
     }
   }

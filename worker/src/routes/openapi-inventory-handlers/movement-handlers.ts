@@ -375,12 +375,39 @@ export function registerMovementHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       return c.json({ success: false, error: 'Ingredient not found' }, 404);
     }
 
-    const signedQty = isOutboundType
-      ? -Math.abs(body.quantity)
-      : (rawType === 'in' || rawType === 'purchase_receipt')
-        ? Math.abs(body.quantity)
-        : Number(body.quantity);
+    const expectedStock = body.expectedStock ?? body.expected_stock;
+    const expectedUpdatedAt = body.expectedUpdatedAt ?? body.expected_updated_at;
+    const targetStock = body.targetStock ?? body.target_stock;
     const previousStock = Number(ingredient.current_stock || 0);
+
+    if (
+      expectedUpdatedAt !== undefined &&
+      ingredient.updated_at !== undefined &&
+      ingredient.updated_at !== null &&
+      String(ingredient.updated_at) !== String(expectedUpdatedAt)
+    ) {
+      return c.json(
+        { success: false, error: 'Stock changed concurrently. Please reload and recount.' },
+        409
+      );
+    }
+    if (expectedStock !== undefined && previousStock !== Number(expectedStock)) {
+      return c.json(
+        { success: false, error: 'Stock changed concurrently. Please reload and recount.' },
+        409
+      );
+    }
+
+    const isTargetStocktake =
+      (rawType === 'adjustment' || rawType === 'adjust') && targetStock !== undefined;
+    const rawQty = Number(body.quantity ?? 0);
+    const signedQty = isTargetStocktake
+      ? Number(targetStock) - previousStock
+      : isOutboundType
+        ? -Math.abs(rawQty)
+        : (rawType === 'in' || rawType === 'purchase_receipt')
+          ? Math.abs(rawQty)
+          : rawQty;
     const newStock = previousStock + signedQty;
     if (newStock < 0) {
       return c.json({ success: false, error: 'Insufficient stock' }, 400);
@@ -546,16 +573,23 @@ export function registerMovementHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         } catch {
           try {
             await db.prepare(
-              `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)`
-            ).bind(`audit_${crypto.randomUUID()}`, user.id, 'stock_movement_create', 'stock_movement', id, metaStr, now).run();
+              `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, tenant_id, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+            ).bind(user.id, user.id, 'stock_movement_create', 'stock_movement', id, metaStr, auditTenant, now).run();
           } catch {
             try {
               await db.prepare(
-                `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
-              ).bind(user.id, user.id, 'stock_movement_create', 'stock_movement', id, metaStr, now).run().catch(() => {});
+                `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)`
+              ).bind(`audit_${crypto.randomUUID()}`, user.id, 'stock_movement_create', 'stock_movement', id, metaStr, now).run();
             } catch {
-              // Ignore audit log error
+              try {
+                await db.prepare(
+                  `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+                ).bind(user.id, user.id, 'stock_movement_create', 'stock_movement', id, metaStr, now).run().catch(() => {});
+              } catch {
+                // Ignore audit log error
+              }
             }
           }
         }

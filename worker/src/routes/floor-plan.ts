@@ -283,10 +283,10 @@ floorPlanRouter.get('/', async (c) => {
 
   const summary = {
     total: tables.length,
-    available: tables.filter((t) => t.status === 'Available').length,
-    occupied: tables.filter((t) => t.status === 'Occupied').length,
-    reserved: tables.filter((t) => t.status === 'Reserved').length,
-    overdue: tables.filter((t) => t.status === 'Overdue').length,
+    available: tables.filter((t) => String(t.status || '').toLowerCase() === 'available').length,
+    occupied: tables.filter((t) => String(t.status || '').toLowerCase() === 'occupied').length,
+    reserved: tables.filter((t) => String(t.status || '').toLowerCase() === 'reserved').length,
+    overdue: tables.filter((t) => String(t.status || '').toLowerCase() === 'overdue').length,
     with_active_session: tables.filter((t) => t.active_session).length,
   };
 
@@ -328,7 +328,7 @@ floorPlanRouter.post('/:id/no-show', async (c) => {
   }
   const db = c.env.AURA_DB;
   const tenantId = resolveFloorPlanTenantId(c);
-  const canRunUnscopedFallback = !tenantId || tenantId === 'default' || tenantId === '*';
+  const canRunUnscopedFallback = false;
   const id = c.req.param('id');
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   if (body.timeout_minutes !== undefined && body.timeout_minutes !== null) {
@@ -337,7 +337,7 @@ floorPlanRouter.post('/:id/no-show', async (c) => {
       return c.json({ success: false, error: 'timeout_minutes must be a finite number between 1 and 1440' }, 400);
     }
   }
-  const timeoutMinutes = body.timeout_minutes !== undefined && body.timeout_minutes !== null
+  const _timeoutMinutes = body.timeout_minutes !== undefined && body.timeout_minutes !== null
     ? Math.floor(Number(body.timeout_minutes))
     : 30;
 
@@ -432,25 +432,106 @@ floorPlanRouter.post('/:id/no-show', async (c) => {
         }
       }
     }
-    await db.prepare(
+  }
+
+  // Mark only the targeted or active current reservation for this table as no_show.
+  let targetReservationId =
+    typeof body.reservation_id === 'string' && body.reservation_id.trim()
+      ? body.reservation_id.trim()
+      : typeof body.reservationId === 'string' && body.reservationId.trim()
+        ? body.reservationId.trim()
+        : '';
+  if (!targetReservationId && session?.id) {
+    try {
+      const sessionMeta = await db.prepare(
+        "SELECT notes FROM table_sessions WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+      ).bind(session.id, effectiveTableTenant).first<{ notes?: string | null }>().catch(() => null);
+      const rawNote = typeof sessionMeta?.notes === 'string' ? sessionMeta.notes.trim() : '';
+      if (rawNote.startsWith('reservation:')) {
+        targetReservationId = rawNote.slice('reservation:'.length).trim();
+      }
+    } catch {
+      // notes column optional in minimal schemas
+    }
+  }
+  try {
+    if (targetReservationId) {
+      await db.prepare(
+        "UPDATE reservations SET status = 'no_show', updated_at = ? WHERE id = ? AND table_id = ? AND LOWER(COALESCE(status, '')) IN ('confirmed', 'pending', 'approved', 'seated') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+      ).bind(now, targetReservationId, id, effectiveTableTenant).run().catch(() => undefined);
+    } else {
+      const nowMinExpr = "(CAST(strftime('%H', 'now', '+7 hours') AS INTEGER) * 60 + CAST(strftime('%M', 'now', '+7 hours') AS INTEGER))";
+      const buildScopedNoShowSql = (dateExpr: string, timeExpr: string) => {
+        const trimmedTime = `TRIM(${timeExpr})`;
+        const hasClock = `(${timeExpr} IS NOT NULL AND ${trimmedTime} != '' AND instr(${trimmedTime}, ':') > 0)`;
+        const slotMinExpr = `(CAST(substr(${trimmedTime}, 1, instr(${trimmedTime}, ':') - 1) AS INTEGER) * 60 + CAST(substr(${trimmedTime}, instr(${trimmedTime}, ':') + 1, 2) AS INTEGER))`;
+        return `UPDATE reservations SET status = 'no_show', updated_at = ?
+         WHERE id = (
+           SELECT id FROM reservations
+           WHERE table_id = ?
+             AND LOWER(COALESCE(status, '')) IN ('confirmed', 'pending', 'approved', 'seated')
+             AND (
+               LOWER(COALESCE(status, '')) = 'seated'
+               OR (
+                 ${dateExpr} = DATE('now', '+7 hours')
+                 AND (NOT ${hasClock} OR (${slotMinExpr} - ${nowMinExpr}) <= 60)
+               )
+             )
+             AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+           ORDER BY
+             CASE
+               WHEN LOWER(COALESCE(status, '')) = 'seated' THEN 0
+               WHEN ${hasClock} AND ${slotMinExpr} <= ${nowMinExpr} THEN 1
+               WHEN ${hasClock} THEN 2
+               ELSE 3
+             END ASC,
+             CASE
+               WHEN ${hasClock} AND ${slotMinExpr} <= ${nowMinExpr} THEN -(${slotMinExpr})
+               WHEN ${hasClock} THEN ${slotMinExpr}
+               ELSE 9999
+             END ASC,
+             id ASC
+           LIMIT 1
+         )
+         AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`;
+      };
+      const variants: Array<[string, string]> = [
+        ["COALESCE(NULLIF(TRIM(date), ''), reservation_date)", "COALESCE(NULLIF(TRIM(time), ''), reservation_time)"],
+        ['date', 'time'],
+        ['reservation_date', 'reservation_time'],
+      ];
+      for (const [dateExpr, timeExpr] of variants) {
+        try {
+          await db
+            .prepare(buildScopedNoShowSql(dateExpr, timeExpr))
+            .bind(now, id, effectiveTableTenant, effectiveTableTenant)
+            .run();
+          break;
+        } catch {
+          // Try alternate reservation date/time column naming
+        }
+      }
+    }
+  } catch {
+    // reservations table optional in minimal schemas
+  }
+
+  // Release the table unconditionally so state matches the response even when no session row existed.
+  await db.prepare(
+    "UPDATE cafe_tables SET status = 'Available', current_order_id = NULL, current_session_id = NULL WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+  ).bind(id, effectiveTableTenant).run().catch(() =>
+    db.prepare(
       "UPDATE cafe_tables SET status = 'Available', current_order_id = NULL WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
     ).bind(id, effectiveTableTenant).run().catch(() =>
       canRunUnscopedFallback
         ? db.prepare("UPDATE cafe_tables SET status = 'Available', current_order_id = NULL WHERE id = ?").bind(id).run().catch(() => null)
         : null
-    );
-    await db.prepare(
-      "UPDATE cafe_tables SET status = 'Available' WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-    ).bind(id, effectiveTableTenant).run().catch(() =>
-      canRunUnscopedFallback
-        ? db.prepare('UPDATE cafe_tables SET status = \'Available\' WHERE id = ?').bind(id).run()
-        : null
-    );
-  }
+    )
+  );
 
   return c.json({
     success: true,
-    message: `Table ${id} marked no-show; freed after ${timeoutMinutes} min`,
+    message: `Table ${id} marked no-show and released`,
     released_at: now,
   });
 });
@@ -463,7 +544,7 @@ floorPlanRouter.post('/:id/release', async (c) => {
   }
   const db = c.env.AURA_DB;
   const tenantId = resolveFloorPlanTenantId(c);
-  const canRunUnscopedFallback = !tenantId || tenantId === 'default' || tenantId === '*';
+  const canRunUnscopedFallback = false;
   const id = c.req.param('id');
   const table = await db.prepare('SELECT * FROM cafe_tables WHERE id = ?').bind(id).first<Record<string, unknown>>();
   if (!matchesTenantRow(table, tenantId)) return c.json({ success: false, error: 'Table not found' }, 404);
@@ -480,11 +561,17 @@ floorPlanRouter.post('/:id/release', async (c) => {
 
   const now = new Date().toISOString();
   await db.prepare(
-    "UPDATE cafe_tables SET status = 'Available', current_order_id = NULL WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+    "UPDATE cafe_tables SET status = 'Available', current_order_id = NULL, current_session_id = NULL WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
   ).bind(id, effectiveTableTenant).run().catch(() =>
-    canRunUnscopedFallback
-      ? db.prepare("UPDATE cafe_tables SET status = 'Available', current_order_id = NULL WHERE id = ?").bind(id).run().catch(() => null)
-      : null
+    db.prepare(
+      "UPDATE cafe_tables SET status = 'Available', current_order_id = NULL WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+    ).bind(id, effectiveTableTenant).run().catch(() =>
+      canRunUnscopedFallback
+        ? db.prepare("UPDATE cafe_tables SET status = 'Available', current_order_id = NULL, current_session_id = NULL WHERE id = ?").bind(id).run().catch(() =>
+            db.prepare("UPDATE cafe_tables SET status = 'Available', current_order_id = NULL WHERE id = ?").bind(id).run().catch(() => null)
+          )
+        : null
+    )
   );
   await db.prepare(
     "UPDATE cafe_tables SET status = 'Available' WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
@@ -631,6 +718,20 @@ async function handleFloorPlanTableStatusPatch(c: any) {
   if (!rawStatus) {
     return c.json({ success: false, error: 'status is required' }, 400);
   }
+  const ALLOWED_FLOOR_PLAN_STATUSES = new Set([
+    'available',
+    'free',
+    'occupied',
+    'reserved',
+    'cleaning',
+    'dirty',
+    'maintenance',
+    'inactive',
+  ]);
+  const lowerTarget = rawStatus.toLowerCase();
+  if (!ALLOWED_FLOOR_PLAN_STATUSES.has(lowerTarget)) {
+    return c.json({ success: false, error: 'Invalid table status' }, 400);
+  }
   let table: Record<string, unknown> | null = null;
   let useLegacyTable = false;
   try {
@@ -648,25 +749,38 @@ async function handleFloorPlanTableStatusPatch(c: any) {
       : tenantId === '*'
         ? 'default'
         : tenantId;
-  const lowerTarget = rawStatus.toLowerCase();
-  const isAvailableTarget = lowerTarget === 'available' || lowerTarget === 'free';
-  const isCleaningTarget = lowerTarget === 'cleaning';
-  if (isAvailableTarget && (await hasUnpaidActiveOrdersForTable(db, id, effectiveTableTenant))) {
+  const isNonOccupiedTarget = lowerTarget !== 'occupied';
+  if (isNonOccupiedTarget && (await hasUnpaidActiveOrdersForTable(db, id, effectiveTableTenant))) {
     return c.json({ success: false, error: 'Cannot release table with unpaid active orders' }, 409);
   }
   const now = new Date().toISOString();
   const tblName = useLegacyTable ? 'tables' : 'cafe_tables';
-  if (isAvailableTarget || isCleaningTarget) {
+  if (isNonOccupiedTarget) {
     await db
-      .prepare(`UPDATE ${tblName} SET status = ?, current_order_id = NULL WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`)
+      .prepare(`UPDATE ${tblName} SET status = ?, current_order_id = NULL, current_session_id = NULL WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`)
       .bind(rawStatus, id, effectiveTableTenant)
       .run()
+      .catch(() =>
+        db
+          .prepare(`UPDATE ${tblName} SET status = ?, current_order_id = NULL WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`)
+          .bind(rawStatus, id, effectiveTableTenant)
+          .run()
+      )
       .catch(() =>
         db.prepare(`UPDATE ${tblName} SET status = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`).bind(rawStatus, id, effectiveTableTenant).run()
       )
       .catch(() =>
         effectiveTableTenant === 'default'
-          ? db.prepare(`UPDATE ${tblName} SET status = ? WHERE id = ?`).bind(rawStatus, id).run()
+          ? db
+              .prepare(`UPDATE ${tblName} SET status = ?, current_order_id = NULL, current_session_id = NULL WHERE id = ?`)
+              .bind(rawStatus, id)
+              .run()
+              .catch(() =>
+                db.prepare(`UPDATE ${tblName} SET status = ?, current_order_id = NULL WHERE id = ?`).bind(rawStatus, id).run()
+              )
+              .catch(() =>
+                db.prepare(`UPDATE ${tblName} SET status = ? WHERE id = ?`).bind(rawStatus, id).run()
+              )
           : undefined
       );
     await db
@@ -682,7 +796,25 @@ async function handleFloorPlanTableStatusPatch(c: any) {
           )
           .bind(now, id, effectiveTableTenant, effectiveTableTenant)
           .run()
-          .catch(() => undefined)
+      )
+      .catch(() =>
+        effectiveTableTenant === 'default'
+          ? db
+              .prepare(
+                "UPDATE table_sessions SET status = 'closed', closed_at = ?, updated_at = ? WHERE table_id = ? AND status IN ('active', 'occupied', 'seated', 'ordering', 'paying', 'paid')"
+              )
+              .bind(now, now, id)
+              .run()
+              .catch(() =>
+                db
+                  .prepare(
+                    "UPDATE table_sessions SET status = 'completed', ended_at = ? WHERE table_id = ? AND status IN ('active', 'occupied', 'seated', 'ordering', 'paying', 'paid')"
+                  )
+                  .bind(now, id)
+                  .run()
+                  .catch(() => undefined)
+              )
+          : undefined
       );
   } else {
     await db

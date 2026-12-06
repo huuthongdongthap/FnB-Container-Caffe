@@ -94,18 +94,16 @@ describe('getRecentEvents', () => {
     expect(url).toContain('camera=front_door');
   });
 
-  it('falls back to mock events on HTTP error', async() => {
+  it('throws on HTTP error in live mode instead of fabricating mock events', async() => {
     const c = new FrigateClient({ url: 'https://f.local', apiKey: 'k', isMock: false });
     mockFetchOk({ error: 'fail' }, false, 500);
-    const result = await c.getRecentEvents();
-    expect(result.mock).toBe(true);
+    await expect(c.getRecentEvents()).rejects.toThrow('HTTP 500');
   });
 
-  it('falls back to mock events on network error', async() => {
+  it('throws on network error in live mode instead of fabricating mock events', async() => {
     const c = new FrigateClient({ url: 'https://f.local', apiKey: 'k', isMock: false });
     fetchStub.mockRejectedValue(new TypeError('fetch failed'));
-    const result = await c.getRecentEvents();
-    expect(result.mock).toBe(true);
+    await expect(c.getRecentEvents()).rejects.toThrow('fetch failed');
   });
 
   it('handles non-array response by returning empty list', async() => {
@@ -137,12 +135,10 @@ describe('getEvent', () => {
     expect(fetchStub).toHaveBeenCalledWith('https://f.local/api/events/evt-1', expect.any(Object));
   });
 
-  it('returns empty event on HTTP error', async() => {
+  it('throws on HTTP error in live mode', async() => {
     const c = new FrigateClient({ url: 'https://f.local', apiKey: 'k', isMock: false });
     mockFetchOk({}, false, 404);
-    const result = await c.getEvent('missing');
-    expect(result.event.id).toBe('missing');
-    expect(result.event.camera).toBe('');
+    await expect(c.getEvent('missing')).rejects.toThrow('HTTP 404');
   });
 });
 
@@ -167,10 +163,9 @@ describe('getCameraSnap', () => {
     expect((init as Record<string, unknown>).method).toBe('HEAD');
   });
 
-  it('returns empty URL on HEAD failure', async() => {
+  it('throws on HEAD failure in live mode', async() => {
     const c = new FrigateClient({ url: 'https://f.local', apiKey: 'k', isMock: false });
     mockFetchOk({}, false, 503);
-    const result = await c.getCameraSnap('cam1');
-    expect(result.snapshotUrl).toBe('');
+    await expect(c.getCameraSnap('cam1')).rejects.toThrow('HTTP 503');
   });
 });

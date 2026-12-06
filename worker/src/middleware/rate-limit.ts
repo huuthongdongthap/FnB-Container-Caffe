@@ -129,6 +129,13 @@ export const ORDER_RATE_LIMIT: RateLimitConfig = {
   errorMessage: 'Quá nhiều đơn hàng. Vui lòng thử lại sau 10 phút.'
 };
 
+export const ORDER_TRACK_RATE_LIMIT: RateLimitConfig = {
+  max: 60,
+  windowSec: 60,
+  keyPrefix: 'rate:order-track',
+  errorMessage: 'Too many order tracking requests. Please try again in 1 minute.'
+};
+
 /**
  * POS checkout is staff-driven and bursts during a rush, so it gets a higher
  * ceiling than the customer-facing order limit — never zero. Keyed per user,
@@ -219,7 +226,16 @@ export async function checkRateLimit(
     envRecord?.ENVIRONMENT === 'test'
   );
   const origin = c.req.header('origin') || c.req.header('referer') || '';
-  if (allowTestHarness && (origin.includes('localhost') || origin.includes('127.0.0.1'))) {
+  let isLocalOrigin = false;
+  if (origin) {
+    try {
+      const parsedOrigin = new URL(origin);
+      isLocalOrigin = parsedOrigin.hostname === 'localhost' || parsedOrigin.hostname === '127.0.0.1';
+    } catch {
+      isLocalOrigin = false;
+    }
+  }
+  if (allowTestHarness && isLocalOrigin) {
     return true;
   }
   const isTestBypass = allowTestHarness && c.req.header('x-playwright-test') === 'true';

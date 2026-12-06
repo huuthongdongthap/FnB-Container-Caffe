@@ -113,8 +113,21 @@
 <main id="main-content">
 <div id="root"></div>
 <script>
-// CHANGE-ME: Replace with your Cloudflare Worker URL (e.g. https://your-cafe.pages.dev)
-const API_BASE = 'https://aura-cafe.pages.dev';
+function resolveApiBase(apiParam) {
+  const fallback = window.location.origin && /^https?:\/\//i.test(window.location.origin)
+    ? window.location.origin
+    : 'https://auraspace.cafe';
+  if (!apiParam) return fallback;
+  try {
+    const url = new URL(apiParam, fallback);
+    const allowed = url.origin === window.location.origin ||
+      /^https:\/\/(?:[a-z0-9-]+\.)?auraspace\.(?:cafe|vn)$/i.test(url.origin) ||
+      /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(url.origin);
+    return allowed ? url.origin : fallback;
+  } catch { return fallback; }
+}
+const _apiParam = new URLSearchParams(window.location.search).get('api');
+const API_BASE = resolveApiBase(_apiParam);
 const ROOT = document.getElementById('root');
 
 let carouselInterval = null;
@@ -142,11 +155,14 @@ async function renderPromos(data) {
     const p = promos[i];
     const activeClass = i === 0 ? ' active' : '';
     html += '<div class="promo-card' + activeClass + '" data-index="' + i + '">';
-    if (p.percent) {
-      html += '<div class="promo-discount">-' + p.percent + '<span class="percent-sign">%</span></div>';
+    const percent = Number(p.percent);
+    if (Number.isFinite(percent)) {
+      html += '<div class="promo-discount">-' + escapeHtml(String(percent)) + '<span class="percent-sign">%</span></div>';
+    } else if (p.percent) {
+      html += '<div class="promo-discount">-' + escapeHtml(String(p.percent)) + '<span class="percent-sign">%</span></div>';
     }
     html += '<div class="promo-title">' + escapeHtml(p.code) + '</div>';
-    html += '<div class="promo-expiry"><strong>' + formatExpiry(p.expires_at) + '</strong></div>';
+    html += '<div class="promo-expiry"><strong>' + escapeHtml(formatExpiry(p.expires_at)) + '</strong></div>';
     html += '</div>';
   }
   html += '</div>';

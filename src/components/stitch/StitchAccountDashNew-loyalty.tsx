@@ -2,6 +2,7 @@
  * DashLoyaltySection — loyalty progress card for StitchAccountDashNew
  */
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import type { DashLoyaltyData } from './StitchAccountDashNew-types';
 import { BODY_FONT, DISPLAY_FONT } from './StitchAccountDashNew-constants';
 
@@ -51,7 +52,10 @@ export function DashLoyaltySection({ loyalty, tier, setGlassCardRef }: DashLoyal
             className="text-base text-[var(--aura-chrome-bright)]"
             style={{ fontFamily: BODY_FONT, fontWeight: 400, lineHeight: '1.6' }}
           >
-            {loyalty.pointsToNext.toLocaleString()} {t('stitch.accountDashboard.pts', 'pts')} {t('stitch.accountDashboard.pointsToGo', 'to go')}
+            {t('stitch.accountDashboard.pointsToGo', {
+              count: loyalty.pointsToNext,
+              defaultValue: `${loyalty.pointsToNext.toLocaleString()} pts to go`,
+            })}
           </p>
         </div>
       </div>
@@ -70,6 +74,16 @@ export function DashLoyaltySection({ loyalty, tier, setGlassCardRef }: DashLoyal
       >
         <span>{tier}</span>
         <span>{loyalty.nextTier}</span>
+      </div>
+
+      <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-3">
+        <Link
+          to="/loyalty"
+          data-testid="dash-loyalty-cta"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--aura-chrome-bright)] hover:underline"
+        >
+          <span>{t('stitch.accountDashboard.viewLoyaltyWallet', 'Xem lịch sử điểm, Ví hoàn tiền & Đổi quà →')}</span>
+        </Link>
       </div>
     </section>
   );

@@ -21,8 +21,22 @@ import { isHQSuperAdmin } from './tenant';
 const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 const EXEMPT_PREFIXES = [
-  '/api/auth/',
-  '/api/v1/auth/',
+  '/api/auth/login',
+  '/api/auth/logout',
+  '/api/auth/refresh',
+  '/api/auth/forgot-password',
+  '/api/auth/reset-password',
+  '/api/auth/verify-email',
+  '/api/auth/change-password',
+  '/mobile/login',
+  '/mobile/refresh',
+  '/api/v1/auth/login',
+  '/api/v1/auth/logout',
+  '/api/v1/auth/refresh',
+  '/api/v1/auth/forgot-password',
+  '/api/v1/auth/reset-password',
+  '/api/v1/auth/verify-email',
+  '/api/v1/auth/change-password',
   '/api/saas/signup',
   '/api/saas/check-slug',
   '/api/saas/billing',
@@ -34,40 +48,66 @@ const EXEMPT_PREFIXES = [
   '/api/health',
 ];
 
-export function isSaasWriteExemptPath(pathname: string): boolean {
-  return EXEMPT_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+function isControlTenantId(tenantId: string): boolean {
+  const clean = tenantId.trim();
+  return !clean || clean === 'default' || clean.toLowerCase() === 'hq' || clean === '*';
 }
 
-function resolveGuestCandidateTenant(c: Context<{ Bindings: Env }>): string {
+export function isSaasWriteExemptPath(pathname: string): boolean {
+  const normalized = pathname.replace(/^\/api\/v1(?=\/|$)/, '/api');
+  return EXEMPT_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+}
+
+async function resolveGuestCandidateTenants(c: Context<{ Bindings: Env }>): Promise<string[]> {
+  const candidates = new Set<string>();
+  const addCandidate = (value: unknown) => {
+    const clean = String(value ?? '').trim();
+    if (!isControlTenantId(clean)) {
+      candidates.add(clean);
+    }
+  };
+
   const ctxGetter = (c as unknown as { get?: (k: string) => unknown }).get;
-  const fromCtx = String(ctxGetter?.('tenantId') || ctxGetter?.('hostTenantId') || '').trim();
-  if (fromCtx) return fromCtx;
+  addCandidate(ctxGetter?.('tenantId'));
+  addCandidate(ctxGetter?.('hostTenantId'));
+
   const readHeader = (name: string): string =>
     typeof c.req.header === 'function'
       ? c.req.header(name) || ''
       : c.req.raw?.headers.get(name) || '';
-  const fromHeader = (
-    readHeader('X-Tenant-ID') ||
-    readHeader('x-tenant-id') ||
-    readHeader('X-Store-ID') ||
-    readHeader('x-store-id') ||
-    ''
-  ).trim();
-  if (fromHeader) return fromHeader;
+  addCandidate(readHeader('X-Tenant-ID') || readHeader('x-tenant-id'));
+  addCandidate(readHeader('X-Store-ID') || readHeader('x-store-id'));
+
   const rawUrl = c.req.url || c.req.raw?.url || 'http://localhost';
   const searchParams = new URL(rawUrl, 'http://localhost').searchParams;
   const readQuery = (name: string): string =>
     typeof c.req.query === 'function'
       ? c.req.query(name) || ''
       : searchParams.get(name) || '';
-  const fromQuery = (
-    readQuery('tenant_id') ||
-    readQuery('tenantId') ||
-    readQuery('store_id') ||
-    readQuery('storeId') ||
-    ''
-  ).trim();
-  return fromQuery;
+  addCandidate(readQuery('tenant_id') || readQuery('tenantId'));
+  addCandidate(readQuery('store_id') || readQuery('storeId'));
+
+  // Inspect JSON body for tenant_id / store_id on public guest write routes (bounded by Content-Length)
+  const contentType = (readHeader('content-type') || readHeader('Content-Type') || '').toLowerCase();
+  const contentLength = Number(readHeader('content-length') || readHeader('Content-Length') || '0');
+  if (
+    contentType.includes('application/json') &&
+    (!Number.isFinite(contentLength) || contentLength <= 65536) &&
+    c.req.raw &&
+    typeof c.req.raw.clone === 'function'
+  ) {
+    try {
+      const parsed = (await c.req.raw.clone().json()) as Record<string, unknown> | null;
+      if (parsed && typeof parsed === 'object') {
+        addCandidate(parsed.tenant_id ?? parsed.tenantId);
+        addCandidate(parsed.store_id ?? parsed.storeId);
+      }
+    } catch {
+      // Ignore invalid JSON; downstream route validation will handle it
+    }
+  }
+
+  return Array.from(candidates);
 }
 
 /**
@@ -115,8 +155,8 @@ export async function enforceSaasWriteGuard(
             tenantId: session.payload.tenantId,
           };
         } else if (session && 'blocked' in session) {
-          const guestTenant = resolveGuestCandidateTenant(c);
-          if (!guestTenant || guestTenant === 'default' || guestTenant === 'hq' || guestTenant === '*') {
+          const guestTenants = await resolveGuestCandidateTenants(c);
+          if (guestTenants.length === 0) {
             return null;
           }
         }
@@ -130,27 +170,43 @@ export async function enforceSaasWriteGuard(
     return null;
   }
 
-  const resolvedTenant = resolvedUser
+  const userTenant = resolvedUser
     ? String(resolvedUser.tenantId || resolvedUser.tenant_id || '').trim()
-    : resolveGuestCandidateTenant(c);
+    : '';
+  // Only scan guest candidate headers/body when the caller is NOT authenticated.
+  const candidateTenants = resolvedUser ? [] : await resolveGuestCandidateTenants(c);
+  const pilotTenant =
+    typeof c.env?.PILOT_TENANT_ID === 'string' &&
+    c.env.PILOT_TENANT_ID.trim() &&
+    c.env.PILOT_TENANT_ID.trim() !== '*'
+      ? c.env.PILOT_TENANT_ID.trim()
+      : '';
+  const targetTenants = Array.from(
+    new Set([userTenant, ...candidateTenants].filter((tid) => !isControlTenantId(tid)))
+  );
+  if (targetTenants.length === 0 && pilotTenant && !isControlTenantId(pilotTenant)) {
+    targetTenants.push(pilotTenant);
+  }
 
-  if (!resolvedTenant || resolvedTenant === 'default' || resolvedTenant === 'hq' || resolvedTenant === '*') {
+  if (targetTenants.length === 0) {
     return null;
   }
 
-  const check = await assertTenantWritable(db, resolvedTenant);
-  if (!check.allowed) {
-    return c.json(
-      {
-        ok: false,
-        success: false,
-        code: check.code || 'subscription_expired_readonly',
-        error: check.code || 'subscription_expired_readonly',
-        message: check.message,
-        lifecycleState: check.entitlement.lifecycleState,
-      },
-      402
-    );
+  for (const resolvedTenant of targetTenants) {
+    const check = await assertTenantWritable(db, resolvedTenant);
+    if (!check.allowed) {
+      return c.json(
+        {
+          ok: false,
+          success: false,
+          code: check.code || 'subscription_expired_readonly',
+          error: check.code || 'subscription_expired_readonly',
+          message: check.message,
+          lifecycleState: check.entitlement.lifecycleState,
+        },
+        402
+      );
+    }
   }
 
   return null;

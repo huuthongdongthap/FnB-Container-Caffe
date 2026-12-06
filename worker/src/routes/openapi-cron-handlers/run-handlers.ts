@@ -88,17 +88,23 @@ async function writeCronRunAudit(
     } catch {
       try {
         await db.prepare(
-          'INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-        ).bind(`audit_${crypto.randomUUID()}`, userId, action, 'cron_run', runId, metaStr, now).run();
+          'INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, tenant_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+        ).bind(userId, userId, action, 'cron_run', runId, metaStr, effectiveTenant, now).run();
       } catch {
         try {
           await db.prepare(
-            'INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-          ).bind(userId, userId, userId, action, 'cron_run', runId, 'cron_run', runId, metaStr, metaStr, now).run();
+            'INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+          ).bind(`audit_${crypto.randomUUID()}`, userId, action, 'cron_run', runId, metaStr, now).run();
         } catch {
-          await db.prepare(
-            'INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-          ).bind(userId, userId, action, 'cron_run', runId, metaStr, now).run().catch(() => {});
+          try {
+            await db.prepare(
+              'INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            ).bind(userId, userId, userId, action, 'cron_run', runId, 'cron_run', runId, metaStr, metaStr, now).run();
+          } catch {
+            await db.prepare(
+              'INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+            ).bind(userId, userId, action, 'cron_run', runId, metaStr, now).run().catch(() => {});
+          }
         }
       }
     }
@@ -143,7 +149,7 @@ export function registerRunHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
           'INSERT INTO cron_runs (id, job_id, status, tenant_id, started_at) VALUES (?, ?, ?, ?, ?)'
         ).bind(runId, id, 'running', writeTenant, now).run();
         usedMinimalCronRunSchema = true;
-      } catch {
+      } catch (insertErr) {
         if (tenantId === 'default') {
           await db.prepare(
             'INSERT INTO cron_runs (id, job_id, status, payload, started_at, created_at) VALUES (?, ?, ?, ?, ?, ?)'
@@ -153,14 +159,7 @@ export function registerRunHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
             ).bind(runId, id, 'running', now).run();
           });
         } else {
-          await db.prepare("ALTER TABLE cron_runs ADD COLUMN tenant_id TEXT DEFAULT 'default'").run().catch(() => {});
-          await db.prepare(
-            'INSERT INTO cron_runs (id, job_id, status, payload, tenant_id, started_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-          ).bind(runId, id, 'running', runPayload, writeTenant, now, now).run().catch(async () => {
-            await db.prepare(
-              'INSERT INTO cron_runs (id, job_id, status, tenant_id, started_at) VALUES (?, ?, ?, ?, ?)'
-            ).bind(runId, id, 'running', writeTenant, now).run();
-          });
+          throw insertErr;
         }
       }
     }
@@ -270,16 +269,13 @@ export function registerRunHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       await db.prepare(
         'INSERT INTO cron_runs (id, job_id, status, payload, tenant_id, started_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).bind(newRunId, run.job_id, 'running', retryPayload, writeTenant, now, now).run();
-    } catch {
+    } catch (insertErr) {
       if (tenantId === 'default') {
         await db.prepare(
           'INSERT INTO cron_runs (id, job_id, status, payload, started_at, created_at) VALUES (?, ?, ?, ?, ?, ?)'
         ).bind(newRunId, run.job_id, 'running', retryPayload, now, now).run();
       } else {
-        await db.prepare("ALTER TABLE cron_runs ADD COLUMN tenant_id TEXT DEFAULT 'default'").run().catch(() => {});
-        await db.prepare(
-          'INSERT INTO cron_runs (id, job_id, status, payload, tenant_id, started_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
-        ).bind(newRunId, run.job_id, 'running', retryPayload, writeTenant, now, now).run();
+        throw insertErr;
       }
     }
 

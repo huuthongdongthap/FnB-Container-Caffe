@@ -48,7 +48,7 @@ export function RewardHistory() {
                 </td>
                 <td className="p-4 text-[var(--aura-chrome-bright)]">{row.source}</td>
                 <td className="p-4 text-right font-semibold text-[var(--aura-tertiary)]">
-                  +${row.credit.toFixed(2)}
+                  +{new Intl.NumberFormat('vi-VN').format(Math.round(row.credit))}₫
                 </td>
               </tr>
             ))}

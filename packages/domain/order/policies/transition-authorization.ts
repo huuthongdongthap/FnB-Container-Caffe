@@ -28,14 +28,17 @@ const STAFF_TARGETS: Record<string, readonly string[]> = {
   pending: ['confirmed'],
   confirmed: ['preparing'],
   preparing: ['ready'],
-  ready: ['served'],
+  ready: ['served', 'delivering'],
+  delivering: ['delivered', 'failed'],
   served: ['completed'],
+  delivered: ['completed'],
 };
 
 /** Fulfilment moves a rider owns once the order has left the kitchen. */
 const RIDER_TARGETS: Record<string, readonly string[]> = {
-  ready: ['delivered'],
-  delivered: ['completed'],
+  ready: ['delivering', 'delivered'],
+  delivering: ['delivered', 'failed', 'cancelled'],
+  delivered: ['completed', 'failed', 'cancelled'],
 };
 
 /** Kitchen stations move work through prep and counter pickup, never billing completion. */
@@ -124,9 +127,11 @@ const ROLE_ALIASES: Record<string, ActorRole> = {
   owner: 'admin',
   supervisor: 'manager',
   waiter: 'staff',
+  phuc_vu: 'staff',
   cashier: 'staff',
   barista: 'kitchen',
   chef: 'kitchen',
+  bep: 'kitchen',
   driver: 'rider',
   delivery: 'rider',
   shipper: 'rider',

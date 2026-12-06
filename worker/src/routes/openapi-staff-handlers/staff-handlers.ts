@@ -6,11 +6,10 @@ import { getDatabase, matchesTenantRow } from '../../lib/db';
 import { hashPassword } from '../../lib/jwt';
 import { getTenantId, isHQSuperAdmin } from '../../middleware/tenant';
 import { loadStaffAccount, SessionUnavailableError } from '../../lib/staff-session';
-import { PilotStoreError, resolvePilotStore } from '../../lib/pilot-store';
 import { staffManagementDenial, staffMutationGuard } from '../../lib/staff-account-mutation';
 import { createStaffIdentity, staffEmailInUse } from '../../lib/staff-login-identity';
 
-import { extractRequestedShiftTenant, shiftScope } from '../../../../packages/domain/shift/commands/shift-access';
+import { extractRequestedShiftTenant, isTenantShiftsOptedOut, shiftScope } from '../../../../packages/domain/shift/commands/shift-access';
 import { listShifts } from '../../../../packages/domain/shift/commands/shift-repository';
 import { shiftDto, attendanceDto } from '../../../../packages/domain/shift/model/shift-types';
 
@@ -48,25 +47,32 @@ async function writeStaffAuditLog(
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).bind(userId, userId, userId, action, entityType, entityId, entityType, entityId, enrichedMeta, enrichedMeta, effectiveTenant, now).run();
     } catch {
-      if (effectiveTenant === 'default') {
-        try {
-          await db.prepare(
-            `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`
-          ).bind(auditId, userId, action, entityType, entityId, enrichedMeta, now).run();
-        } catch {
+      try {
+        await db.prepare(
+          `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, tenant_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(userId, userId, action, entityType, entityId, enrichedMeta, effectiveTenant, now).run();
+      } catch {
+        if (effectiveTenant === 'default') {
           try {
             await db.prepare(
-              `INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-            ).bind(userId, userId, userId, action, entityType, entityId, entityType, entityId, enrichedMeta, enrichedMeta, now).run();
+              `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`
+            ).bind(auditId, userId, action, entityType, entityId, enrichedMeta, now).run();
           } catch {
             try {
               await db.prepare(
-                `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
-              ).bind(userId, userId, action, entityType, entityId, enrichedMeta, now).run().catch(() => {});
+                `INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              ).bind(userId, userId, userId, action, entityType, entityId, entityType, entityId, enrichedMeta, enrichedMeta, now).run();
             } catch {
-              // Ignore audit log error
+              try {
+                await db.prepare(
+                  `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+                ).bind(userId, userId, action, entityType, entityId, enrichedMeta, now).run().catch(() => {});
+              } catch {
+                // Ignore audit log error
+              }
             }
           }
         }
@@ -149,6 +155,10 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     const { tenantId } = tenantCheck;
     const query = c.req.valid('query');
     const { page = 1, limit = 20, sort = 'name', order = 'asc', role, isActive, search } = query;
+    const caller = c.get('user');
+    const canViewUnmaskedPii = Boolean(
+      caller?.role && ['owner', 'admin', 'manager'].includes(String(caller.role).toLowerCase())
+    );
 
     let whereClause = "WHERE role != 'customer'";
     const params: (string | number)[] = [];
@@ -166,8 +176,13 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       params.push(isActive ? 1 : 0);
     }
     if (search) {
-      whereClause += ' AND (name LIKE ? OR email LIKE ? OR phone LIKE ?)';
-      params.push(`%${search}%`, `%${search}%`, `%${search}%`);
+      if (canViewUnmaskedPii) {
+        whereClause += ' AND (name LIKE ? OR email LIKE ? OR phone LIKE ? OR id IN (SELECT staff_id FROM staff_login_identities WHERE email LIKE ?))';
+        params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+      } else {
+        whereClause += ' AND name LIKE ?';
+        params.push(`%${search}%`);
+      }
     }
 
     const offset = (page - 1) * limit;
@@ -193,11 +208,18 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       total = countResult?.total || 0;
 
       const rows = (await db.prepare(
-        `SELECT id, name, email, phone, role, locale, is_active, avatar_url, hire_date, created_at, updated_at
+        `SELECT id, name, email, phone, role, locale, is_active, avatar_url, hire_date, hourly_rate, created_at, updated_at
          FROM users ${whereClause}
          ORDER BY ${orderClause}
          LIMIT ? OFFSET ?`
-      ).bind(...params, limit, offset).all()) as { results: any[] };
+      ).bind(...params, limit, offset).all().catch(() =>
+        db.prepare(
+          `SELECT id, name, email, phone, role, locale, is_active, avatar_url, hire_date, created_at, updated_at
+           FROM users ${whereClause}
+           ORDER BY ${orderClause}
+           LIMIT ? OFFSET ?`
+        ).bind(...params, limit, offset).all()
+      )) as { results: any[] };
       rawRows = rows.results || [];
     } catch {
       let canonicalWhere = "WHERE role != 'customer'";
@@ -215,8 +237,13 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         canonicalParams.push(isActive ? 1 : 0);
       }
       if (search) {
-        canonicalWhere += ' AND (name LIKE ? OR phone LIKE ?)';
-        canonicalParams.push(`%${search}%`, `%${search}%`);
+        if (canViewUnmaskedPii) {
+          canonicalWhere += ' AND (name LIKE ? OR phone LIKE ?)';
+          canonicalParams.push(`%${search}%`, `%${search}%`);
+        } else {
+          canonicalWhere += ' AND name LIKE ?';
+          canonicalParams.push(`%${search}%`);
+        }
       }
       const canonicalSort = ['name', 'role', 'created_at'].includes(sortCol) ? sortCol : 'name';
       const countResult = (await db.prepare(
@@ -225,18 +252,53 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       total = countResult?.total || 0;
 
       const rows = (await db.prepare(
-        `SELECT id, phone, name, role, is_active, created_at, updated_at
+        `SELECT id, phone, name, role, is_active, hourly_rate, created_at, updated_at
          FROM users ${canonicalWhere}
          ORDER BY ${canonicalSort} ${sortDir}
          LIMIT ? OFFSET ?`
-      ).bind(...canonicalParams, limit, offset).all()) as { results: any[] };
+      ).bind(...canonicalParams, limit, offset).all().catch(() =>
+        db.prepare(
+          `SELECT id, phone, name, role, is_active, created_at, updated_at
+           FROM users ${canonicalWhere}
+           ORDER BY ${canonicalSort} ${sortDir}
+           LIMIT ? OFFSET ?`
+        ).bind(...canonicalParams, limit, offset).all()
+      )) as { results: any[] };
       rawRows = rows.results || [];
     }
 
-    const caller = c.get('user');
-    const canViewUnmaskedPii = Boolean(
-      caller?.role && ['owner', 'admin', 'manager'].includes(String(caller.role).toLowerCase())
-    );
+    const typedRows = rawRows as Array<Record<string, unknown> & { id?: string; email?: string | null }>;
+    const missingEmailIds = typedRows
+      .filter((r) => !String(r?.email || '').trim() && r?.id)
+      .map((r) => String(r.id));
+    if (missingEmailIds.length > 0) {
+      try {
+        const emailById = new Map<string, string>();
+        for (let i = 0; i < missingEmailIds.length; i += 80) {
+          const idChunk = missingEmailIds.slice(i, i + 80);
+          const placeholders = idChunk.map(() => '?').join(', ');
+          const idRows = (await db
+            .prepare(`SELECT staff_id, email FROM staff_login_identities WHERE staff_id IN (${placeholders})`)
+            .bind(...idChunk)
+            .all()) as { results?: Array<{ staff_id: string; email?: string | null }> };
+          for (const row of idRows.results || []) {
+            if (row?.staff_id && row?.email) {
+              emailById.set(row.staff_id, row.email);
+            }
+          }
+        }
+        if (emailById.size > 0) {
+          rawRows = typedRows.map((r) =>
+            !String(r?.email || '').trim() && emailById.has(String(r.id))
+              ? { ...r, email: emailById.get(String(r.id)) }
+              : r
+          );
+        }
+      } catch {
+        // Ignore when staff_login_identities table is absent in minimal test schemas
+      }
+    }
+
     const staff = rawRows.map((s: any) => ({
       ...s,
       email: canViewUnmaskedPii || s.id === caller?.id ? (s.email ?? null) : null,
@@ -244,6 +306,8 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       role: s.role,
       locale: s.locale ?? 'vi',
       isActive: s.is_active === 1,
+      hourlyRate: canViewUnmaskedPii || s.id === caller?.id ? (s.hourly_rate ?? null) : null,
+      hourly_rate: canViewUnmaskedPii || s.id === caller?.id ? (s.hourly_rate ?? null) : null,
       hireDate: s.hire_date ?? null,
       createdAt: s.created_at,
       updatedAt: s.updated_at,
@@ -268,40 +332,72 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     if (!account.ok || (tenantId !== '*' && ((account.account.tenant_id || '').trim() || 'default') !== tenantId)) return c.json({ success: false, error: 'Staff not found' }, 404);
 
 
-    let staff: { id: string; name: string; email?: string | null; phone?: string | null; role: string; locale?: string; is_active: number; avatar_url?: string | null; hire_date?: string | null; created_at: string; updated_at: string } | null = null;
+    type StaffProfileRow = {
+      id: string;
+      name: string;
+      email?: string | null;
+      phone?: string | null;
+      role: string;
+      locale?: string;
+      is_active: number;
+      avatar_url?: string | null;
+      hire_date?: string | null;
+      hourly_rate?: number | null;
+      created_at: string;
+      updated_at: string;
+    };
+    let staff: StaffProfileRow | null = null;
     try {
       staff = await db.prepare(
-        `SELECT id, name, email, phone, role, locale, is_active, avatar_url, hire_date, created_at, updated_at
+        `SELECT id, name, email, phone, role, locale, is_active, avatar_url, hire_date, hourly_rate, created_at, updated_at
          FROM users WHERE id = ? AND role != 'customer'`
-      ).bind(id).first();
+      ).bind(id).first<StaffProfileRow>().catch(() =>
+        db.prepare(
+          `SELECT id, name, email, phone, role, locale, is_active, avatar_url, hire_date, created_at, updated_at
+           FROM users WHERE id = ? AND role != 'customer'`
+        ).bind(id).first<StaffProfileRow>()
+      );
     } catch {
       staff = await db.prepare(
-        `SELECT id, phone, name, role, is_active, created_at, updated_at
+        `SELECT id, phone, name, role, is_active, hourly_rate, created_at, updated_at
          FROM users WHERE id = ? AND role != 'customer'`
-      ).bind(id).first();
+      ).bind(id).first<StaffProfileRow>().catch(() =>
+        db.prepare(
+          `SELECT id, phone, name, role, is_active, created_at, updated_at
+           FROM users WHERE id = ? AND role != 'customer'`
+        ).bind(id).first<StaffProfileRow>()
+      );
     }
 
     if (!staff) {
       return c.json({ success: false, error: 'Staff not found' }, 404);
     }
-
-    const targetStaffTenant = (account.account.tenant_id || '').trim() || 'default';
-    let shiftsAvailability: { available: true } | { available: false; reason: 'pilot_restricted' | 'pilot_unconfigured' } = { available: true };
-    const hasExplicitPilot = c.env.PILOT_TENANT_ID !== undefined || c.env.ENVIRONMENT === 'production' || c.env.NODE_ENV === 'production';
-    if (hasExplicitPilot) {
+    if (!String(staff.email || '').trim()) {
       try {
-        const pilotTenant = resolvePilotStore(c.env);
-        if (!tenantCheck.isHq && targetStaffTenant !== pilotTenant) {
-          shiftsAvailability = { available: false, reason: 'pilot_restricted' };
+        const identity = await db
+          .prepare('SELECT email FROM staff_login_identities WHERE staff_id = ? LIMIT 1')
+          .bind(id)
+          .first<{ email?: string | null }>();
+        if (identity?.email) {
+          staff = { ...staff, email: identity.email };
         }
-      } catch (error) {
-        if (!(error instanceof PilotStoreError)) throw error;
-        shiftsAvailability = { available: false, reason: 'pilot_unconfigured' };
+      } catch {
+        // Ignore when staff_login_identities table is absent in minimal test schemas
       }
     }
+
+    const rawTargetTenant = (account.account.tenant_id || '').trim();
+    const targetStaffTenant = !rawTargetTenant || rawTargetTenant === '*' || rawTargetTenant.toLowerCase() === 'hq'
+      ? (tenantId !== '*' ? tenantId : 'default')
+      : rawTargetTenant;
+    const tenantOptedOut = await isTenantShiftsOptedOut(c.env, db, targetStaffTenant);
+    const shiftsAvailability: { available: true } | { available: false; reason: 'pilot_restricted' | 'pilot_unconfigured' | 'tenant_disabled' } =
+      tenantOptedOut
+        ? { available: false, reason: 'tenant_disabled' }
+        : { available: true };
     let shiftResults: ReturnType<typeof shiftDto>[] = [];
     let attendanceResults: ReturnType<typeof attendanceDto>[] = [];
-    // Profile authorization above is independent of the optional attendance pilot.
+    // Profile authorization above is independent of per-tenant shift opt-out.
     // All other scope, authorization and storage errors must still fail closed.
     if (shiftsAvailability.available) {
       const scope = await shiftScope(c.env, c.get('user'), tenantId === '*' ? targetStaffTenant : tenantId);
@@ -324,6 +420,8 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         role: staff.role,
         locale: staff.locale ?? 'vi',
         isActive: staff.is_active === 1,
+        hourlyRate: canViewUnmaskedPii || staff.id === caller?.id ? (staff.hourly_rate ?? null) : null,
+        hourly_rate: canViewUnmaskedPii || staff.id === caller?.id ? (staff.hourly_rate ?? null) : null,
         hireDate: staff.hire_date ?? null,
         createdAt: staff.created_at,
         updatedAt: staff.updated_at,
@@ -344,7 +442,7 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     if (!['owner', 'manager', 'admin'].includes(user?.role)) {
       return c.json({ success: false, error: 'Không đủ quyền tạo tài khoản nhân viên' }, 403);
     }
-    if (body.role === 'owner' && user?.role !== 'owner' && user?.role !== 'admin') {
+    if (body.role === 'owner' && user?.role !== 'owner' && !isHQSuperAdmin(user)) {
       return c.json({ success: false, error: 'Only owners can create owner accounts' }, 403);
     }
     if (body.role === 'admin' && user?.role !== 'admin') {
@@ -420,20 +518,21 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     }
 
     // Check if email exists within the target tenant
+    const normalizedEmail = String(body.email || '').trim().toLowerCase();
     let existing: Record<string, unknown> | null = null;
     try {
       existing = await db
         .prepare(
-          "SELECT id, tenant_id FROM users WHERE email = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          "SELECT id, tenant_id FROM users WHERE LOWER(email) = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
         )
-        .bind(body.email, staffTenant)
+        .bind(normalizedEmail, staffTenant)
         .first<Record<string, unknown>>();
     } catch {
       if (staffTenant === 'default') {
         try {
           const unscopedEmail = await db
-            .prepare('SELECT id, tenant_id FROM users WHERE email = ?')
-            .bind(body.email)
+            .prepare('SELECT id, tenant_id FROM users WHERE LOWER(email) = ?')
+            .bind(normalizedEmail)
             .first<Record<string, unknown>>();
           if (unscopedEmail && matchesTenantRow(unscopedEmail, staffTenant)) {
             existing = unscopedEmail;
@@ -441,8 +540,8 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         } catch {
           try {
             const legacyEmail = await db
-              .prepare('SELECT id FROM users WHERE email = ?')
-              .bind(body.email)
+              .prepare('SELECT id FROM users WHERE LOWER(email) = ?')
+              .bind(normalizedEmail)
               .first<Record<string, unknown>>();
             if (legacyEmail && matchesTenantRow(legacyEmail, staffTenant)) {
               existing = legacyEmail;
@@ -505,15 +604,47 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     const passwordHash = await hashPassword(body.password);
     const id = crypto.randomUUID();
 
-    if (!await createStaffIdentity(c.env, { id, name: body.name, email: body.email,
+    if (!await createStaffIdentity(c.env, { id, name: body.name, email: normalizedEmail,
       phone: body.phone || '', role: body.role, tenant_id: staffTenant,
       password: passwordHash, active: body.isActive !== false })) {
       return c.json({ success: false, error: 'Email already exists' }, 409);
     }
+    await db.prepare('UPDATE users SET email = ? WHERE id = ?').bind(normalizedEmail, id).run().catch(() => {});
+    const extraSets: string[] = [];
+    const extraParams: (string | number | null)[] = [];
+    if (body.locale !== undefined) {
+      extraSets.push('locale = ?');
+      extraParams.push(body.locale);
+    }
+    if (body.hourlyRate !== undefined) {
+      extraSets.push('hourly_rate = ?');
+      extraParams.push(body.hourlyRate);
+    }
+    if (body.hireDate !== undefined) {
+      extraSets.push('hire_date = ?');
+      extraParams.push(body.hireDate);
+    }
+    if (extraSets.length > 0) {
+      await db
+        .prepare(`UPDATE users SET ${extraSets.join(', ')} WHERE id = ?`)
+        .bind(...extraParams, id)
+        .run()
+        .catch(async () => {
+          if (body.hourlyRate !== undefined) {
+            await db.prepare('UPDATE users SET hourly_rate = ? WHERE id = ?').bind(body.hourlyRate, id).run().catch(() => {});
+          }
+          if (body.locale !== undefined) {
+            await db.prepare('UPDATE users SET locale = ? WHERE id = ?').bind(body.locale, id).run().catch(() => {});
+          }
+          if (body.hireDate !== undefined) {
+            await db.prepare('UPDATE users SET hire_date = ? WHERE id = ?').bind(body.hireDate, id).run().catch(() => {});
+          }
+        });
+    }
     if (c.env.AUTH_KV) {
-      const credential = JSON.stringify({ id, name: body.name, email: body.email, role: body.role,
+      const credential = JSON.stringify({ id, name: body.name, email: normalizedEmail, role: body.role,
         phone: body.phone || '', password: passwordHash, tenant_id: staffTenant, active: body.isActive !== false, auth_version: 1 });
-      await c.env.AUTH_KV.put(`user:${body.email}`, credential).catch(() => {});
+      await c.env.AUTH_KV.put(`user:${normalizedEmail}`, credential).catch(() => {});
       await c.env.AUTH_KV.put(`user:${id}`, credential).catch(() => {});
     }
 
@@ -524,31 +655,42 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     let created: any = null;
     try {
       created = await db.prepare(
-        `SELECT id, name, email, phone, role, locale, is_active, avatar_url, hire_date, created_at, updated_at
+        `SELECT id, name, email, phone, role, locale, is_active, avatar_url, hire_date, hourly_rate, created_at, updated_at
          FROM users WHERE id = ?`
-      ).bind(id).first();
+      ).bind(id).first().catch(() =>
+        db.prepare(
+          `SELECT id, name, email, phone, role, locale, is_active, avatar_url, hire_date, created_at, updated_at
+           FROM users WHERE id = ?`
+        ).bind(id).first()
+      );
     } catch {
       created = await db.prepare(
-        `SELECT id, phone, name, role, is_active, created_at, updated_at
+        `SELECT id, phone, name, role, is_active, hourly_rate, created_at, updated_at
          FROM users WHERE id = ?`
-      ).bind(id).first();
+      ).bind(id).first().catch(() =>
+        db.prepare(
+          `SELECT id, phone, name, role, is_active, created_at, updated_at
+           FROM users WHERE id = ?`
+        ).bind(id).first()
+      );
     }
 
     return c.json({
       success: true,
       data: {
+        ...created,
         id,
-        name: body.name,
-        email: created?.email ?? body.email,
+        name: created?.name ?? body.name,
+        email: created?.email || normalizedEmail,
         phone: created?.phone ?? body.phone ?? null,
         role: created?.role ?? body.role,
         tenant_id: staffTenant,
         locale: created?.locale ?? body.locale ?? 'vi',
         isActive: created ? (created.is_active === 1 || created.isActive === true) : true,
+        hourlyRate: created?.hourly_rate ?? body.hourlyRate ?? null,
         hireDate: created?.hire_date ?? body.hireDate ?? now.slice(0, 10),
         createdAt: created?.created_at ?? now,
         updatedAt: created?.updated_at ?? now,
-        ...created,
       },
     }, 201);
   });
@@ -597,7 +739,7 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       return c.json({ success: false, error: 'Staff not found' }, 404);
     }
 
-    if ((existing.role === 'owner' || body.role === 'owner') && user?.role !== 'owner') {
+    if ((existing.role === 'owner' || body.role === 'owner') && user?.role !== 'owner' && !isHQSuperAdmin(user)) {
       return c.json({ success: false, error: 'Only owners can modify or assign owner accounts' }, 403);
     }
 
@@ -612,33 +754,40 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       canonicalUpdates.push('name = ?');
       canonicalParams.push(body.name);
     }
-    if (body.email !== undefined) {
-      if (await staffEmailInUse(c.env, body.email, id)) return c.json({ success: false, error: 'Email already exists' }, 409);
-      const identity = await db.prepare('SELECT staff_id FROM staff_login_identities WHERE email = ? AND staff_id != ?')
-        .bind(body.email, id).first().catch(() => null);
+    const normalizedBodyEmail = body.email !== undefined ? String(body.email).trim().toLowerCase() : undefined;
+    if (normalizedBodyEmail !== undefined) {
+      if (await staffEmailInUse(c.env, normalizedBodyEmail, id, targetAccountTenant)) return c.json({ success: false, error: 'Email already exists' }, 409);
+      const identity = await db.prepare(
+        `SELECT sli.staff_id
+         FROM staff_login_identities sli
+         JOIN users u ON u.id = sli.staff_id
+         WHERE LOWER(sli.email) = ? AND sli.staff_id != ?
+           AND COALESCE(NULLIF(TRIM(u.tenant_id), ''), 'default') = ?`
+      )
+        .bind(normalizedBodyEmail, id, targetAccountTenant).first().catch(() => null);
       if (identity) return c.json({ success: false, error: 'Email already exists' }, 409);
       let emailExists: Record<string, unknown> | null = null;
       try {
         emailExists = await db
           .prepare(
-            "SELECT id, tenant_id FROM users WHERE email = ? AND id != ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+            "SELECT id, tenant_id FROM users WHERE LOWER(email) = ? AND id != ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
           )
-          .bind(body.email, id, targetAccountTenant)
+          .bind(normalizedBodyEmail, id, targetAccountTenant)
           .first<Record<string, unknown>>();
       } catch {
         if (targetAccountTenant === 'default') {
           try {
             const unscopedEmail = await db
-              .prepare('SELECT id, tenant_id FROM users WHERE email = ? AND id != ?')
-              .bind(body.email, id)
+              .prepare('SELECT id, tenant_id FROM users WHERE LOWER(email) = ? AND id != ?')
+              .bind(normalizedBodyEmail, id)
               .first<Record<string, unknown>>();
             if (unscopedEmail && matchesTenantRow(unscopedEmail, targetAccountTenant)) {
               emailExists = unscopedEmail;
             }
           } catch {
             const legacyEmail = await db
-              .prepare('SELECT id FROM users WHERE email = ? AND id != ?')
-              .bind(body.email, id)
+              .prepare('SELECT id FROM users WHERE LOWER(email) = ? AND id != ?')
+              .bind(normalizedBodyEmail, id)
               .first<Record<string, unknown>>()
               .catch(() => null);
             if (legacyEmail && matchesTenantRow(legacyEmail, targetAccountTenant)) {
@@ -650,7 +799,7 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       if (emailExists && matchesTenantRow(emailExists, targetAccountTenant)) {
         return c.json({ success: false, error: 'Email already exists' }, 409);
       }
-      updates.push('email = ?'); params.push(body.email);
+      updates.push('email = ?'); params.push(normalizedBodyEmail);
     }
     if (body.phone !== undefined) {
       if (String(body.phone).trim() !== '') {
@@ -708,6 +857,7 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       canonicalParams.push(body.isActive ? 1 : 0);
     }
     if (body.avatarUrl !== undefined) { updates.push('avatar_url = ?'); params.push(body.avatarUrl); }
+    if (body.hourlyRate !== undefined) { updates.push('hourly_rate = ?'); params.push(body.hourlyRate); }
     if (body.hireDate !== undefined) { updates.push('hire_date = ?'); params.push(body.hireDate); }
 
     const invalidatesSession = body.role !== undefined || body.isActive !== undefined || body.email !== undefined;
@@ -721,15 +871,28 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     canonicalUpdates.push('updated_at = ?'); canonicalParams.push(now, ...guard.values);
     const saveAccount = async (sql: string, values: (string | number | null)[]) => {
       const update = db.prepare(sql).bind(...values);
-      if (body.email === undefined) return update.run();
+      if (normalizedBodyEmail === undefined) return update.run();
       // Both statements use the same account/version/tenant guard and execute
       // in one D1 batch. The directory runs first so a stale write cannot rename
       // credentials after a competing account mutation advances the version.
-      const identity = db.prepare(`INSERT INTO staff_login_identities (email, staff_id)
-        SELECT ?, id FROM users WHERE ${guard.sql}
-        ON CONFLICT(staff_id) DO UPDATE SET email = excluded.email`).bind(body.email, ...guard.values);
-      const results = await db.batch([identity, update]);
-      return results[1];
+      const tenantScopedIdentity = db.prepare(`INSERT INTO staff_login_identities (tenant_id, email, staff_id)
+        SELECT COALESCE(NULLIF(TRIM(tenant_id), ''), 'default'), ?, id FROM users WHERE ${guard.sql}
+        ON CONFLICT(staff_id) DO UPDATE SET tenant_id = excluded.tenant_id, email = excluded.email`)
+        .bind(normalizedBodyEmail, ...guard.values);
+      try {
+        const results = await db.batch([tenantScopedIdentity, update]);
+        return results[1];
+      } catch (err) {
+        if (!/no such column:\s*tenant_id|has no column named tenant_id/i.test(String(err))) {
+          throw err;
+        }
+        const legacyIdentity = db.prepare(`INSERT INTO staff_login_identities (email, staff_id)
+          SELECT ?, id FROM users WHERE ${guard.sql}
+          ON CONFLICT(staff_id) DO UPDATE SET email = excluded.email`)
+          .bind(normalizedBodyEmail, ...guard.values);
+        const results = await db.batch([legacyIdentity, update]);
+        return results[1];
+      }
     };
     let saved;
     try {
@@ -740,6 +903,9 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       }
       try {
         saved = await saveAccount(`UPDATE users SET ${canonicalUpdates.join(', ')} WHERE ${guard.sql}`, canonicalParams);
+        if (saved.meta.changes && body.hourlyRate !== undefined) {
+          await db.prepare('UPDATE users SET hourly_rate = ? WHERE id = ?').bind(body.hourlyRate, id).run().catch(() => {});
+        }
       } catch (innerErr) {
         if (/UNIQUE constraint failed/i.test(String((innerErr as Error)?.message || innerErr))) {
           return c.json({ success: false, error: 'Phone or email already exists' }, 409);
@@ -754,7 +920,7 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       const staffUpdates: string[] = [];
       const staffParams: (string | number | null)[] = [];
       if (body.name !== undefined) { staffUpdates.push('name = ?'); staffParams.push(body.name); }
-      if (body.email !== undefined) { staffUpdates.push('email = ?'); staffParams.push(body.email); }
+      if (normalizedBodyEmail !== undefined) { staffUpdates.push('email = ?'); staffParams.push(normalizedBodyEmail); }
       if (body.phone !== undefined) { staffUpdates.push('phone = ?'); staffParams.push(body.phone); }
       if (body.role !== undefined) { staffUpdates.push('role = ?'); staffParams.push(body.role); }
       if (body.isActive !== undefined) { staffUpdates.push('is_active = ?'); staffParams.push(body.isActive ? 1 : 0); }
@@ -780,23 +946,26 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     // Dual-store sync: update AUTH_KV cached user record if bound
     if (c.env.AUTH_KV) {
       try {
-        let oldEmail = existing.email ? String(existing.email).trim() : '';
-        if (!oldEmail) {
+        let rawOldEmail = existing.email ? String(existing.email).trim() : '';
+        if (!rawOldEmail) {
           try {
             const identityRow = await db
               .prepare('SELECT email FROM staff_login_identities WHERE staff_id = ? LIMIT 1')
               .bind(id)
               .first<{ email?: string | null }>();
             if (identityRow?.email && String(identityRow.email).trim()) {
-              oldEmail = String(identityRow.email).trim();
+              rawOldEmail = String(identityRow.email).trim();
             }
           } catch {
             // staff_login_identities optional
           }
         }
-        const newEmail = body.email || oldEmail;
+        const oldEmail = rawOldEmail.toLowerCase();
+        const newEmail = normalizedBodyEmail || oldEmail;
         const kvKey = oldEmail ? `user:${oldEmail}` : '';
-        const raw = kvKey ? await c.env.AUTH_KV.get(kvKey) : null;
+        const legacyKvKey = rawOldEmail && rawOldEmail !== oldEmail ? `user:${rawOldEmail}` : '';
+        const raw = (kvKey ? await c.env.AUTH_KV.get(kvKey) : null)
+          || (legacyKvKey ? await c.env.AUTH_KV.get(legacyKvKey) : null);
         let kvUser: any = raw ? JSON.parse(raw) : null;
         if (!kvUser) {
           const rawById = await c.env.AUTH_KV.get(`user:${id}`);
@@ -821,6 +990,9 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
           if (kvKey && newEmail !== oldEmail) {
             await c.env.AUTH_KV.delete(kvKey);
           }
+          if (legacyKvKey) {
+            await c.env.AUTH_KV.delete(legacyKvKey);
+          }
           if (newEmail) {
             await c.env.AUTH_KV.put(`user:${newEmail}`, JSON.stringify(updatedKv));
           }
@@ -843,14 +1015,24 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     let updated: any = null;
     try {
       updated = await db.prepare(
-        `SELECT id, name, email, phone, role, locale, is_active, avatar_url, hire_date, created_at, updated_at
+        `SELECT id, name, email, phone, role, locale, is_active, avatar_url, hire_date, hourly_rate, created_at, updated_at
          FROM users WHERE id = ?`
-      ).bind(id).first();
+      ).bind(id).first().catch(() =>
+        db.prepare(
+          `SELECT id, name, email, phone, role, locale, is_active, avatar_url, hire_date, created_at, updated_at
+           FROM users WHERE id = ?`
+        ).bind(id).first()
+      );
     } catch {
       updated = await db.prepare(
-        `SELECT id, phone, name, role, is_active, created_at, updated_at
+        `SELECT id, phone, name, role, is_active, hourly_rate, created_at, updated_at
          FROM users WHERE id = ?`
-      ).bind(id).first();
+      ).bind(id).first().catch(() =>
+        db.prepare(
+          `SELECT id, phone, name, role, is_active, created_at, updated_at
+           FROM users WHERE id = ?`
+        ).bind(id).first()
+      );
     }
 
     return c.json({
@@ -860,6 +1042,7 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         role: updated!.role,
         locale: updated?.locale ?? 'vi',
         isActive: updated!.is_active === 1,
+        hourlyRate: updated?.hourly_rate ?? (body.hourlyRate !== undefined ? body.hourlyRate : (existing?.hourly_rate ?? null)),
         hireDate: updated?.hire_date ?? null,
         createdAt: updated!.created_at,
         updatedAt: updated!.updated_at,
@@ -910,7 +1093,7 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       return c.json({ success: false, error: 'Staff not found' }, 404);
     }
 
-    if (existing.role === 'owner' && user?.role !== 'owner') {
+    if (existing.role === 'owner' && user?.role !== 'owner' && !isHQSuperAdmin(user)) {
       return c.json({ success: false, error: 'Only owners can delete owner accounts' }, 403);
     }
 
@@ -954,13 +1137,21 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
             // staff_login_identities optional
           }
         }
-        const emailKey = resolvedDeleteEmail ? `user:${resolvedDeleteEmail}` : null;
-        const rawByEmail = emailKey ? await c.env.AUTH_KV.get(emailKey) : null;
+        const normalizedDeleteEmail = resolvedDeleteEmail.toLowerCase();
+        const emailKey = normalizedDeleteEmail ? `user:${normalizedDeleteEmail}` : null;
+        const legacyEmailKey =
+          resolvedDeleteEmail && resolvedDeleteEmail !== normalizedDeleteEmail
+            ? `user:${resolvedDeleteEmail}`
+            : null;
+        const rawByEmail =
+          (emailKey ? await c.env.AUTH_KV.get(emailKey) : null)
+          || (legacyEmailKey ? await c.env.AUTH_KV.get(legacyEmailKey) : null);
         const rawById = await c.env.AUTH_KV.get(`user:${id}`);
         const baseKv = rawByEmail ? JSON.parse(rawByEmail) : (rawById ? JSON.parse(rawById) : existing);
         const disabledKv = JSON.stringify({
           ...baseKv,
           id,
+          ...(normalizedDeleteEmail ? { email: normalizedDeleteEmail } : {}),
           active: false,
           isActive: false,
           is_active: 0,
@@ -969,6 +1160,9 @@ export function registerStaffHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         });
         if (emailKey) {
           await c.env.AUTH_KV.put(emailKey, disabledKv).catch(() => {});
+        }
+        if (legacyEmailKey) {
+          await c.env.AUTH_KV.delete(legacyEmailKey).catch(() => {});
         }
         await c.env.AUTH_KV.put(`user:${id}`, disabledKv).catch(() => {});
       } catch {

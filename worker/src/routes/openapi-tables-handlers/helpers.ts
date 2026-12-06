@@ -86,8 +86,16 @@ export function resolveOpenApiTablesTenant(
   if (mode === 'read') {
     return { ok: true, tenantId: resolvePublicTenantId(c) };
   }
-  const resolved = getTenantId(c) || 'default';
-  return { ok: true, tenantId: resolved === '*' || resolved.toLowerCase() === 'hq' ? 'default' : resolved };
+  const resolved = (getTenantId(c) || '').trim();
+  if (!resolved || resolved === '*' || resolved.toLowerCase() === 'hq') {
+    return {
+      ok: false,
+      response: typeof c.json === 'function'
+        ? c.json({ success: false, error: 'Forbidden: explicit tenant required for write', code: 'FORBIDDEN' }, 403)
+        : new Response(JSON.stringify({ success: false, error: 'Forbidden: explicit tenant required for write', code: 'FORBIDDEN' }), { status: 403 }),
+    };
+  }
+  return { ok: true, tenantId: resolved };
 }
 
 export function hasOpenApiTablesTenantMismatch(c: any): boolean {
@@ -201,30 +209,38 @@ export async function writeTableAuditLog(
         ).bind(auditId, userId, action, entityType, entityId, enrichedMeta, effectiveTenant, now).run();
         _targetAuditId = auditId;
       } catch {
-        if (effectiveTenant === 'default') {
-          try {
-            const res = await db.prepare(
-              `INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-            ).bind(userId, userId, userId, action, entityType, entityId, entityType, entityId, enrichedMeta, enrichedMeta, now).run();
-            _targetAuditId = res?.meta?.last_row_id ?? res?.lastInsertRowid ?? auditId;
-          } catch {
+        try {
+          const res = await db.prepare(
+            `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, tenant_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          ).bind(userId, userId, action, entityType, entityId, enrichedMeta, effectiveTenant, now).run();
+          _targetAuditId = res?.meta?.last_row_id ?? res?.lastInsertRowid ?? auditId;
+        } catch {
+          if (effectiveTenant === 'default') {
             try {
-              await db.prepare(
-                `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)`
-              ).bind(auditId, userId, action, entityType, entityId, enrichedMeta, now).run();
-              _targetAuditId = auditId;
+              const res = await db.prepare(
+                `INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              ).bind(userId, userId, userId, action, entityType, entityId, entityType, entityId, enrichedMeta, enrichedMeta, now).run();
+              _targetAuditId = res?.meta?.last_row_id ?? res?.lastInsertRowid ?? auditId;
             } catch {
               try {
-                const res = await db.prepare(
-                  `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
-                ).bind(userId, userId, action, entityType, entityId, enrichedMeta, now).run().catch(() => null);
-                if (res) {
-                  _targetAuditId = res?.meta?.last_row_id ?? res?.lastInsertRowid ?? auditId;
-                }
+                await db.prepare(
+                  `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)`
+                ).bind(auditId, userId, action, entityType, entityId, enrichedMeta, now).run();
+                _targetAuditId = auditId;
               } catch {
-                // Ignore audit log error
+                try {
+                  const res = await db.prepare(
+                    `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+                  ).bind(userId, userId, action, entityType, entityId, enrichedMeta, now).run().catch(() => null);
+                  if (res) {
+                    _targetAuditId = res?.meta?.last_row_id ?? res?.lastInsertRowid ?? auditId;
+                  }
+                } catch {
+                  // Ignore audit log error
+                }
               }
             }
           }
@@ -233,9 +249,4 @@ export async function writeTableAuditLog(
       }
     }
   }
-  await db
-    .prepare('UPDATE audit_logs SET tenant_id = ? WHERE (entity_id = ? OR resource_id = ?) AND action = ? AND created_at = ?')
-    .bind(effectiveTenant, entityId, entityId, action, now)
-    .run()
-    .catch(() => {});
 }

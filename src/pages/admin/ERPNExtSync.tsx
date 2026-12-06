@@ -40,6 +40,7 @@ export default function AdminERPNExtSyncPage() {
     enableCustomers: false,
   });
   const [syncLogs, setSyncLogs] = useState<SyncLogEntry[]>([]);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [syncingEntity, setSyncingEntity] = useState<string | null>(null);
   const [syncingAll, setSyncingAll] = useState(false);
 
@@ -73,8 +74,12 @@ export default function AdminERPNExtSyncPage() {
     if (triggersDisabled) return;
     setSyncingEntity(entity);
     try {
-      const res = await apiFetch<{ count?: number; synced?: number; message?: string }>(`/api/admin/erpnext-sync/${entity.toLowerCase()}`, { method: 'POST' });
+      const res = await apiFetch<{ success?: boolean; count?: number; synced?: number; message?: string; error?: string }>(`/api/admin/erpnext-sync/${entity.toLowerCase()}`, { method: 'POST' });
       void queryClient.invalidateQueries({ queryKey: ['admin-sync-status'] });
+      if (res?.success === false) {
+        appendLog({ entity, action: 'sync', status: 'error', message: res.error || t('syncConnectionError', { entity }) });
+        return;
+      }
       const count = res?.count ?? res?.synced;
       appendLog({
         entity,
@@ -94,8 +99,12 @@ export default function AdminERPNExtSyncPage() {
     if (triggersDisabled) return;
     setSyncingAll(true);
     try {
-      const res = await apiFetch<{ count?: number; synced?: number; message?: string }>('/api/admin/erpnext-sync/sync-all', { method: 'POST' });
+      const res = await apiFetch<{ success?: boolean; count?: number; synced?: number; message?: string; error?: string }>('/api/admin/erpnext-sync/sync-all', { method: 'POST' });
       void queryClient.invalidateQueries({ queryKey: ['admin-sync-status'] });
+      if (res?.success === false) {
+        appendLog({ entity: 'All', action: 'sync-all', status: 'error', message: res.error || t('syncAllConnectionError') });
+        return;
+      }
       const count = res?.count ?? res?.synced;
       appendLog({
         entity: 'All',
@@ -146,6 +155,11 @@ export default function AdminERPNExtSyncPage() {
             </CardHeader>
             <CardBody>
               <SyncStatus status={syncStatus} isLoading={isLoadingSyncStatus} />
+              {statusError && (
+                <p role="alert" className="mt-2 text-xs text-red-400">
+                  {statusError}
+                </p>
+              )}
             </CardBody>
           </Card>
 

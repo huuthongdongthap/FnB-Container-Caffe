@@ -4,11 +4,25 @@ import { useState, useEffect, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { HelmetHead } from '@/components/seo/HelmetHead';
 import { apiFetch } from '@/lib/api-client';
+import { isAllowedPaymentUrl } from '@/lib/safe-redirect';
+import { ThermalReceipt, type ThermalReceiptData } from '@/components/receipt/ThermalReceipt';
+
+interface CheckoutItemLine {
+  id?: string;
+  name?: string;
+  quantity?: number;
+  qty?: number;
+  price?: number;
+  notes?: string;
+}
 
 interface CheckoutEntry {
   orderId: string;
   sessionId: string;
   paymentMethod: 'cod' | 'payos';
+  paymentStatus?: string;
+  paymentUrl?: string | null;
+  items?: CheckoutItemLine[];
   total: number;
   status: string;
   printed: boolean;
@@ -22,22 +36,26 @@ export default function DinDinCheckout() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<'all' | 'pending' | 'printed' | 'qc_ok'>('all');
+  const [printReceipt, setPrintReceipt] = useState<ThermalReceiptData | null>(null);
 
   const loadEntries = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const data = await apiFetch<CheckoutEntry[]>(
+      const data = await apiFetch<CheckoutEntry[] | { data?: CheckoutEntry[]; checkouts?: CheckoutEntry[] }>(
         `/api/admin/dindin/checkouts?filter=${filter}&status=${filter !== 'all' ? filter : ''}`,
       );
       const rawList = Array.isArray(data)
         ? data
-        : ((data as any)?.data ?? (data as any)?.checkouts ?? []);
+        : (data?.data ?? data?.checkouts ?? []);
       setEntries(
-        rawList.map((item: any) => ({
-          ...item,
-          qcOk: Boolean(item.qcOk ?? item.qcPassed),
-        })),
+        rawList.map((item) => {
+          const rec = item as CheckoutEntry & { qcPassed?: boolean };
+          return {
+            ...rec,
+            qcOk: Boolean(rec.qcOk ?? rec.qcPassed),
+          };
+        }),
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Lỗi');
@@ -48,18 +66,69 @@ export default function DinDinCheckout() {
 
   useEffect(() => { void loadEntries(); }, [loadEntries]);
 
-  const markPrinted = async (orderId: string) => {
+  const markPrinted = async (entry: CheckoutEntry) => {
+    setError(null);
+    const receiptItems =
+      Array.isArray(entry.items) && entry.items.length > 0
+        ? entry.items.map((it, idx) => ({
+            name: String(it.name || it.id || `Món #${idx + 1}`),
+            quantity: Math.max(1, Number(it.quantity ?? it.qty ?? 1)),
+            price: Number(it.price ?? 0),
+            ...(it.notes ? { notes: it.notes } : {}),
+          }))
+        : [{ name: `Đơn checkout #${entry.orderId.slice(0, 8)}`, quantity: 1, price: entry.total }];
+    const receipt: ThermalReceiptData = {
+      orderId: entry.orderId,
+      createdAt: entry.createdAt,
+      items: receiptItems,
+      total: entry.total,
+      paymentMethod: entry.paymentMethod,
+      paymentStatus: entry.paymentStatus || entry.status,
+    };
+    setPrintReceipt(receipt);
     try {
-      await apiFetch(`/api/admin/dindin/checkout/${orderId}/print`, { method: 'POST' });
-      setEntries((prev) => prev.map((e) => (e.orderId === orderId ? { ...e, printed: true } : e)));
-    } catch { /* silent */ }
+      await apiFetch(`/api/admin/dindin/checkout/${entry.orderId}/print`, { method: 'POST' });
+      setEntries((prev) => prev.map((e) => (e.orderId === entry.orderId ? { ...e, printed: true } : e)));
+      if (typeof window !== 'undefined' && typeof window.print === 'function') {
+        requestAnimationFrame(() => window.print());
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t('dindin.printFailed', { defaultValue: 'Không thể cập nhật trạng thái in phiếu' }),
+      );
+    }
+  };
+
+  const confirmQrPayment = async (orderId: string) => {
+    setError(null);
+    try {
+      await apiFetch(`/api/admin/dindin/checkout/${orderId}/confirm-payment`, { method: 'POST' });
+      setEntries((prev) =>
+        prev.map((e) => (e.orderId === orderId ? { ...e, paymentStatus: 'paid' } : e)),
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t('dindin.paymentConfirmFailed', { defaultValue: 'Không thể xác nhận thanh toán QR' }),
+      );
+    }
   };
 
   const markQcOk = async (orderId: string) => {
+    setError(null);
     try {
       await apiFetch(`/api/admin/dindin/checkout/${orderId}/qc`, { method: 'POST' });
       setEntries((prev) => prev.map((e) => (e.orderId === orderId ? { ...e, qcOk: true } : e)));
-    } catch { /* silent */ }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t('dindin.qcFailed', { defaultValue: 'Không thể cập nhật trạng thái QC' }),
+      );
+    }
   };
 
   if (loading) {
@@ -73,7 +142,8 @@ export default function DinDinCheckout() {
   return (
     <>
       <HelmetHead title={t('dindin.checkoutTitle', { defaultValue: 'Kiểm tra Checkout' })} description={t('dindin.checkoutDesc', { defaultValue: 'Xem lại đơn hàng trước khi xác nhận' })} />
-      <div className="max-w-5xl mx-auto px-4 py-8 space-y-6">
+      <ThermalReceipt receipt={printReceipt} />
+      <div className="max-w-5xl mx-auto px-4 py-8 space-y-6 print:hidden no-print">
         <h1 className="text-2xl font-bold text-[var(--aura-text-primary)]">
           {t('dindin.checkoutTitle', { defaultValue: 'Kiểm tra Checkout' })}
         </h1>
@@ -116,9 +186,32 @@ export default function DinDinCheckout() {
                 <tr key={entry.orderId} className="hover:bg-[rgba(255,255,255,0.02)]">
                   <td className="px-4 py-3 font-mono text-[var(--aura-text-primary)]">#{entry.orderId.slice(0, 8)}</td>
                   <td className="px-4 py-3">
-                    <span className={`px-2 py-1 rounded-full text-[10px] font-semibold ${entry.paymentMethod === 'cod' ? 'bg-blue-500/20 text-blue-400' : 'bg-purple-500/20 text-purple-400'}`}>
-                      {entry.paymentMethod === 'cod' ? 'COD' : 'QRPay'}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <span className={`px-2 py-1 rounded-full text-[10px] font-semibold ${entry.paymentMethod === 'cod' ? 'bg-blue-500/20 text-blue-400' : 'bg-purple-500/20 text-purple-400'}`}>
+                        {entry.paymentMethod === 'cod' ? 'COD' : 'QRPay'}
+                      </span>
+                      {entry.paymentMethod === 'payos' &&
+                        entry.paymentStatus !== 'paid' &&
+                        entry.paymentStatus !== 'completed' && (
+                          <button
+                            type="button"
+                            onClick={() => void confirmQrPayment(entry.orderId)}
+                            className="text-[10px] text-amber-400 hover:underline"
+                          >
+                            Xác nhận đã thu
+                          </button>
+                        )}
+                      {isAllowedPaymentUrl(entry.paymentUrl) && (
+                        <a
+                          href={entry.paymentUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-[10px] text-sky-400 hover:underline"
+                        >
+                          QR
+                        </a>
+                      )}
+                    </div>
                   </td>
                   <td className="px-4 py-3 text-right text-[var(--aura-text-secondary)]">₫{entry.total.toLocaleString('vi-VN')}</td>
                   <td className="px-4 py-3 text-center">
@@ -127,7 +220,7 @@ export default function DinDinCheckout() {
                     ) : (
                       <button
                         type="button"
-                        onClick={() => markPrinted(entry.orderId)}
+                        onClick={() => void markPrinted(entry)}
                         className="text-[10px] text-blue-400 hover:underline"
                       >
                         {t('dindin.printSlip', { defaultValue: 'In phiếu' })}

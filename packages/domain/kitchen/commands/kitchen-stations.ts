@@ -192,7 +192,35 @@ kitchenStationsRouter.get('/', async (c) => {
     ).all<KitchenStation>());
   }
   const filtered = (results || []).filter((r) => matchesTenantRow(r as unknown as Record<string, unknown>, tenantId));
-  return c.json({ success: true, data: filtered });
+  let categoryMappings: CategoryStation[] = [];
+  if (!isScriptedDb) {
+    try {
+      const mappingQuery = await db.prepare(
+        `SELECT cs.category_id, cs.station_id, COALESCE(NULLIF(TRIM(cs.tenant_id), ''), NULLIF(TRIM(ks.tenant_id), ''), 'default') AS tenant_id
+         FROM category_stations cs
+         JOIN kitchen_stations ks ON ks.id = cs.station_id
+         WHERE (? = '*' OR (COALESCE(NULLIF(TRIM(cs.tenant_id), ''), 'default') = ? AND COALESCE(NULLIF(TRIM(ks.tenant_id), ''), 'default') = ?))
+         ORDER BY ks.name, cs.category_id`
+      ).bind(tenantId, tenantId, tenantId).all<Record<string, unknown>>().catch(() =>
+        db.prepare(
+          `SELECT cs.category_id, cs.station_id, ks.tenant_id AS tenant_id
+           FROM category_stations cs
+           JOIN kitchen_stations ks ON ks.id = cs.station_id
+           ORDER BY ks.name, cs.category_id`
+        ).all<Record<string, unknown>>()
+      );
+      categoryMappings = (mappingQuery.results || [])
+        .filter((r) => matchesTenantRow(r, tenantId))
+        .map((r) => ({
+          category_id: String(r.category_id ?? ''),
+          station_id: String(r.station_id ?? ''),
+        }))
+        .filter((r) => Boolean(r.category_id && r.station_id));
+    } catch {
+      categoryMappings = [];
+    }
+  }
+  return c.json({ success: true, data: filtered, category_mappings: categoryMappings });
 });
 
 kitchenStationsRouter.post('/', requireStationManager, async (c) => {
@@ -430,14 +458,17 @@ kitchenStationsRouter.post('/categories', requireStationManager, async (c) => {
   const writeTenant = stationTenant;
   try {
     await db.prepare(
-      'INSERT OR REPLACE INTO category_stations (category_id, station_id, tenant_id) VALUES (?, ?, ?)'
+      `INSERT INTO category_stations (category_id, station_id, tenant_id) VALUES (?, ?, ?)
+       ON CONFLICT(category_id, station_id) DO UPDATE SET tenant_id = excluded.tenant_id
+       WHERE category_stations.tenant_id = excluded.tenant_id`
     ).bind(categoryId, stationId, writeTenant).run();
   } catch (err) {
     if (writeTenant !== 'default') {
       throw err;
     }
     await db.prepare(
-      'INSERT OR REPLACE INTO category_stations (category_id, station_id) VALUES (?, ?)'
+      `INSERT INTO category_stations (category_id, station_id) VALUES (?, ?)
+       ON CONFLICT(category_id, station_id) DO NOTHING`
     ).bind(categoryId, stationId).run();
   }
   return c.json({ success: true });

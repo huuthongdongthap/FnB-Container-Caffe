@@ -12,6 +12,7 @@ export interface AuthUser {
   role: 'customer' | 'staff' | 'waiter' | 'manager' | 'supervisor' | 'owner' | 'admin' | 'cashier' | 'kitchen' | 'barista' | 'chef' | 'shipper' | 'warehouse';
   tenantId?: string; tier?: string; authVersion?: number;
   emailVerified?: boolean; email_verified?: boolean | number;
+  phoneVerified?: boolean; phone_verified?: boolean | number;
 }
 declare module 'hono' {
   // eslint-disable-next-line no-unused-vars
@@ -24,29 +25,52 @@ declare module 'hono' {
     userTier?: string;
   }
 }
-export function toUser(payload: { id: string; email: string; name: string; role: string; tenantId?: string; tier?: string; authVersion?: number; emailVerified?: boolean; email_verified?: boolean | number }): AuthUser {
+export function toUser(payload: { id: string; email: string; name: string; role: string; tenantId?: string; tier?: string; authVersion?: number; emailVerified?: boolean; email_verified?: boolean | number; phoneVerified?: boolean; phone_verified?: boolean | number }): AuthUser {
   const rawVerified = payload.emailVerified ?? payload.email_verified;
   const isVerified = rawVerified === undefined ? undefined : Boolean(rawVerified && rawVerified !== 0);
+  const rawPhoneVerified = payload.phoneVerified ?? payload.phone_verified;
+  const isPhoneVerified = rawPhoneVerified === undefined ? undefined : Boolean(rawPhoneVerified && rawPhoneVerified !== 0);
   return { id: payload.id, email: payload.email || '', name: payload.name || '',
     role: (payload.role || 'customer') as AuthUser['role'], tenantId: payload.tenantId, tier: payload.tier,
     ...(payload.authVersion !== undefined ? { authVersion: payload.authVersion } : {}),
-    ...(isVerified !== undefined ? { emailVerified: isVerified, email_verified: rawVerified } : {}) };
+    ...(isVerified !== undefined ? { emailVerified: isVerified, email_verified: rawVerified } : {}),
+    ...(isPhoneVerified !== undefined ? { phoneVerified: isPhoneVerified, phone_verified: rawPhoneVerified } : {}) };
 }
+const ROLE_EQUIVALENTS: Record<string, string> = {
+  bep: 'kitchen',
+  phuc_vu: 'waiter',
+  rider: 'shipper',
+};
+
+export function normalizeRole(role: string): string {
+  const normalized = String(role || '').trim().toLowerCase();
+  return ROLE_EQUIVALENTS[normalized] ?? normalized;
+}
+
+export function hasAllowedRole(userRole: string, allowedRoles: readonly string[]): boolean {
+  const raw = String(userRole || '').trim().toLowerCase();
+  if (!raw) return false;
+  const canonical = normalizeRole(raw);
+  return allowedRoles.some((allowed) => {
+    const target = String(allowed || '').trim().toLowerCase();
+    return target === raw || normalizeRole(target) === canonical;
+  });
+}
+
 const DEFAULT_AUTHENTICATED_ROLES = [
   'customer', 'staff', 'waiter', 'manager', 'supervisor', 'owner', 'admin', 'cashier', 'kitchen', 'barista', 'chef', 'shipper', 'warehouse',
 ];
 export function requireAuth(allowedRoles: string[] = DEFAULT_AUTHENTICATED_ROLES): import('hono').MiddlewareHandler<{ Bindings: Env }> {
+  const normalizedAllowed = allowedRoles.map((r) => r.trim().toLowerCase());
   return async (c, next) => {
     const env = c.env as Env;
-    const isProd = env?.ENVIRONMENT === 'production' || (env as Record<string, unknown>)?.NODE_ENV === 'production';
-    const allowTestHarness = !isProd && (
-      (env as Record<string, unknown>)?.ALLOW_PLAYWRIGHT_TEST_HEADER === 'true' ||
-      env?.ENVIRONMENT === 'development' ||
-      env?.ENVIRONMENT === 'test'
-    );
+    const envName = String(env?.ENVIRONMENT || (env as Record<string, unknown>)?.NODE_ENV || '').trim().toLowerCase();
+    const isLocalTestEnv = envName === 'test' || envName === 'development';
+    const allowTestHarness = isLocalTestEnv &&
+      (env as Record<string, unknown>)?.ALLOW_PLAYWRIGHT_TEST_HEADER === 'true';
     const testHeader = (typeof c?.req?.header === 'function' ? c.req.header('x-playwright-test') : null)
       ?? (c?.req?.raw?.headers?.get?.('x-playwright-test') ?? null);
-    const isPlaywright = allowTestHarness && testHeader === 'true' && allowedRoles.includes('staff');
+    const isPlaywright = allowTestHarness && testHeader === 'true' && normalizedAllowed.includes('staff');
 
     if (isPlaywright) {
       c.set('user', {

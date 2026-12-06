@@ -117,9 +117,8 @@ export async function processNowPaymentsIpn(
       const existingRef = String(inv.payment_ref).trim();
       const isMatchingPaymentId = existingRef === paymentId;
       const isMatchingInvoiceRef =
-        (explicitInvoiceId !== '' &&
-          (existingRef === explicitInvoiceId || existingRef === `inv:${explicitInvoiceId}`)) ||
-        (explicitInvoiceId === '' && existingRef.startsWith('inv:'));
+        explicitInvoiceId !== '' &&
+        (existingRef === explicitInvoiceId || existingRef === `inv:${explicitInvoiceId}`);
       if (existingRef && !isMatchingPaymentId && !isMatchingInvoiceRef) {
         return { ok: false, error: 'Invoice already bound to another payment reference', status: 409 };
       }
@@ -135,13 +134,17 @@ export async function processNowPaymentsIpn(
   const rawInvTenant = rawInvTenantValue && rawInvTenantValue !== '*' && rawInvTenantValue.toLowerCase() !== 'hq' ? rawInvTenantValue : '';
   const invTenant = rawInvTenant || 'default';
 
-  if (paymentStatus === 'finished' || paymentStatus === 'confirmed') {
+  if (paymentStatus === 'finished') {
     const expectedVnd = inv.amount_vnd !== undefined && inv.amount_vnd !== null ? Number(inv.amount_vnd) : NaN;
     if (!Number.isFinite(expectedVnd) || expectedVnd <= 0) {
       return { ok: false, error: 'Invalid invoice amount', status: 400 };
     }
-    const priceCurrency = String(body.price_currency ?? 'vnd').toLowerCase().trim();
-    if (priceCurrency !== '' && priceCurrency !== 'vnd') {
+    const rawPriceCurrency = body.price_currency;
+    const priceCurrency =
+      rawPriceCurrency === undefined || rawPriceCurrency === null
+        ? 'vnd'
+        : String(rawPriceCurrency).toLowerCase().trim();
+    if (priceCurrency !== 'vnd') {
       return { ok: false, error: 'Invoice currency mismatch', status: 400 };
     }
     if (
@@ -151,6 +154,18 @@ export async function processNowPaymentsIpn(
       Number(body.price_amount) < expectedVnd
     ) {
       return { ok: false, error: 'Invoice amount mismatch', status: 400 };
+    }
+    if (body.pay_amount !== undefined && body.pay_amount !== null) {
+      const expectedPayAmount = Number(body.pay_amount);
+      const actuallyPaid = Number(body.actually_paid);
+      if (
+        !Number.isFinite(expectedPayAmount) ||
+        expectedPayAmount <= 0 ||
+        !Number.isFinite(actuallyPaid) ||
+        actuallyPaid < expectedPayAmount
+      ) {
+        return { ok: false, error: 'Insufficient paid amount', status: 400 };
+      }
     }
 
     if (inv.status === 'paid' || inv.status === 'cancelled') {
@@ -202,6 +217,10 @@ export async function processNowPaymentsIpn(
     if (inv.subscription_id) {
       if (!sub || !sub.current_period_end || !/^\d{4}-\d{2}-\d{2}/.test(sub.current_period_end)) {
         return { ok: false, error: 'Subscription unavailable for settlement', status: 500 };
+      }
+      const normalizedSubStatus = String(sub.status ?? '').trim().toLowerCase();
+      if (normalizedSubStatus === 'cancelled' || normalizedSubStatus === 'canceled') {
+        return { ok: false, error: 'Subscription is cancelled', status: 409 };
       }
       if (typeof db.batch !== 'function') {
         return { ok: false, error: 'Atomic settlement unavailable', status: 500 };
@@ -280,10 +299,14 @@ export async function processNowPaymentsIpn(
             // changed by the immediately preceding statement in this same transaction.
             return db.batch([
               db.prepare(
-                "UPDATE subscriptions SET status = 'active', current_period_start = ?, current_period_end = ?, next_billing_date = ?, updated_at = ? WHERE id = ?" + subScope +
-                " AND current_period_end = ? AND EXISTS (SELECT 1 FROM subscription_invoices WHERE id = ? AND subscription_id = ? AND status = ? AND COALESCE(payment_ref, '') = ?" + invoiceScope + ")"
-              ).bind(nextStart, newEnd, newEnd, now, inv.subscription_id, ...subArgs,
-                sub.current_period_end, inv.id, inv.subscription_id, inv.status, inv.payment_ref || '', ...invoiceArgs),
+                "UPDATE subscriptions SET current_period_start = ?, current_period_end = ?, next_billing_date = ?, updated_at = ?, status = CASE WHEN LOWER(TRIM(COALESCE(status, ''))) = 'past_due' AND EXISTS (SELECT 1 FROM subscription_invoices WHERE subscription_id = ? AND id != ? AND LOWER(TRIM(COALESCE(status, ''))) = 'overdue'" + invoiceScope + ") THEN 'past_due' ELSE 'active' END WHERE id = ?" + subScope +
+                " AND LOWER(TRIM(COALESCE(status, ''))) NOT IN ('cancelled', 'canceled') AND current_period_end = ? AND EXISTS (SELECT 1 FROM subscription_invoices WHERE id = ? AND subscription_id = ? AND status = ? AND COALESCE(payment_ref, '') = ?" + invoiceScope + ")"
+              ).bind(
+                nextStart, newEnd, newEnd, now,
+                inv.subscription_id, inv.id, ...invoiceArgs,
+                inv.subscription_id, ...subArgs,
+                sub.current_period_end, inv.id, inv.subscription_id, inv.status, inv.payment_ref || '', ...invoiceArgs
+              ),
               db.prepare(
                 "UPDATE subscription_invoices SET status = 'paid', paid_at = ?, payment_method = 'crypto', payment_ref = ? WHERE id = ? AND status = ? AND changes() = 1" + invoiceScope
               ).bind(now, paymentRef, inv.id, inv.status, ...invoiceArgs),
@@ -420,8 +443,49 @@ export async function processNowPaymentsIpn(
         return { ok: false, error: 'Tenant-scoped invoice refund update failed', status: 500 };
       }
       const subArgs = [inv.subscription_id, ...(subScope ? [subTenant] : [])];
-      // A cancellation error rolls back the invoice transition so delivery can
-      // retry. A duplicate invoice transition must not cancel a subscription again.
+      let saasTenantsMode: 'none' | 'with_updated_at' | 'without_updated_at' = 'none';
+      try {
+        await db.prepare('SELECT updated_at FROM saas_tenants WHERE id = ? LIMIT 1').bind(effectiveRefundTenant).first();
+        saasTenantsMode = 'with_updated_at';
+      } catch (probeErr) {
+        const probeMsg = probeErr instanceof Error ? probeErr.message : String(probeErr);
+        if (/no such table:\s*saas_tenants/i.test(probeMsg)) {
+          saasTenantsMode = 'none';
+        } else if (/no such column/i.test(probeMsg)) {
+          saasTenantsMode = 'without_updated_at';
+        } else {
+          throw probeErr;
+        }
+      }
+      const downgradeTenantStmt =
+        saasTenantsMode === 'none'
+          ? []
+          : saasTenantsMode === 'with_updated_at'
+            ? [db.prepare(
+                `UPDATE saas_tenants SET tier = 'free', updated_at = ?
+                 WHERE id = ?
+                   AND EXISTS (SELECT 1 FROM subscription_invoices WHERE id = ? AND status = 'refunded'${invoiceScope})
+                   AND NOT EXISTS (SELECT 1 FROM subscriptions WHERE LOWER(TRIM(COALESCE(status, ''))) = 'active'${subScope})`
+              ).bind(
+                now,
+                effectiveRefundTenant,
+                inv.id,
+                ...(invoiceScope ? [rawInvTenantValue || 'default'] : []),
+                ...(subScope ? [subTenant] : []),
+              )]
+            : [db.prepare(
+                `UPDATE saas_tenants SET tier = 'free'
+                 WHERE id = ?
+                   AND EXISTS (SELECT 1 FROM subscription_invoices WHERE id = ? AND status = 'refunded'${invoiceScope})
+                   AND NOT EXISTS (SELECT 1 FROM subscriptions WHERE LOWER(TRIM(COALESCE(status, ''))) = 'active'${subScope})`
+              ).bind(
+                effectiveRefundTenant,
+                inv.id,
+                ...(invoiceScope ? [rawInvTenantValue || 'default'] : []),
+                ...(subScope ? [subTenant] : []),
+              )];
+      // A cancellation or tenant tier downgrade error rolls back the invoice
+      // transition so delivery can retry atomically.
       const [invoiceResult] = await db.batch([
         db.prepare(
           "UPDATE subscription_invoices SET status = 'refunded', updated_at = ? WHERE id = ? AND status = 'paid' AND COALESCE(payment_ref, '') = ?" +
@@ -431,6 +495,7 @@ export async function processNowPaymentsIpn(
         ...(sub ? [db.prepare(
           "UPDATE subscriptions SET status = 'cancelled', updated_at = ? WHERE id = ? AND status IN ('active', 'past_due') AND changes() = 1" + subScope,
         ).bind(now, ...subArgs)] : []),
+        ...downgradeTenantStmt,
       ]);
       if (invoiceResult?.meta?.changes !== 1) {
         const current = await fetchInvoiceByColumn(db, 'id', inv.id);
@@ -441,15 +506,6 @@ export async function processNowPaymentsIpn(
       }
     } catch {
       return { ok: false, error: 'Subscription refund failed', status: 500 };
-    }
-    try {
-      await db
-        .prepare("UPDATE saas_tenants SET tier = 'free', updated_at = ? WHERE id = ?")
-        .bind(now, effectiveRefundTenant)
-        .run()
-        .catch(() => null);
-    } catch {
-      // Optional saas_tenants table in minimal test environments
     }
     try {
       await updateMRRSnapshot(db as unknown as import('@cloudflare/workers-types').D1Database, effectiveRefundTenant);
@@ -469,11 +525,7 @@ export async function nowPaymentsIPN(request: Request, env: Record<string, unkno
     const bodyText = await request.text().catch(() => '');
 
     const isProd = env.ENVIRONMENT === 'production' || env.NODE_ENV === 'production';
-    const allowUnsignedDev = !isProd && (
-      env.ALLOW_UNSIGNED_NOWPAYMENTS_IPN === 'true' ||
-      env.ENVIRONMENT === 'development' ||
-      env.ENVIRONMENT === 'test'
-    );
+    const allowUnsignedDev = !isProd && env.ALLOW_UNSIGNED_NOWPAYMENTS_IPN === 'true';
     if (!secret) {
       if (!allowUnsignedDev) {
         log.error('NOWPAYMENTS_IPN_SECRET not configured — rejecting IPN');
@@ -489,7 +541,7 @@ export async function nowPaymentsIPN(request: Request, env: Record<string, unkno
         return new Response('Missing signature', { status: 401 });
       }
       const expected = await computeHMAC(bodyText, secret);
-      if (!constantTimeEqual(expected, signature)) {
+      if (!constantTimeEqual(expected.toLowerCase(), signature.trim().toLowerCase())) {
         log.warn('IPN signature verification failed');
         return new Response('Invalid signature', { status: 401 });
       }

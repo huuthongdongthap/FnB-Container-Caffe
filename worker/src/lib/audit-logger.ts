@@ -116,13 +116,13 @@ export class AuditLogger {
         try {
           await this.db.prepare(
             `INSERT INTO audit_logs (
-              id, actor_id, actor_name, user_id, action,
+              actor_id, actor_name, user_id, action,
               resource_type, resource_id, entity_type, entity_id,
               operating_unit_id, tenant_id, status, details, metadata,
               correlation_id, ip_address, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).bind(
-            record.id, record.actor_id, record.actor_name, record.user_id, record.action,
+            record.actor_id, record.actor_name, record.user_id, record.action,
             record.resource_type, record.resource_id, record.entity_type, record.entity_id,
             record.operating_unit_id, record.tenant_id, record.status, record.details, record.metadata,
             record.correlation_id, record.ip_address, record.created_at
@@ -134,30 +134,29 @@ export class AuditLogger {
                 actor_id, actor_name, action, resource_type, resource_id, details, ip_address, tenant_id, created_at
               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
             ).bind(
-              entry.actor_id,
-              entry.actor_name,
-              entry.action,
-              entry.resource_type,
-              entry.resource_id ?? null,
-              entry.details ?? record.details,
-              entry.ip_address ?? null,
+              record.actor_id,
+              record.actor_name,
+              record.action,
+              record.resource_type,
+              record.resource_id,
+              record.details,
+              record.ip_address,
               resolvedTenant,
               record.created_at
             ).run();
           } catch {
-            const fallbackDetails = `[tenant:${resolvedTenant}] ${entry.details || ''}`.trim();
             await this.db.prepare(
               `INSERT INTO audit_logs (
                 actor_id, actor_name, action, resource_type, resource_id, details, ip_address, created_at
               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
             ).bind(
-              entry.actor_id,
-              entry.actor_name,
-              entry.action,
-              entry.resource_type,
-              entry.resource_id ?? null,
-              fallbackDetails,
-              entry.ip_address ?? null,
+              record.actor_id,
+              record.actor_name,
+              record.action,
+              record.resource_type,
+              record.resource_id,
+              record.details,
+              record.ip_address,
               record.created_at
             ).run();
           }
@@ -205,12 +204,14 @@ export class AuditLogger {
       params.push(filters.resourceType);
     }
     if (filters.dateFrom) {
-      conditions.push('created_at >= ?');
-      params.push(filters.dateFrom);
+      const normalizedFrom = filters.dateFrom.trim().replace('T', ' ');
+      conditions.push("replace(created_at, 'T', ' ') >= ?");
+      params.push(normalizedFrom);
     }
     if (filters.dateTo) {
-      conditions.push('created_at <= ?');
-      params.push(filters.dateTo);
+      const normalizedTo = filters.dateTo.trim().replace('T', ' ');
+      conditions.push("replace(created_at, 'T', ' ') <= ?");
+      params.push(normalizedTo);
     }
 
     const page = Math.max(1, filters.page ?? 1);
@@ -283,41 +284,63 @@ export class AuditLogger {
   }
 
   /**
-   * Xoá các bản ghi audit cũ hơn retentionDays
-   * Delete audit log entries older than retentionDays.
+   * audit_logs is strictly append-only/immutable (enforced by SQLite/D1 triggers).
+   * Instead of deleting rows, report how many rows are older than retentionDays
+   * and advise cold-archiving without mutating or deleting immutable audit rows.
    *
-   * @param retentionDays - Số ngày giữ lại (mặc định 90)
-   *                        Retention period in days (default 90)
-   * @returns Số bản ghi đã xoá / Number of deleted rows
+   * @param retentionDays - Retention window in days (default 90)
+   * @param tenantId - Tenant scope (default 'default'; 'hq'/'*' for all tenants)
+   * @returns Non-destructive summary with deleted: 0
    */
-  async prune(retentionDays: number = 90, tenantId: string = 'default'): Promise<{ deleted: number }> {
+  async prune(
+    retentionDays: number = 90,
+    tenantId: string = 'default'
+  ): Promise<{ deleted: number; retained: number; immutable: true; reason: string }> {
+    const safeDays = Number.isFinite(retentionDays) && retentionDays >= 0 ? Math.floor(retentionDays) : 90;
     const rawTenant = typeof tenantId === 'string' ? tenantId.trim() : '';
     const cleanTenant = !rawTenant
       ? 'default'
       : rawTenant.toLowerCase() === 'hq'
         ? '*'
         : rawTenant;
+
+    let retained = 0;
     try {
       if (cleanTenant && cleanTenant !== '*') {
         try {
-          const scopedResult = await this.db.prepare(
-            "DELETE FROM audit_logs WHERE created_at < datetime('now', ?) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-          ).bind(`-${retentionDays} days`, cleanTenant).run();
-          return { deleted: scopedResult.meta?.changes ?? 0 };
+          const row = await this.db.prepare(
+            "SELECT COUNT(*) as total FROM audit_logs WHERE created_at < datetime('now', ?) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          ).bind(`-${safeDays} days`, cleanTenant).first<{ total: number }>();
+          retained = Number(row?.total ?? 0);
         } catch (err) {
           const msg = String((err as Error)?.message ?? err);
-          if (cleanTenant !== 'default' || !/no such column:\s*tenant_id/i.test(msg)) {
-            return { deleted: 0 };
+          if (cleanTenant === 'default' && /no such column:\s*tenant_id/i.test(msg)) {
+            const row = await this.db.prepare(
+              "SELECT COUNT(*) as total FROM audit_logs WHERE created_at < datetime('now', ?)"
+            ).bind(`-${safeDays} days`).first<{ total: number }>();
+            retained = Number(row?.total ?? 0);
           }
         }
+      } else {
+        const row = await this.db.prepare(
+          "SELECT COUNT(*) as total FROM audit_logs WHERE created_at < datetime('now', ?)"
+        ).bind(`-${safeDays} days`).first<{ total: number }>();
+        retained = Number(row?.total ?? 0);
       }
-      const result = await this.db.prepare(
-        'DELETE FROM audit_logs WHERE created_at < datetime(\'now\', ?)'
-      ).bind(`-${retentionDays} days`).run();
-      return { deleted: result.meta?.changes ?? 0 };
     } catch {
-      return { deleted: 0 };
+      retained = 0;
     }
+
+    console.warn(
+      `[AuditLogger] prune() skipped because audit_logs is immutable (tenant=${cleanTenant}, retentionDays=${safeDays}, eligibleRowsRetained=${retained}). Archive offline instead of deleting rows.`
+    );
+
+    return {
+      deleted: 0,
+      retained,
+      immutable: true,
+      reason: 'audit_logs_immutable',
+    };
   }
 }
 

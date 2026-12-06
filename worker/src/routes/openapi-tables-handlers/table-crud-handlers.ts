@@ -6,7 +6,12 @@ import { formatTable, isAllowedLocationForTenant, resolveOpenApiTablesTenant, wr
 import { getDatabase } from '../../lib/db';
 import { matchesTenantRow, resolvePilotStore } from '../../middleware/tenant';
 
-async function hasUnpaidActiveOrdersOnTable(db: any, tableId: string, effectiveTableTenant: string): Promise<boolean> {
+export async function hasUnpaidActiveOrdersOnTable(
+  db: { prepare: (sql: string) => { bind: (...args: unknown[]) => { all: () => Promise<{ results?: Array<Record<string, unknown>> }> } } },
+  tableId: string,
+  effectiveTableTenant: string,
+  tableMeta?: { current_session_id?: string | null; table_number?: string | number | null },
+): Promise<boolean> {
   const isOrderRowUnpaid = (row: Record<string, unknown> | null | undefined): boolean => {
     if (!row || typeof row !== 'object') return false;
     const status = String(row.status ?? 'pending').trim().toLowerCase();
@@ -19,24 +24,106 @@ async function hasUnpaidActiveOrdersOnTable(db: any, tableId: string, effectiveT
     }
     return true;
   };
-  try {
-    const res = effectiveTableTenant && effectiveTableTenant !== '*'
-      ? await db
-          .prepare(
-            "SELECT id, status, payment_status, tenant_id FROM orders WHERE table_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 10"
-          )
-          .bind(tableId, effectiveTableTenant)
-          .all()
-          .catch(() =>
-            effectiveTableTenant === 'default'
-              ? db.prepare('SELECT id, status, payment_status FROM orders WHERE table_id = ? LIMIT 10').bind(tableId).all()
-              : { results: [] }
-          )
-      : await db.prepare('SELECT id, status, payment_status, tenant_id FROM orders WHERE table_id = ? LIMIT 10').bind(tableId).all();
-    return (res?.results || []).some((r: Record<string, unknown>) => isOrderRowUnpaid(r));
-  } catch {
-    return false;
+  const unpaidStatusClause =
+    "LOWER(TRIM(COALESCE(status, 'pending'))) NOT IN ('completed', 'cancelled', 'canceled', 'rejected', 'failed', 'expired', 'refunded') AND LOWER(TRIM(COALESCE(payment_status, 'unpaid'))) NOT IN ('paid', 'completed', 'refunded', 'cancelled', 'canceled', 'failed', 'expired')";
+
+  const queryUnpaidByPredicate = async (
+    predicateSql: string,
+    predicateBinds: unknown[],
+    optionalColPattern?: RegExp,
+  ): Promise<boolean> => {
+    const whereSql = `${predicateSql} AND ${unpaidStatusClause}`;
+    try {
+      let res: { results?: Array<Record<string, unknown>> } | null = null;
+      if (effectiveTableTenant && effectiveTableTenant !== '*') {
+        try {
+          res = await db
+            .prepare(
+              `SELECT id, status, payment_status, tenant_id FROM orders WHERE ${whereSql} AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1`
+            )
+            .bind(...predicateBinds, effectiveTableTenant)
+            .all();
+        } catch (err) {
+          const msg = String(err);
+          if (/no such table:.*orders/i.test(msg)) return false;
+          if (optionalColPattern && optionalColPattern.test(msg)) return false;
+          if (effectiveTableTenant === 'default' && /no such column:.*tenant_id/i.test(msg)) {
+            res = await db
+              .prepare(`SELECT id, status, payment_status FROM orders WHERE ${whereSql} LIMIT 1`)
+              .bind(...predicateBinds)
+              .all();
+          } else {
+            return true;
+          }
+        }
+      } else {
+        res = await db
+          .prepare(`SELECT id, status, payment_status, tenant_id FROM orders WHERE ${whereSql} LIMIT 1`)
+          .bind(...predicateBinds)
+          .all();
+      }
+      return (res?.results || []).some((r: Record<string, unknown>) => isOrderRowUnpaid(r));
+    } catch (err) {
+      const msg = String(err);
+      if (/no such table:.*orders/i.test(msg)) return false;
+      if (optionalColPattern && optionalColPattern.test(msg)) return false;
+      return true;
+    }
+  };
+
+  if (await queryUnpaidByPredicate('table_id = ?', [tableId])) {
+    return true;
   }
+
+  const sessionIds = new Set<string>();
+  if (typeof tableMeta?.current_session_id === 'string' && tableMeta.current_session_id.trim()) {
+    sessionIds.add(tableMeta.current_session_id.trim());
+  }
+  try {
+    const sessSql =
+      effectiveTableTenant && effectiveTableTenant !== '*'
+        ? "SELECT id FROM table_sessions WHERE table_id = ? AND LOWER(COALESCE(status, 'active')) IN ('active', 'ordering', 'occupied', 'seated', 'paying', 'paid') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+        : "SELECT id FROM table_sessions WHERE table_id = ? AND LOWER(COALESCE(status, 'active')) IN ('active', 'ordering', 'occupied', 'seated', 'paying', 'paid')";
+    const sessBinds = effectiveTableTenant && effectiveTableTenant !== '*' ? [tableId, effectiveTableTenant] : [tableId];
+    const sessRes = await db.prepare(sessSql).bind(...sessBinds).all();
+    for (const r of sessRes?.results || []) {
+      if (typeof r?.id === 'string' && r.id.trim()) sessionIds.add(r.id.trim());
+    }
+  } catch {
+    // table_sessions optional in minimal schemas
+  }
+  if (sessionIds.size > 0) {
+    const ids = [...sessionIds];
+    const placeholders = ids.map(() => '?').join(', ');
+    if (await queryUnpaidByPredicate(`session_id IN (${placeholders})`, ids, /no such column:.*session_id/i)) {
+      return true;
+    }
+  }
+
+  const rawTableNum =
+    tableMeta?.table_number !== undefined && tableMeta?.table_number !== null
+      ? String(tableMeta.table_number).trim()
+      : '';
+  if (rawTableNum) {
+    const tableNumCandidates = new Set<string>([rawTableNum]);
+    const numericVal = Number(rawTableNum);
+    if (Number.isInteger(numericVal) && String(numericVal) !== rawTableNum) {
+      tableNumCandidates.add(String(numericVal));
+    }
+    const candidates = [...tableNumCandidates];
+    const placeholders = candidates.map(() => '?').join(', ');
+    if (
+      await queryUnpaidByPredicate(
+        `table_number IS NOT NULL AND TRIM(CAST(table_number AS TEXT)) IN (${placeholders})`,
+        candidates,
+        /no such column:.*table_number/i,
+      )
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 async function releaseTableSessionsAndOrder(db: any, tableId: string, effectiveTableTenant: string, now: string): Promise<void> {
@@ -85,6 +172,76 @@ async function releaseTableSessionsAndOrder(db: any, tableId: string, effectiveT
     }
   } catch {
     // table_sessions table or columns may be absent
+  }
+}
+
+function vietnamTodayIso(now = new Date()): string {
+  return new Date(now.getTime() + 7 * 3_600_000).toISOString().slice(0, 10);
+}
+
+/**
+ * Release tables stuck in `Reserved` when no active reservation exists for today or later.
+ * Enforces tenant isolation (`tenant_id`) on every query, guards writes with a fast read probe,
+ * and falls back to legacy `reservations.date` when `reservation_date` is absent.
+ */
+export async function releaseStaleReservedTables(db: D1Database, tenantId: string): Promise<void> {
+  try {
+    const scopedTenant = tenantId && tenantId !== '*' ? tenantId : '';
+    const tenantFilter = scopedTenant
+      ? "AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+      : '';
+    const probeBinds = scopedTenant ? [scopedTenant] : [];
+    const hasReserved = await db
+      .prepare(
+        `SELECT 1 AS found FROM cafe_tables
+         WHERE LOWER(TRIM(COALESCE(status, ''))) = 'reserved'
+           ${tenantFilter}
+         LIMIT 1`
+      )
+      .bind(...probeBinds)
+      .first<{ found: number }>();
+
+    if (!hasReserved) return;
+
+    const today = vietnamTodayIso();
+    const subTenantFilter = scopedTenant
+      ? "AND COALESCE(NULLIF(TRIM(r.tenant_id), ''), 'default') = ?"
+      : "AND COALESCE(NULLIF(TRIM(r.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(cafe_tables.tenant_id), ''), 'default')";
+    const updateBinds: string[] = [today];
+    if (scopedTenant) {
+      updateBinds.push(scopedTenant, scopedTenant);
+    }
+
+    const buildUpdateSql = (dateExpr: string) =>
+      `UPDATE cafe_tables
+       SET status = 'Available'
+       WHERE LOWER(TRIM(COALESCE(status, ''))) = 'reserved'
+         AND id NOT IN (
+           SELECT DISTINCT r.table_id
+           FROM reservations r
+           WHERE r.table_id IS NOT NULL
+             AND TRIM(r.table_id) != ''
+             AND LOWER(TRIM(COALESCE(r.status, ''))) IN ('pending', 'confirmed', 'approved', 'checked_in', 'seated')
+             AND DATE(${dateExpr}) >= DATE(?)
+             ${subTenantFilter}
+         )
+         ${tenantFilter}`;
+
+    try {
+      await db
+        .prepare(buildUpdateSql("COALESCE(NULLIF(TRIM(r.reservation_date), ''), r.date, '')"))
+        .bind(...updateBinds)
+        .run();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/no such column.*reservation_date/i.test(msg)) {
+        await db.prepare(buildUpdateSql("COALESCE(r.date, '')")).bind(...updateBinds).run();
+      } else if (/no such column.*\bdate\b/i.test(msg)) {
+        await db.prepare(buildUpdateSql("COALESCE(r.reservation_date, '')")).bind(...updateBinds).run();
+      }
+    }
+  } catch {
+    // reservations table or columns may be absent in minimal test schemas
   }
 }
 
@@ -796,7 +953,13 @@ export function registerTableCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       : tenantId;
 
     const isReleasingToAvailable = body.status !== undefined && String(body.status).trim().toLowerCase() === 'available';
-    if (isReleasingToAvailable && (await hasUnpaidActiveOrdersOnTable(db, id, effectiveTableTenant))) {
+    if (
+      isReleasingToAvailable &&
+      (await hasUnpaidActiveOrdersOnTable(db, id, effectiveTableTenant, {
+        current_session_id: existing.current_session_id as string | null | undefined,
+        table_number: existing.table_number as string | number | null | undefined,
+      }))
+    ) {
       return c.json({ success: false, error: 'Cannot release table with unpaid active orders' }, 409);
     }
 
@@ -1004,6 +1167,10 @@ export function registerTableCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     return c.json({ success: true, data: { success: true } });
   });
 
+  registerTableBulkStatusHandler(app);
+}
+
+export function registerTableBulkStatusHandler(app: OpenAPIHono<{ Bindings: Env }>) {
   // POST /api/tables/bulk-status - Bulk update table status
   app.openapi(TableRoutes.bulkStatus as any, async (c: any) => {
     const tenantCheck = resolveOpenApiTablesTenant(c, 'write');
@@ -1048,7 +1215,13 @@ export function registerTableCrudHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         }
       }
       tableRowTenants.set(tableId, rowTenant);
-      if (isBulkReleasingToAvailable && (await hasUnpaidActiveOrdersOnTable(db, tableId, rowTenant))) {
+      if (
+        isBulkReleasingToAvailable &&
+        (await hasUnpaidActiveOrdersOnTable(db, tableId, rowTenant, {
+          current_session_id: existingRow?.current_session_id as string | null | undefined,
+          table_number: existingRow?.table_number as string | number | null | undefined,
+        }))
+      ) {
         return c.json({ success: false, error: 'Cannot release table with unpaid active orders' }, 409);
       }
     }

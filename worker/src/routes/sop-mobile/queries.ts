@@ -57,12 +57,15 @@ export async function getSopRunsToday(c: Context<{ Bindings: Env }>) {
     // The store's hour, not the runtime's: a Worker runs UTC and would read a
     // 07:00 opening shift as the small hours of Ca C. Before a clock-in there is
     // no shift to read, so the hour has to come from the store's clock.
+    // Pass ICT (+07:00) wall-clock date so day-of-week/month recurrence rules
+    // evaluate against store local date during 00:00-06:59 ICT.
+    const storeWallClockDate = new Date(now.getTime() + 7 * 60 * 60 * 1000);
     const shiftHour = openShift ? storeHour(new Date(openShift.clockIn)) : storeHour(now);
     const match = sopForShift({
       templates,
       shiftType: deriveShiftType(shiftHour),
       role: scope.actorRole,
-      date: now,
+      date: storeWallClockDate,
     });
 
     // A monthly duty (deep clean, stocktake) is whole-store and does not depend
@@ -126,7 +129,7 @@ export async function getMyViolation(c: Context<{ Bindings: Env }>) {
     // An unknown id and someone else's file are both refused here: telling them
     // apart would confirm that the id exists.
     if (violation.staffId !== scope.actorId) {
-      return errorResponse('You may only view your own record', 403);
+      return errorResponse('Violation not found', 404);
     }
 
     return jsonResponse({ success: true, violation, data: { item: violation } });
@@ -137,9 +140,13 @@ export async function getMyViolation(c: Context<{ Bindings: Env }>) {
 
 /** Shared error mapping so a policy rejection and a missing binding read alike. */
 function sopError(c: Context<{ Bindings: Env }>, err: unknown) {
-  const status = typeof err === 'object' && err !== null && 'status' in err
+  const rawStatus = typeof err === 'object' && err !== null && 'status' in err
     ? Number((err as { status: unknown }).status)
     : 500;
-  const message = err instanceof Error ? err.message : 'Checklist action rejected';
-  return errorResponse(message, (status >= 400 && status <= 599 ? status : 500) as 400 | 401 | 403 | 404 | 409 | 503);
+  const status = (rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 500) as 400 | 401 | 403 | 404 | 409 | 500 | 503;
+  // Never expose raw internal database/runtime error messages on 5xx responses
+  const message = status >= 500
+    ? (status === 503 ? 'Service temporarily unavailable' : 'Internal server error')
+    : (err instanceof Error ? err.message : 'Checklist action rejected');
+  return errorResponse(message, status);
 }

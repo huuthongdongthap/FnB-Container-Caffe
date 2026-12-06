@@ -29,9 +29,18 @@ export async function reverseRefundTranche(
 async function reverseSnapshot(db: D1Database, policy: LoyaltyPolicy, input: RefundTrancheInput): Promise<RefundTrancheResult> {
   const tenant = input.tenantId;
   const key = input.reversalKey;
-  const work = await db.prepare(`SELECT status, amount, order_id, customer_id FROM refund_loyalty_work
-    WHERE tenant_id = ? AND reversal_key = ?`).bind(tenant, key)
-    .first<{ status: string; amount: number; order_id: string; customer_id: string | null }>();
+  let work: { status: string; amount: number; order_id: string; customer_id: string | null } | null = null;
+  let hasRetryColumns = true;
+  try {
+    work = await db.prepare(`SELECT status, amount, order_id, customer_id, attempts FROM refund_loyalty_work
+      WHERE tenant_id = ? AND reversal_key = ?`).bind(tenant, key)
+      .first<{ status: string; amount: number; order_id: string; customer_id: string | null }>();
+  } catch {
+    hasRetryColumns = false;
+    work = await db.prepare(`SELECT status, amount, order_id, customer_id FROM refund_loyalty_work
+      WHERE tenant_id = ? AND reversal_key = ?`).bind(tenant, key)
+      .first<{ status: string; amount: number; order_id: string; customer_id: string | null }>();
+  }
   if (!work || work.amount !== input.refundAmountVnd || work.order_id !== input.orderId) return { ok: false, reason: 'order_not_found' };
   if (work.status === 'completed') return { ok: false, reason: 'already_reversed' };
   const order = await db.prepare(`SELECT total, points_earned, cashback_earned, customer_id FROM orders
@@ -79,20 +88,50 @@ async function reverseSnapshot(db: D1Database, policy: LoyaltyPolicy, input: Ref
   const add = (sql: string, ...args: unknown[]) => statements.push(db.prepare(sql).bind(...args));
   const assertChanged = () => add(`INSERT INTO refund_mutation_guards (reversal_ok)
     VALUES (CASE WHEN changes() = 1 THEN 1 ELSE 0 END)`);
-  add(`UPDATE refund_loyalty_work SET status = 'completed', customer_id = ?, points_reversed = ?, cashback_reversed = ?, completed_at = ?
-    WHERE tenant_id = ? AND reversal_key = ? AND status = 'pending'
-      AND (SELECT COUNT(*) FROM refund_loyalty_work WHERE tenant_id = ? AND order_id = ? AND status = 'completed') = ?`,
-    input.customerId, points, cashback, now, tenant, key, tenant, input.orderId, Number(prior?.count ?? 0));
+  if (hasRetryColumns) {
+    add(`UPDATE refund_loyalty_work SET status = 'completed', customer_id = ?, points_reversed = ?, cashback_reversed = ?, completed_at = ?,
+      updated_at = ?, last_error = NULL
+      WHERE tenant_id = ? AND reversal_key = ? AND status IN ('pending', 'failed')
+        AND (SELECT COUNT(*) FROM refund_loyalty_work WHERE tenant_id = ? AND order_id = ? AND status = 'completed') = ?`,
+      input.customerId, points, cashback, now, now, tenant, key, tenant, input.orderId, Number(prior?.count ?? 0));
+  } else {
+    add(`UPDATE refund_loyalty_work SET status = 'completed', customer_id = ?, points_reversed = ?, cashback_reversed = ?, completed_at = ?
+      WHERE tenant_id = ? AND reversal_key = ? AND status IN ('pending', 'failed')
+        AND (SELECT COUNT(*) FROM refund_loyalty_work WHERE tenant_id = ? AND order_id = ? AND status = 'completed') = ?`,
+      input.customerId, points, cashback, now, tenant, key, tenant, input.orderId, Number(prior?.count ?? 0));
+  }
   assertChanged();
   add(`UPDATE orders SET points_earned = MAX(0, COALESCE(points_earned, 0) - ?), cashback_earned = MAX(0, COALESCE(cashback_earned, 0) - ?)
     WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
       AND COALESCE(points_earned, 0) = ? AND COALESCE(cashback_earned, 0) = ?`,
     points, cashback, input.orderId, tenant, order.points_earned ?? 0, order.cashback_earned ?? 0);
   assertChanged();
-  add(`UPDATE customers SET loyalty_points = ?, lifetime_points = ?, loyalty_tier = ?, updated_at = ?
+  const hasTotalSpent = await db
+    .prepare('SELECT total_spent FROM customers LIMIT 0')
+    .all()
+    .then(() => true)
+    .catch(() => false);
+  const hasTierCol = await db
+    .prepare('SELECT tier FROM customers LIMIT 0')
+    .all()
+    .then(() => true)
+    .catch(() => false);
+  const customerSetClauses = ['loyalty_points = ?', 'lifetime_points = ?', 'loyalty_tier = ?'];
+  const customerSetBinds: unknown[] = [newPoints, newLifetime, tier.tierName];
+  if (hasTierCol) {
+    customerSetClauses.push('tier = ?');
+    customerSetBinds.push(tier.tierName);
+  }
+  if (hasTotalSpent) {
+    customerSetClauses.push('total_spent = MAX(0, COALESCE(total_spent, 0) - ?)');
+    customerSetBinds.push(Math.max(0, Number(input.refundAmountVnd) || 0));
+  }
+  customerSetClauses.push('updated_at = ?');
+  customerSetBinds.push(now);
+  add(`UPDATE customers SET ${customerSetClauses.join(', ')}
     WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
       AND COALESCE(loyalty_points, 0) = ? AND COALESCE(lifetime_points, 0) = ? AND loyalty_tier IS ?`,
-    newPoints, newLifetime, tier.tierName, now, input.customerId, tenant, customer.loyalty_points,
+    ...customerSetBinds, input.customerId, tenant, customer.loyalty_points,
     customer.lifetime_points, customer.loyalty_tier);
   assertChanged();
   const reversalId = stable('ptl_refund_');
@@ -122,9 +161,18 @@ async function reverseSnapshot(db: D1Database, policy: LoyaltyPolicy, input: Ref
       AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND (id = ? OR (? <> '' AND code = ?))
       AND LOWER(COALESCE(status, 'active')) = 'active'`, input.customerId, tenant, voucher.id, code, code);
   }
-  add(`UPDATE loyalty_accounts SET current_points = MAX(0, COALESCE(current_points, 0) - ?),
-    lifetime_points = MAX(0, COALESCE(lifetime_points, 0) - ?), tier = ?, updated_at = ?
-    WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`, points, points, tier.tierName, now, input.customerId, tenant);
+  const laCols = await db.prepare('PRAGMA table_info(loyalty_accounts)').all<{ name: string }>();
+  const hasLaPointsBalance = (laCols.results ?? []).some(col => col.name === 'points_balance');
+  if (hasLaPointsBalance) {
+    add(`UPDATE loyalty_accounts SET current_points = MAX(0, COALESCE(current_points, 0) - ?),
+      points_balance = MAX(0, COALESCE(points_balance, current_points, 0) - ?),
+      lifetime_points = MAX(0, COALESCE(lifetime_points, 0) - ?), tier = ?, updated_at = ?
+      WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`, points, points, points, tier.tierName, now, input.customerId, tenant);
+  } else {
+    add(`UPDATE loyalty_accounts SET current_points = MAX(0, COALESCE(current_points, 0) - ?),
+      lifetime_points = MAX(0, COALESCE(lifetime_points, 0) - ?), tier = ?, updated_at = ?
+      WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`, points, points, tier.tierName, now, input.customerId, tenant);
+  }
   add('DELETE FROM refund_mutation_guards');
   await db.batch(statements);
   return { ok: true, pointsDeducted: points, newLifetimePoints: newLifetime, tierDowngraded: tier.changed, newTier: tier.tierName };

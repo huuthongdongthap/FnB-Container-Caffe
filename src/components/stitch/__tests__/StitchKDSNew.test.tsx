@@ -16,6 +16,7 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('lucide-react', () => ({
   Bell: () => null,
+  BellOff: () => null,
   Settings: () => null,
   LayoutDashboard: () => null,
   History: () => null,
@@ -31,6 +32,8 @@ vi.mock('lucide-react', () => ({
   Minimize2: () => null,
   Volume2: () => null,
   VolumeX: () => null,
+  Monitor: () => null,
+  CreditCard: () => null,
 }));
 
 vi.mock('@/hooks/use-focus-trap', () => ({
@@ -40,28 +43,30 @@ vi.mock('@/hooks/use-focus-trap', () => ({
 describe('StitchKDSNew', () => {
   it('renders the KDS title', () => {
     renderWithProviders(<StitchKDSNew />);
-    expect(screen.getByText('HEARTH & STEEL KDS')).toBeTruthy();
+    expect(screen.getByText('AURA CAFE KDS')).toBeTruthy();
   });
 
   it('shows loading state', () => {
     renderWithProviders(<StitchKDSNew isLoading />);
-    expect(screen.getByText('HEARTH & STEEL KDS')).toBeTruthy();
+    expect(screen.getByText('AURA CAFE KDS')).toBeTruthy();
   });
 
   it('shows error state', () => {
     renderWithProviders(<StitchKDSNew error="Connection lost" />);
-    expect(screen.getByText('HEARTH & STEEL KDS')).toBeTruthy();
+    expect(screen.getByText('AURA CAFE KDS')).toBeTruthy();
   });
 
-  it('renders filter buttons visible on small screens', () => {
+  it('renders non-overlapping filter buttons visible on small screens', () => {
     renderWithProviders(<StitchKDSNew />);
     const filterNav = screen.getByRole('navigation', { name: 'Filter tickets' });
     expect(filterNav.className).not.toContain('hidden');
     expect(filterNav.className).toContain('flex');
-    expect(screen.getByText('ALL')).toBeTruthy();
-    expect(screen.getByText('PRIORITY')).toBeTruthy();
-    expect(screen.getByText('PREPARING')).toBeTruthy();
-    expect(screen.getByText('READY')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'ALL' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'OVERDUE' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'PRIORITY' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'PENDING' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'PREPARING' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'READY' })).toBeTruthy();
   });
 
   it('keeps overdue preparing tickets in PREPARING with active counts and correct action', () => {

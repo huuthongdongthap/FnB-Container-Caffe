@@ -3,11 +3,11 @@
  * Extracted from worker/src/routes/tables.ts (qrRouter portion).
  */
 import { Hono } from 'hono';
-import QRCode from 'qrcode';
 import { verifyQRSignature } from 'worker/src/tree/qr/signer';
 import { matchesTenantRow } from 'worker/src/middleware/tenant';
 import type { Env } from 'worker/src/types/env';
 import type { CafeTable } from '../model/table-types';
+import { encodeQrToPngBytes } from '../lib/qr-png-encoder';
 
 export const qrRouter = new Hono<{ Bindings: Env }>();
 
@@ -62,10 +62,6 @@ qrRouter.get('/:slug', async (c) => {
     return c.json({ success: false, error: 'Missing ts or sig' }, 401);
   }
 
-  if (!(await verifyQRSignature(slug, ts, sig, secret))) {
-    return c.json({ success: false, error: 'Invalid or expired QR signature' }, 401);
-  }
-
   const rawExplicitTenant = (
     c.req.header('x-tenant-id') ||
     c.req.header('X-Tenant-ID') ||
@@ -78,8 +74,18 @@ qrRouter.get('/:slug', async (c) => {
     c.req.query('storeId') ||
     ''
   ).trim();
-  const explicitTenant = rawExplicitTenant.toLowerCase() === 'hq' ? '*' : rawExplicitTenant;
-  const effectiveTenant = explicitTenant && explicitTenant !== '*' ? explicitTenant : 'default';
+  if (rawExplicitTenant === '*' || rawExplicitTenant.toLowerCase() === 'hq') {
+    return c.json({ success: false, error: 'Invalid tenant scope for QR scan' }, 400);
+  }
+  const explicitTenant = rawExplicitTenant;
+  const effectiveTenant = explicitTenant || 'default';
+
+  const sigValid =
+    (explicitTenant ? await verifyQRSignature(slug, ts, sig, secret, explicitTenant) : false) ||
+    (!explicitTenant && (await verifyQRSignature(slug, ts, sig, secret)));
+  if (!sigValid) {
+    return c.json({ success: false, error: 'Invalid or expired QR signature' }, 401);
+  }
 
   // Lookup slug → table mapping and verify QR code is active
   type QrRowRecord = {
@@ -91,34 +97,26 @@ qrRouter.get('/:slug', async (c) => {
     tenant_id?: string | null;
   };
   let qrRow: QrRowRecord | null = null;
-  if (explicitTenant && explicitTenant !== '*') {
+  let missingTenantCol = false;
+  try {
+    qrRow = (await db.prepare(
+      "SELECT * FROM table_qr_codes WHERE slug = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?",
+    ).bind(slug, effectiveTenant).first()) as QrRowRecord | null;
+  } catch (err) {
+    if (/no such column:\s*tenant_id/i.test(String(err))) missingTenantCol = true;
+    qrRow = null;
+  }
+  if (!qrRow) {
     try {
       qrRow = (await db.prepare(
-        "SELECT * FROM table_qr_codes WHERE slug = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?",
+        "SELECT * FROM table_qr_codes WHERE qr_slug = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?",
       ).bind(slug, effectiveTenant).first()) as QrRowRecord | null;
-    } catch {
+    } catch (err) {
+      if (/no such column:\s*tenant_id/i.test(String(err))) missingTenantCol = true;
       qrRow = null;
     }
-    if (!qrRow) {
-      try {
-        qrRow = (await db.prepare(
-          "SELECT * FROM table_qr_codes WHERE qr_slug = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?",
-        ).bind(slug, effectiveTenant).first()) as QrRowRecord | null;
-      } catch {
-        qrRow = null;
-      }
-    }
-    if (!qrRow && effectiveTenant === 'default') {
-      qrRow = (await db.prepare(
-        'SELECT * FROM table_qr_codes WHERE slug = ?',
-      ).bind(slug).first().catch(() => null)) as QrRowRecord | null;
-      if (!qrRow) {
-        qrRow = (await db.prepare(
-          'SELECT * FROM table_qr_codes WHERE qr_slug = ?',
-        ).bind(slug).first().catch(() => null)) as QrRowRecord | null;
-      }
-    }
-  } else {
+  }
+  if (!qrRow && missingTenantCol && effectiveTenant === 'default') {
     qrRow = (await db.prepare(
       'SELECT * FROM table_qr_codes WHERE slug = ?',
     ).bind(slug).first().catch(() => null)) as QrRowRecord | null;
@@ -231,8 +229,7 @@ qrRouter.get('/:slug', async (c) => {
       ? `&tenant=${encodeURIComponent(resolvedTableTenant)}`
       : '';
   const qrPayload = `${origin}?table=${encodeURIComponent(slug)}${tenantQuery}`;
-  const pngBuffer = await QRCode.toBuffer(qrPayload, {
-    type: 'png',
+  const pngBuffer = encodeQrToPngBytes(qrPayload, {
     width: 400,
     margin: 2,
     errorCorrectionLevel: 'M',

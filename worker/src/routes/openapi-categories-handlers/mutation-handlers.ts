@@ -88,29 +88,31 @@ async function writeCategoryAuditLog(
     } catch {
       try {
         await db.prepare(
-          `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
-        ).bind(`audit_${crypto.randomUUID()}`, userId, action, 'category', entityId, enrichedMeta, now).run();
+          `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, tenant_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(userId, userId, action, 'category', entityId, enrichedMeta, writeTenant, now).run();
       } catch {
         try {
           await db.prepare(
-            `INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          ).bind(userId, userId, userId, action, 'category', entityId, 'category', entityId, enrichedMeta, enrichedMeta, now).run();
-        } catch {
-          await db.prepare(
-            `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at)
+            `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?)`
-          ).bind(userId, userId, action, 'category', entityId, enrichedMeta, now).run().catch(() => {});
+          ).bind(`audit_${crypto.randomUUID()}`, userId, action, 'category', entityId, enrichedMeta, now).run();
+        } catch {
+          try {
+            await db.prepare(
+              `INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            ).bind(userId, userId, userId, action, 'category', entityId, 'category', entityId, enrichedMeta, enrichedMeta, now).run();
+          } catch {
+            await db.prepare(
+              `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)`
+            ).bind(userId, userId, action, 'category', entityId, enrichedMeta, now).run().catch(() => {});
+          }
         }
       }
     }
   }
-  await db
-    .prepare('UPDATE audit_logs SET tenant_id = ? WHERE (entity_id = ? OR resource_id = ?) AND action = ? AND created_at = ?')
-    .bind(writeTenant, entityId, entityId, action, now)
-    .run()
-    .catch(() => {});
 }
 
 export function registerCategoryMutationHandlers(router: OpenAPIHono<{ Bindings: Env }>): void {

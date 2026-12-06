@@ -1,6 +1,6 @@
 import type { D1Database } from '@cloudflare/workers-types';
 import type { ZnsData, ZnsResult } from './types';
-import { TEMPLATE_IDS, buildTemplateData } from './zns-templates';
+import { buildTemplateData, resolveTemplateId } from './zns-templates';
 
 const ZALO_ZNS_URL = 'https://business.openapi.zalo.me/message/template';
 
@@ -43,6 +43,9 @@ export async function sendZNS(
   env: ZnsSenderEnv,
   params: { phone: string; template_key: string; data: ZnsData; tenantId?: string }
 ): Promise<ZnsResult> {
+  if (!params.phone || /^erased_/i.test(params.phone.trim())) {
+    return { ok: false, channel: 'zalo', reason: 'erased_customer' };
+  }
   if (!env.ZALO_ACCESS_TOKEN) {
     return { ok: false, channel: 'zalo', reason: 'no_token' };
   }
@@ -71,7 +74,7 @@ export async function sendZNS(
         phone: normalized,
         template_id,
         template_data: buildTemplateData(params.template_key, params.data),
-        tracking_id: `aura_${Date.now()}`
+        tracking_id: `aura_${crypto.randomUUID()}`
       })
     });
 
@@ -85,13 +88,15 @@ export async function sendZNS(
   if (env.AURA_DB) {
     const effectiveTenant = params.tenantId && params.tenantId.trim() && params.tenantId.trim() !== '*' ? params.tenantId.trim() : '';
     const writeTenant = !effectiveTenant || effectiveTenant === '*' ? 'default' : effectiveTenant;
+    const auditId = `nal_${crypto.randomUUID()}`;
     try {
       try {
         await env.AURA_DB.prepare(
           `INSERT INTO notification_audit_log
-           (channel, phone, template_key, data, status, response, tenant_id, created_at)
-           VALUES ('zalo_zns', ?, ?, ?, ?, ?, ?, datetime('now'))`
+           (id, channel, phone, template_key, data, status, response, tenant_id, created_at)
+           VALUES (?, 'zalo_zns', ?, ?, ?, ?, ?, ?, datetime('now'))`
         ).bind(
+          auditId,
           params.phone, params.template_key,
           JSON.stringify(params.data), status,
           JSON.stringify(zaloResponse),
@@ -100,9 +105,10 @@ export async function sendZNS(
       } catch {
         await env.AURA_DB.prepare(
           `INSERT INTO notification_audit_log
-           (channel, phone, template_key, data, status, response, created_at)
-           VALUES ('zalo_zns', ?, ?, ?, ?, ?, datetime('now'))`
+           (id, channel, phone, template_key, data, status, response, created_at)
+           VALUES (?, 'zalo_zns', ?, ?, ?, ?, ?, datetime('now'))`
         ).bind(
+          auditId,
           params.phone, params.template_key,
           JSON.stringify(params.data), status,
           JSON.stringify(zaloResponse)

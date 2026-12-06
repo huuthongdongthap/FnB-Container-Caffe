@@ -42,6 +42,7 @@ export function InvalidQRPage({ submitError }: { submitError: string | null }) {
 interface GuestInfoFormProps {
   guestName: string;
   guestPhone: string;
+  paymentMethod?: 'cod' | 'payos';
   isSubmitting: boolean;
   submitError: string | null;
   onNameChange: (value: string) => void;
@@ -51,6 +52,7 @@ interface GuestInfoFormProps {
 export function GuestInfoForm({
   guestName,
   guestPhone,
+  paymentMethod = 'cod',
   isSubmitting,
   submitError,
   onNameChange,
@@ -60,9 +62,9 @@ export function GuestInfoForm({
 
   return (
     <div
-      className="fixed left-0 right-0 z-40 px-5 pt-3 pb-3"
+      data-testid="table-order-guest-form"
+      className="sticky top-[4.5rem] z-30 w-full px-5 pt-3 pb-3"
       style={{
-        top: '4.5rem',
         background: 'color-mix(in srgb, var(--aura-noir-deep) 85%, transparent)',
         backdropFilter: 'blur(24px)',
         WebkitBackdropFilter: 'blur(24px)',
@@ -95,9 +97,13 @@ export function GuestInfoForm({
         className="mt-2 text-[12px] font-body text-[var(--aura-chrome-bright)]"
         data-testid="table-order-payment-method"
       >
-        {t('tableOrder.paymentMethodLabel', {
-          defaultValue: 'Phương thức thanh toán: Tiền mặt tại quán',
-        })}
+        {paymentMethod === 'payos'
+          ? t('tableOrder.paymentMethodPayosLabel', {
+              defaultValue: 'Phương thức thanh toán: Chuyển khoản QR (PayOS)',
+            })
+          : t('tableOrder.paymentMethodLabel', {
+              defaultValue: 'Phương thức thanh toán: Tiền mặt tại quán',
+            })}
       </p>
       {submitError && (
         <p

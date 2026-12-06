@@ -60,6 +60,60 @@ function resolveHaTenant(c: Parameters<typeof getTenantId>[0]): string {
 
 const log = createLogger({ route: 'ha' });
 
+const WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS = 300;
+const WEBHOOK_REPLAY_TTL_SECONDS = 600;
+
+function isFreshHaWebhookTimestamp(
+  rawTs: string | undefined | null,
+  requireTimestamp = false,
+): boolean {
+  if (!rawTs || !rawTs.trim()) return !requireTimestamp;
+  const trimmed = rawTs.trim();
+  let tsSeconds = NaN;
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || num <= 0) return false;
+    tsSeconds = num > 1e11 ? Math.floor(num / 1000) : Math.floor(num);
+  } else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(trimmed)) {
+    const parsedMs = Date.parse(trimmed);
+    if (!Number.isFinite(parsedMs) || parsedMs <= 0) return false;
+    tsSeconds = Math.floor(parsedMs / 1000);
+  } else {
+    return false;
+  }
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  return Math.abs(nowSeconds - tsSeconds) <= WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS;
+}
+
+async function checkAndReserveHaWebhookReplay(
+  env: Env | undefined,
+  rawBody: string,
+): Promise<{ duplicate: boolean; release: () => Promise<void> }> {
+  const noop = async () => {};
+  const kv = (env?.AUTH_KV ?? (env as unknown as Record<string, unknown>)?.AURA_KV) as
+    | import('@cloudflare/workers-types').KVNamespace
+    | undefined;
+  if (!kv || typeof kv.get !== 'function') return { duplicate: false, release: noop };
+  // Derive replay key strictly from HMAC-authenticated body bytes; unsigned timestamp headers cannot salt a bypass.
+  const input = new TextEncoder().encode(rawBody);
+  const digest = await crypto.subtle.digest('SHA-256', input);
+  const hex = Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  const replayKey = `webhook:replay:ha:${hex}`;
+  const existing = await kv.get(replayKey).catch(() => null);
+  if (existing) return { duplicate: true, release: noop };
+  if (typeof kv.put === 'function') {
+    await kv.put(replayKey, '1', { expirationTtl: WEBHOOK_REPLAY_TTL_SECONDS }).catch(() => {});
+  }
+  const release = async () => {
+    if (typeof kv.delete === 'function') {
+      await kv.delete(replayKey).catch(() => {});
+    }
+  };
+  return { duplicate: false, release };
+}
+
 const ToggleDeviceSchema = z.object({
   action: z.enum(['on', 'off'])
 });
@@ -76,7 +130,7 @@ const DispatchPresenceSchema = z.object({
 });
 
 export function createHARouter() {
-  const baseAuth = requireAuth(['owner', 'admin', 'manager', 'supervisor', 'staff']);
+  const baseAuth = requireAuth(['owner', 'admin', 'manager', 'supervisor']);
   const auth: MiddlewareHandler<{ Bindings: Env }> = async (c, next) => {
     let crossTenant = false;
     const authRes = await baseAuth(c, async () => {
@@ -210,7 +264,7 @@ export function createHARouter() {
         parsed.data.payload ?? {},
         resolveHaTenant(c)
       );
-      return c.json({ ...result, success: true });
+      return c.json(result);
     } catch (err) {
       log.error('dispatch_presence_error', { error: (err as Error).message });
       return c.json({ success: false, error: 'Failed to dispatch presence event' }, 500);
@@ -223,36 +277,64 @@ export function createHARouter() {
   app.post('/webhook', async(c) => {
     try {
       const isProd = c.env?.ENVIRONMENT === 'production' || c.env?.NODE_ENV === 'production';
-      const allowUnsignedDev = !isProd && (
-        c.env?.ENVIRONMENT === 'development' ||
-        c.env?.ENVIRONMENT === 'test' ||
-        (c.env as Record<string, unknown>)?.HA_MOCK === 'true'
-      );
-      const secret = (c.env.HA_WEBHOOK_SECRET ?? c.env.HA_TOKEN ?? '') as string;
+      const allowUnsignedDev = !isProd && (c.env as Record<string, unknown>)?.ALLOW_UNSIGNED_HA_WEBHOOK === 'true';
+      const secret = (c.env.HA_WEBHOOK_SECRET ?? '') as string;
       if (!secret && !allowUnsignedDev) {
         return c.json({ error: 'HA webhook secret not configured' }, 503);
       }
+      const rawBody = await c.req.text().catch(() => '');
       if (secret) {
         if (c.req.query('token')) {
-          return c.json({ error: 'Query token is not supported; pass X-HA-Token or Authorization header' }, 401);
+          return c.json({ error: 'Query token is not supported; pass X-HA-Signature header' }, 401);
         }
-        const token =
-          c.req.header('x-ha-token') ??
-          c.req.header('authorization')?.replace(/^Bearer\s+/i, '');
+        const sig =
+          c.req.header('x-ha-signature') ??
+          c.req.header('x-webhook-signature') ??
+          '';
+        if (!sig) {
+          return c.json({ error: 'Unauthorized HA webhook signature' }, 401);
+        }
         const enc = new TextEncoder();
-        const aBytes = enc.encode(token ?? '');
-        const bBytes = enc.encode(secret);
+        const key = await crypto.subtle.importKey(
+          'raw',
+          enc.encode(secret),
+          { name: 'HMAC', hash: 'SHA-256' },
+          false,
+          ['sign']
+        );
+        const macBuf = await crypto.subtle.sign('HMAC', key, enc.encode(rawBody));
+        const expectedHex = Array.from(new Uint8Array(macBuf))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+        const normalizedSig = sig.replace(/^sha256=/i, '').trim().toLowerCase();
+        const aBytes = enc.encode(normalizedSig);
+        const bBytes = enc.encode(expectedHex);
         let diff = aBytes.length === bBytes.length ? 0 : 1;
         if (diff === 0) {
           for (let i = 0; i < aBytes.length; i++) diff |= aBytes[i] ^ bBytes[i];
         }
-        if (!token || diff !== 0) {
-          return c.json({ error: 'Unauthorized HA token' }, 401);
+        if (diff !== 0) {
+          return c.json({ error: 'Unauthorized HA webhook signature' }, 401);
         }
       }
 
-      const body = await c.req.json<Record<string, unknown>>();
-      if (!body || typeof body !== 'object') {
+      const requireTimestamp =
+        String((c.env as unknown as Record<string, unknown>)?.WEBHOOK_REQUIRE_TIMESTAMP || '').toLowerCase() === 'true';
+      const rawTimestamp =
+        c.req.header('x-ha-timestamp') ??
+        c.req.header('x-webhook-timestamp') ??
+        c.req.header('x-timestamp');
+      if (!isFreshHaWebhookTimestamp(rawTimestamp, requireTimestamp)) {
+        return c.json({ error: 'Stale or invalid webhook timestamp' }, 401);
+      }
+
+      let body: Record<string, unknown>;
+      try {
+        body = JSON.parse(rawBody) as Record<string, unknown>;
+      } catch {
+        return c.json({ error: 'Invalid JSON payload' }, 400);
+      }
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
         return c.json({ error: 'Invalid JSON payload' }, 400);
       }
 
@@ -267,10 +349,27 @@ export function createHARouter() {
       if (configuredWebhookTenant && rawWebhookTenant && rawWebhookTenant !== configuredWebhookTenant) {
         return c.json({ error: 'Cross-tenant webhook target denied' }, 403);
       }
-      const webhookTenant = configuredWebhookTenant
-        || (secret ? (rawWebhookTenant || undefined) : resolvePilotStore(c.env));
-      const result = await handleHAWebhook(c.env as Record<string, unknown>, body, webhookTenant);
-      return c.json({ ...result, success: true });
+      const replayGuard = await checkAndReserveHaWebhookReplay(c.env, rawBody);
+      if (replayGuard.duplicate) {
+        return c.json({ success: false, error: 'Duplicate webhook replay detected' }, 409);
+      }
+      // Bind webhook tenant strictly to server-configured HA_WEBHOOK_TENANT / pilot store; never trust unsigned X-Tenant-ID.
+      const webhookTenant = configuredWebhookTenant || resolvePilotStore(c.env);
+      let result: Awaited<ReturnType<typeof handleHAWebhook>>;
+      try {
+        result = await handleHAWebhook(c.env as Record<string, unknown>, body, webhookTenant);
+      } catch (err) {
+        await replayGuard.release();
+        throw err;
+      }
+      if (result.success) {
+        return c.json(result);
+      }
+      if (!result.action_taken.startsWith('cross_tenant_blocked:')) {
+        await replayGuard.release();
+      }
+      // Ownership conflict is a client error; an unverifiable ownership lookup is retryable.
+      return c.json(result, result.action_taken.startsWith('cross_tenant_blocked:') ? 409 : 503);
     } catch (err) {
       log.error('ha_webhook_error', { error: (err as Error).message });
       return c.json({ success: false, error: 'Failed to process Home Assistant webhook' }, 500);

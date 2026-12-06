@@ -31,7 +31,17 @@ function escapeTelegramMarkdown(text: string): string {
   return text.replace(/[*_`[\]()~>#+=|{}.!\\-]/g, '\\$&');
 }
 
-function extractTelemetryTenantCandidates(c: any): string[] {
+function parseSqliteUtcMillis(rawCreatedAt: string): number {
+  const trimmed = String(rawCreatedAt || '').trim();
+  if (!trimmed) return Number.NaN;
+  // SQLite datetime('now') produces 'YYYY-MM-DD HH:MM:SS' in UTC without a timezone suffix.
+  const hasExplicitTz = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed);
+  const normalizedIso = hasExplicitTz ? trimmed.replace(' ', 'T') : `${trimmed.replace(' ', 'T')}Z`;
+  const parsed = Date.parse(normalizedIso);
+  return Number.isFinite(parsed) ? parsed : new Date(trimmed).getTime();
+}
+
+function extractTelemetryTenantCandidates(c: import('hono').Context): string[] {
   return [
     c.req.query('tenant_id'),
     c.req.query('tenantId'),
@@ -51,46 +61,18 @@ containerTelemetryRouter.post(
   '/telemetry/heartbeat',
   async (c, next) => {
     const envRec = (c.env ?? {}) as Record<string, unknown>;
-    const isProd = c.env?.ENVIRONMENT === 'production' || envRec.NODE_ENV === 'production';
     const providedSecret =
       c.req.header('x-edge-telemetry-secret') ||
-      c.req.header('x-edge-secret') ||
-      c.req.header('x-webhook-secret');
-    const rawExpected = envRec.EDGE_TELEMETRY_SECRET ?? envRec.EDGE_SECRET ?? c.env?.WEBHOOK_SECRET;
+      c.req.header('x-edge-secret');
+    // Dedicated edge telemetry secret only — never fall back to shared WEBHOOK_SECRET
+    const rawExpected = envRec.EDGE_TELEMETRY_SECRET ?? envRec.EDGE_SECRET;
     const expectedSecret = typeof rawExpected === 'string' && rawExpected.length > 0 ? rawExpected : undefined;
 
     if (providedSecret && expectedSecret && await timingSafeEqual(providedSecret, expectedSecret)) {
       c.set('edgeSecretVerified' as never, true as never);
       return next();
     }
-    const requestedTenant = (
-      c.req.query('tenant_id') ||
-      c.req.query('tenantId') ||
-      c.req.query('store_id') ||
-      c.req.query('storeId') ||
-      c.req.header('X-Tenant-ID') ||
-      c.req.header('x-tenant-id') ||
-      c.req.header('X-Store-ID') ||
-      c.req.header('x-store-id') ||
-      ''
-    ).trim();
-    const hasStaffJwtSecret = typeof envRec.STAFF_JWT_SECRET === 'string' && envRec.STAFF_JWT_SECRET.length >= 16;
-    const hasCustomJwtSecret =
-      typeof c.env?.JWT_SECRET === 'string' &&
-      c.env.JWT_SECRET.length >= 16 &&
-      (c.env.JWT_SECRET !== 'test-jwt-secret-at-least-16-chars' || !envRec.RESET_KEY);
-    const isLegacyUnitMockHarness =
-      !isProd &&
-      !expectedSecret &&
-      !hasStaffJwtSecret &&
-      !hasCustomJwtSecret &&
-      !c.req.header('Authorization') &&
-      !providedSecret &&
-      !requestedTenant;
-    if (!isLegacyUnitMockHarness) {
-      return requireAuth(['owner', 'admin', 'manager', 'supervisor'])(c, next);
-    }
-    return next();
+    return requireAuth(['owner', 'admin', 'manager', 'supervisor'])(c, next);
   },
   async (c) => {
     const body = await c.req.json().catch(() => ({}));
@@ -129,7 +111,29 @@ containerTelemetryRouter.post(
         tenantId = requestedTenant || resolvePilotStore(c.env);
       }
     } else if (c.get('edgeSecretVerified' as never)) {
-      tenantId = requestedTenant || resolvePilotStore(c.env);
+      const envRec = (c.env ?? {}) as Record<string, unknown>;
+      const isProd = envRec.ENVIRONMENT === 'production' || envRec.NODE_ENV === 'production';
+      const configuredEdgeTenant =
+        typeof envRec.EDGE_TELEMETRY_TENANT_ID === 'string' ? envRec.EDGE_TELEMETRY_TENANT_ID.trim() : '';
+      const configuredPilotTenant =
+        typeof envRec.PILOT_TENANT_ID === 'string' ? envRec.PILOT_TENANT_ID.trim() : '';
+      const pinnedEdgeTenant = configuredEdgeTenant || configuredPilotTenant;
+      if (configuredEdgeTenant === '*') {
+        tenantId = requestedTenant || resolvePilotStore(c.env);
+      } else if (pinnedEdgeTenant) {
+        if (requestedTenant && requestedTenant !== pinnedEdgeTenant) {
+          return c.json({ success: false, error: 'Cross-tenant telemetry target denied' }, 403);
+        }
+        tenantId = pinnedEdgeTenant;
+      } else if (isProd) {
+        const defaultProdTenant = resolvePilotStore(c.env) || 'default';
+        if (requestedTenant && requestedTenant !== defaultProdTenant) {
+          return c.json({ success: false, error: 'Cross-tenant telemetry target denied' }, 403);
+        }
+        tenantId = defaultProdTenant;
+      } else {
+        tenantId = requestedTenant || resolvePilotStore(c.env);
+      }
     } else {
       if (requestedTenant && requestedTenant !== resolvePilotStore(c.env)) {
         return c.json({ success: false, error: 'Authentication required for tenant-scoped telemetry' }, 401);
@@ -293,28 +297,68 @@ containerTelemetryRouter.get('/containers/status', requireAuth(['owner', 'admin'
   const db = (c.env.AURA_DB ?? (c.env as Record<string, unknown>).DB) as import('@cloudflare/workers-types').D1Database;
 
   try {
-    const { results: rawLogs } = await db.prepare(`
-      SELECT t.*
-      FROM container_telemetry_logs t
-      INNER JOIN (
-        SELECT container_id, COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') as norm_tenant, MAX(created_at) as max_created
-        FROM container_telemetry_logs
-        WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)
-        GROUP BY container_id, COALESCE(NULLIF(TRIM(tenant_id), ''), 'default')
-      ) latest ON t.container_id = latest.container_id
-        AND COALESCE(NULLIF(TRIM(t.tenant_id), ''), 'default') = latest.norm_tenant
-        AND t.created_at = latest.max_created
-    `).bind(tenantId, tenantId).all<{
-      id: string; container_id: string; tenant_id?: string | null; power_source: string; battery_percentage: number | null;
-      ambient_temp_celsius: number; kds_online: number; alert_status: string; alert_message: string | null; created_at: string;
-    }>();
+    type TelemetryStatusRow = {
+      id: string;
+      container_id: string;
+      tenant_id?: string | null;
+      power_source: string;
+      battery_percentage: number | null;
+      ambient_temp_celsius: number;
+      kds_online: number;
+      alert_status: string;
+      alert_message: string | null;
+      created_at: string;
+    };
+    let rawLogs: TelemetryStatusRow[] = [];
+    try {
+      const rankedRes = await db.prepare(`
+        SELECT
+          id, container_id, tenant_id, power_source, battery_percentage,
+          ambient_temp_celsius, kds_online, alert_status, alert_message, created_at
+        FROM (
+          SELECT
+            t.*,
+            ROW_NUMBER() OVER (
+              PARTITION BY t.container_id, COALESCE(NULLIF(TRIM(t.tenant_id), ''), 'default')
+              ORDER BY replace(t.created_at, 'T', ' ') DESC, t.id DESC
+            ) AS rn
+          FROM container_telemetry_logs t
+          WHERE (? = '*' OR COALESCE(NULLIF(TRIM(t.tenant_id), ''), 'default') = ?)
+        ) ranked
+        WHERE rn = 1
+      `).bind(tenantId, tenantId).all<TelemetryStatusRow>();
+      rawLogs = rankedRes.results || [];
+    } catch {
+      const legacyRes = await db.prepare(`
+        SELECT t.*
+        FROM container_telemetry_logs t
+        INNER JOIN (
+          SELECT container_id, COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') as norm_tenant, MAX(created_at) as max_created
+          FROM container_telemetry_logs
+          WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)
+          GROUP BY container_id, COALESCE(NULLIF(TRIM(tenant_id), ''), 'default')
+        ) latest ON t.container_id = latest.container_id
+          AND COALESCE(NULLIF(TRIM(t.tenant_id), ''), 'default') = latest.norm_tenant
+          AND t.created_at = latest.max_created
+        ORDER BY t.created_at DESC, t.id DESC
+      `).bind(tenantId, tenantId).all<TelemetryStatusRow>();
+      rawLogs = legacyRes.results || [];
+    }
+
+    const seenKeys = new Set<string>();
+    const dedupedLogs = (rawLogs || []).filter((row) => {
+      if (!matchesTenantRow(row as unknown as Record<string, unknown>, tenantId)) return false;
+      const normTenant = (typeof row.tenant_id === 'string' && row.tenant_id.trim()) || 'default';
+      const key = `${normTenant}:${row.container_id}`;
+      if (seenKeys.has(key)) return false;
+      seenKeys.add(key);
+      return true;
+    });
 
     const now = Date.now();
-    const containers = (rawLogs || [])
-      .filter((row) => matchesTenantRow(row as unknown as Record<string, unknown>, tenantId))
-      .map((row) => {
-      const logTime = new Date(row.created_at).getTime();
-      const minutesAgo = Math.round((now - logTime) / (60 * 1000));
+    const containers = dedupedLogs.map((row) => {
+      const logTime = parseSqliteUtcMillis(row.created_at);
+      const minutesAgo = Math.max(0, Math.round((now - logTime) / (60 * 1000)));
       const isOffline = minutesAgo > 15;
 
       return {

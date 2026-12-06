@@ -118,16 +118,23 @@ async function writeIngredientAuditLog(
     } catch {
       try {
         await db.prepare(
-          `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
-        ).bind(`audit_${crypto.randomUUID()}`, userId, action, 'ingredient', entityId, metadata, now).run();
+          `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, tenant_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(userId, userId, action, 'ingredient', entityId, metadata, normTenant, now).run();
       } catch {
         try {
           await db.prepare(
-            `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
-          ).bind(userId, userId, action, 'ingredient', entityId, metadata, now).run().catch(() => {});
+            `INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          ).bind(`audit_${crypto.randomUUID()}`, userId, action, 'ingredient', entityId, metadata, now).run();
         } catch {
-          // Ignore audit log error
+          try {
+            await db.prepare(
+              `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+            ).bind(userId, userId, action, 'ingredient', entityId, metadata, now).run().catch(() => {});
+          } catch {
+            // Ignore audit log error
+          }
         }
       }
     }
@@ -164,6 +171,12 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
     if (query.isActive !== undefined) {
       whereClause += whereClause ? 'AND is_active = ? ' : 'WHERE is_active = ? ';
       params.push(query.isActive ? 1 : 0);
+    }
+
+    if (query.lowStock === true) {
+      whereClause += whereClause ? 'AND current_stock <= min_stock ' : 'WHERE current_stock <= min_stock ';
+    } else if (query.lowStock === false) {
+      whereClause += whereClause ? 'AND current_stock > min_stock ' : 'WHERE current_stock > min_stock ';
     }
 
     const tenantId = resolveOpenApiIngredientTenant(c);
@@ -210,7 +223,11 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
           ).bind(...params, tenantId, limit, offset).all();
           itemResults = scopedItems.results || [];
           sqlTenantScoped = true;
-        } catch {
+        } catch (scopedErr) {
+          const scopedMsg = scopedErr instanceof Error ? scopedErr.message : String(scopedErr);
+          if (/no such table:\s*ingredients/i.test(scopedMsg)) {
+            throw scopedErr;
+          }
           sqlTenantScoped = false;
         }
       }
@@ -248,8 +265,32 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
         }
       }
     } catch {
-      let invWhere = '';
-      const invParams: (string | number)[] = [];
+      usedInventoryItemsFallback = true;
+      // inventory_items column sets differ across deployments (sku/active/cost_per_unit vs
+      // id/is_active/unit_cost). Resolve the available columns once so the fallback query works
+      // against either shape instead of failing with "no such column".
+      let invCols: Set<string> | null = null;
+      try {
+        const pragma = await db.prepare("PRAGMA table_info('inventory_items')").all();
+        invCols = new Set((pragma.results || []).map((r: any) => String(r.name)));
+      } catch {
+        invCols = null;
+      }
+      const invCostExpr = invCols
+        ? invCols.has('cost_per_unit')
+          ? 'COALESCE(cost_per_unit, 0)'
+          : invCols.has('unit_cost')
+            ? 'COALESCE(unit_cost, 0)'
+            : '0'
+        : 'COALESCE(cost_per_unit, 0)';
+      const invSkuExpr = invCols ? (invCols.has('sku') ? 'COALESCE(sku, id)' : 'id') : 'COALESCE(sku, id)';
+      const invActiveExpr = invCols
+        ? invCols.has('active')
+          ? 'COALESCE(active, 1)'
+          : invCols.has('is_active')
+            ? 'COALESCE(is_active, 1)'
+            : '1'
+        : 'COALESCE(active, 1)';
       if (query.search) {
         const escapedSearch = `%${escapeLikePattern(String(query.search))}%`;
         invWhere += "WHERE (name LIKE ? ESCAPE '\\' OR id LIKE ? ESCAPE '\\') ";
@@ -262,6 +303,11 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
       if (query.isActive !== undefined) {
         invWhere += invWhere ? 'AND COALESCE(active, 1) = ? ' : 'WHERE COALESCE(active, 1) = ? ';
         invParams.push(query.isActive ? 1 : 0);
+      }
+      if (query.lowStock === true) {
+        invWhere += invWhere ? 'AND current_stock <= min_stock ' : 'WHERE current_stock <= min_stock ';
+      } else if (query.lowStock === false) {
+        invWhere += invWhere ? 'AND current_stock > min_stock ' : 'WHERE current_stock > min_stock ';
       }
       if (tenantId !== '*') {
         try {
@@ -330,8 +376,9 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
       }
     }
 
+    let tenantVerifiedRows: Array<Record<string, unknown>> | null = null;
     if (tenantId !== '*' && itemResults.length > 0) {
-      const filtered: any[] = [];
+      const filtered: Array<Record<string, unknown>> = [];
       for (const item of itemResults) {
         if (await checkIngredientTenant(db, String(item.id), item, tenantId)) {
           filtered.push(item);
@@ -356,6 +403,118 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
       }
     }
 
+    // Compute full-catalog KPI summary across all matching rows (not limited to current page)
+    if (!sqlTenantScoped && tenantId !== '*') {
+      if (tenantId !== 'default') {
+        summary = { totalItems: 0, lowStockCount: 0, outOfStockCount: 0, totalValue: 0 };
+      } else {
+        const rowsForSummary = tenantVerifiedRows ?? [];
+        let lowStockCount = 0;
+        let outOfStockCount = 0;
+        let totalValue = 0;
+        for (const row of rowsForSummary) {
+          const stock = Number(row.current_stock ?? 0);
+          const minStock = Number(row.min_stock ?? 0);
+          const unitCost = Number(row.cost_per_unit ?? 0);
+          if (stock <= 0) {
+            outOfStockCount += 1;
+          } else if (stock <= minStock) {
+            lowStockCount += 1;
+          }
+          totalValue += stock * unitCost;
+        }
+        summary = {
+          totalItems: rowsForSummary.length,
+          lowStockCount,
+          outOfStockCount,
+          totalValue,
+        };
+      }
+    } else {
+      const parseKpiRow = (
+        kpiRow: { total_items?: number; out_of_stock?: number; low_stock?: number; total_value?: number } | null
+      ) => {
+        if (kpiRow && Number.isFinite(Number(kpiRow.total_items))) {
+          return {
+            totalItems: Number(kpiRow.total_items ?? total),
+            lowStockCount: Number(kpiRow.low_stock ?? 0),
+            outOfStockCount: Number(kpiRow.out_of_stock ?? 0),
+            totalValue: Number(kpiRow.total_value ?? 0),
+          };
+        }
+        return undefined;
+      };
+
+      if (!usedInventoryItemsFallback) {
+        try {
+          const kpiSql = sqlTenantScoped
+            ? `SELECT COUNT(*) as total_items,
+                      SUM(CASE WHEN COALESCE(current_stock, 0) <= 0 THEN 1 ELSE 0 END) as out_of_stock,
+                      SUM(CASE WHEN COALESCE(current_stock, 0) > 0 AND COALESCE(current_stock, 0) <= COALESCE(min_stock, 0) THEN 1 ELSE 0 END) as low_stock,
+                      COALESCE(SUM(COALESCE(current_stock, 0) * COALESCE(cost_per_unit, 0)), 0) as total_value
+               FROM ingredients ${scopedWhere}`
+            : `SELECT COUNT(*) as total_items,
+                      SUM(CASE WHEN COALESCE(current_stock, 0) <= 0 THEN 1 ELSE 0 END) as out_of_stock,
+                      SUM(CASE WHEN COALESCE(current_stock, 0) > 0 AND COALESCE(current_stock, 0) <= COALESCE(min_stock, 0) THEN 1 ELSE 0 END) as low_stock,
+                      COALESCE(SUM(COALESCE(current_stock, 0) * COALESCE(cost_per_unit, 0)), 0) as total_value
+               FROM ingredients ${whereClause}`;
+          const kpiBind = sqlTenantScoped ? [...params, tenantId] : params;
+          const kpiRow = (await db.prepare(kpiSql).bind(...kpiBind).first()) as {
+            total_items?: number;
+            out_of_stock?: number;
+            low_stock?: number;
+            total_value?: number;
+          } | null;
+          summary = parseKpiRow(kpiRow);
+        } catch {
+          usedInventoryItemsFallback = true;
+        }
+      }
+
+      if (usedInventoryItemsFallback && !summary) {
+        const scopedInvWhere = `${invWhere ? invWhere : 'WHERE 1=1 '}AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`;
+        const invKpiWhere = sqlTenantScoped ? scopedInvWhere : invWhere;
+        const invKpiBind = sqlTenantScoped ? [...invParams, tenantId] : invParams;
+        for (const costExpr of ['COALESCE(cost_per_unit, unit_cost, 0)', 'COALESCE(unit_cost, 0)']) {
+          try {
+            const kpiSql = `SELECT COUNT(*) as total_items,
+                      SUM(CASE WHEN COALESCE(current_stock, 0) <= 0 THEN 1 ELSE 0 END) as out_of_stock,
+                      SUM(CASE WHEN COALESCE(current_stock, 0) > 0 AND COALESCE(current_stock, 0) <= COALESCE(min_stock, 0) THEN 1 ELSE 0 END) as low_stock,
+                      COALESCE(SUM(COALESCE(current_stock, 0) * ${costExpr}), 0) as total_value
+               FROM inventory_items ${invKpiWhere}`;
+            const kpiRow = (await db.prepare(kpiSql).bind(...invKpiBind).first()) as {
+              total_items?: number;
+              out_of_stock?: number;
+              low_stock?: number;
+              total_value?: number;
+            } | null;
+            summary = parseKpiRow(kpiRow);
+            if (summary) break;
+          } catch {
+            // Try next inventory_items cost column variant
+          }
+        }
+      }
+    }
+
+    // Legacy summary field names (`totalItems`/`totalValue`) remain the canonical response shape.
+    // Tenant-scoped callers also receive the multi-tenant aliases (`totalCount`/`totalValuationVnd`)
+    // so tenant dashboards can read the canonical names without breaking single-tenant clients.
+    const includeCanonicalAliases = tenantId !== '*' && tenantId !== 'default';
+    const apiSummary = summary
+      ? {
+          totalItems: summary.totalItems ?? summary.totalCount ?? 0,
+          lowStockCount: summary.lowStockCount,
+          outOfStockCount: summary.outOfStockCount,
+          totalValue: summary.totalValue ?? summary.totalValuationVnd ?? 0,
+          ...(includeCanonicalAliases
+            ? {
+                totalCount: summary.totalCount ?? summary.totalItems ?? 0,
+                totalValuationVnd: summary.totalValuationVnd ?? summary.totalValue ?? 0,
+              }
+            : {}),
+        }
+      : undefined;
     return c.json({
       success: true,
       data: itemResults,

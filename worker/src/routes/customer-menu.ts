@@ -33,10 +33,13 @@ function toLegacyMenuDto(item: CustomerMenuItem) {
     price: item.priceCents,
     priceCents: item.priceCents,
     category: item.category,
+    ...(item.categoryId ? { categoryId: item.categoryId } : {}),
+    ...(item.categoryName ? { categoryName: item.categoryName } : {}),
     image_url: item.imageUrl ?? '',
     imageUrl: item.imageUrl ?? '',
     available: item.available,
     tags: item.tags,
+    modifierChoices: item.modifierChoices ?? [],
   };
 }
 
@@ -45,8 +48,8 @@ customerMenuRouter.get('/', async (c) => {
   const category = c.req.query('category');
   const availableParam = c.req.query('available') ?? null;
   const availabilityFilter = parseAvailabilityFilter(availableParam);
-  const includeUnavailable =
-    c.req.query('include_unavailable') === 'true' || availabilityFilter === 0;
+  // Public customer menu must never expose unavailable/hidden products
+  const includeUnavailable = false;
   const locale = c.req.query('locale') || 'vi-VN';
   const channel = c.req.query('channel');
   const normalizedSearch = normalizeSearchText(c.req.query('search') ?? '');

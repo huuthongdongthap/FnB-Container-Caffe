@@ -158,11 +158,11 @@ function genReferralCode(length = 6): string {
 
 referralRouter.use('/*', authCustomer);
 
-referralRouter.get('/code', rateLimitMiddleware(REFERRAL_CODE_RATE_LIMIT), async(c) => {
+const handleGetOrProvisionReferralCode = async (c: import('hono').Context<{ Bindings: Env }>) => {
   if (hasReferralTenantMismatch(c as unknown as Parameters<typeof hasReferralTenantMismatch>[0])) {
     return c.json({ success: false, error: 'Cross-tenant access denied' }, 403);
   }
-  const cust = c.get('customer') as unknown as Customer & { tenant_id?: string | null };
+  const cust = c.get('customer' as never) as unknown as Customer & { tenant_id?: string | null };
   const db = c.env.AURA_DB;
   const tenantId = getTenantId(c as unknown as Parameters<typeof getTenantId>[0]);
   const custTenant =
@@ -236,12 +236,16 @@ referralRouter.get('/code', rateLimitMiddleware(REFERRAL_CODE_RATE_LIMIT), async
     success: true,
     data: {
       code: rc.code,
+      referral_code: rc.code,
       times_used: rc.times_used,
       total_points_earned: rc.total_points_earned,
       created_at: rc.created_at
     }
   });
-});
+};
+
+referralRouter.get('/code', rateLimitMiddleware(REFERRAL_CODE_RATE_LIMIT), handleGetOrProvisionReferralCode);
+referralRouter.post('/code', rateLimitMiddleware(REFERRAL_CODE_RATE_LIMIT), handleGetOrProvisionReferralCode);
 
 referralRouter.post('/apply', async(c) => {
   if (hasReferralTenantMismatch(c as unknown as Parameters<typeof hasReferralTenantMismatch>[0])) {
@@ -414,38 +418,42 @@ referralRouter.post('/apply', async(c) => {
     const verifyRows = verifyRes?.results || [];
     if (verifyRows.length > 1 && verifyRows[0]?.id && verifyRows[0].id !== refId) {
       await db.prepare('DELETE FROM referrals WHERE id = ?').bind(refId).run().catch(() => {});
-      return c.json({ success: false, error: 'B?n d? s? d?ng m? gi?i thi?u tru?c d?y' }, 409);
+      return c.json({ success: false, error: 'Bạn đã sử dụng mã giới thiệu trước đây' }, 409);
     }
   } catch {
     // Ignore when test harness does not support .all() on referrals verification
   }
 
+  let usageRes: unknown;
   try {
-    const usageRes = await db
+    usageRes = await db
       .prepare(
         "UPDATE referral_codes SET times_used = times_used + 1 WHERE id = ? AND (max_uses IS NULL OR max_uses <= 0 OR COALESCE(times_used, 0) < max_uses) AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)"
       )
       .bind(rc.id, writeTenant, writeTenant)
       .run();
-    const changes = Number((usageRes as unknown as { meta?: { changes?: number } })?.meta?.changes ?? 1);
-    if (changes === 0) {
-      await db.prepare('DELETE FROM referrals WHERE id = ?').bind(refId).run().catch(() => {});
-      return c.json({ success: false, error: 'Mã giới thiệu đã hết lượt sử dụng' }, 409);
+  } catch (usageErr) {
+    if (writeTenant !== 'default' || !/no such column:/i.test(String(usageErr))) {
+      throw usageErr;
     }
-  } catch {
     try {
-      const usageRes = await db
+      usageRes = await db
         .prepare('UPDATE referral_codes SET times_used = times_used + 1 WHERE id = ? AND (max_uses IS NULL OR max_uses <= 0 OR COALESCE(times_used, 0) < max_uses)')
         .bind(rc.id)
         .run();
-      const changes = Number((usageRes as unknown as { meta?: { changes?: number } })?.meta?.changes ?? 1);
-      if (changes === 0) {
-        await db.prepare('DELETE FROM referrals WHERE id = ?').bind(refId).run().catch(() => {});
-        return c.json({ success: false, error: 'Mã giới thiệu đã hết lượt sử dụng' }, 409);
-      }
     } catch {
-      await db.prepare('UPDATE referral_codes SET times_used = times_used + 1 WHERE id = ?').bind(rc.id).run();
+      usageRes = await db
+        .prepare('UPDATE referral_codes SET times_used = times_used + 1 WHERE id = ?')
+        .bind(rc.id)
+        .run();
     }
+  }
+  const changes = Number((usageRes as unknown as { meta?: { changes?: number }; changes?: number })?.meta?.changes
+    ?? (usageRes as { changes?: number } | undefined)?.changes
+    ?? 1);
+  if (changes === 0) {
+    await db.prepare('DELETE FROM referrals WHERE id = ?').bind(refId).run().catch(() => {});
+    return c.json({ success: false, error: 'Mã giới thiệu đã hết lượt sử dụng' }, 409);
   }
 
   return c.json({
@@ -453,7 +461,7 @@ referralRouter.post('/apply', async(c) => {
     data: {
       referrer_cashback_pending: REFERRER_CASHBACK_VND,
       min_order_required: MIN_ORDER_REQUIRED,
-      message: 'Da ghi nh?n! Ngu?i gi?i thi?u s? nh?n 10.000d vao vi khi b?n c? d?n d?u >= 20.000d.'
+      message: 'Đã ghi nhận! Người giới thiệu sẽ nhận 10.000đ vào ví khi bạn có đơn đầu >= 20.000đ.'
     }
   });
 });
@@ -566,7 +574,8 @@ referralRouter.get('/stats', async(c) => {
       total_cashback_earned_vnd: cashbackEarned[0]?.total || 0,
       total_points_earned_legacy: rc?.total_points_earned || 0,
       code_usage: rc?.times_used || 0,
-      recent_referrals: recentRefs.map((row: Record<string, unknown>) => ({
+      recent_referrals: recentRefs.map((row: Record<string, unknown>, idx: number) => ({
+        id: row.id ? String(row.id) : `ref_${idx}`,
         referred_name: row.referred_name,
         referred_phone: maskPhone(String(row.referred_phone || '')),
         status: row.status,

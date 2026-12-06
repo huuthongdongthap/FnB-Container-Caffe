@@ -31,7 +31,10 @@ export async function getAdminCustomers(request: Request, env: Record<string, un
   const tier = url.searchParams.get('tier') || '';
   const offset = (page - 1) * limit;
 
-  const clauses: string[] = ["(? = '*' OR COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default') = ?)"];
+  const clauses: string[] = [
+    "(? = '*' OR COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default') = ?)",
+    'c.anonymized_at IS NULL',
+  ];
   const params: unknown[] = [tenantId, tenantId];
 
   if (search) {
@@ -45,18 +48,36 @@ export async function getAdminCustomers(request: Request, env: Record<string, un
     params.push(tier);
   }
 
-  const where = clauses.length > 0 ? ` WHERE ${clauses.join(' AND ')}` : '';
-  const canonicalQuery = `SELECT c.id, c.name, c.phone, c.email, c.loyalty_tier, c.loyalty_tier AS tier, COALESCE(cw.balance, 0) AS cashback_balance, COALESCE(cw.total_spent, 0) AS total_spent, (SELECT COUNT(*) FROM orders o WHERE o.customer_phone = c.phone AND COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default')) AS visit_count, c.tenant_id, c.created_at, c.updated_at FROM customers c LEFT JOIN cashback_wallets cw ON cw.customer_id = c.id AND COALESCE(NULLIF(TRIM(cw.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default')${where} ORDER BY c.created_at DESC LIMIT ? OFFSET ?`;
-  const canonicalCountQuery = `SELECT COUNT(*) as total FROM customers c${where}`;
+  const buildCanonical = (includeAnonymizedFilter: boolean) => {
+    const activeClauses = includeAnonymizedFilter ? clauses : clauses.filter((cl) => cl !== 'c.anonymized_at IS NULL');
+    const activeWhere = activeClauses.length > 0 ? ` WHERE ${activeClauses.join(' AND ')}` : '';
+    return {
+      query: `SELECT c.id, c.name, c.phone, c.email, c.loyalty_tier, c.loyalty_tier AS tier, COALESCE(cw.balance, 0) AS cashback_balance, (SELECT COALESCE(SUM(o.total), 0) FROM orders o WHERE (o.customer_id = c.id OR (c.phone IS NOT NULL AND TRIM(c.phone) != '' AND o.customer_phone = c.phone)) AND LOWER(TRIM(COALESCE(o.status, ''))) NOT IN ('cancelled', 'canceled', 'failed', 'rejected', 'expired', 'refunded') AND LOWER(TRIM(COALESCE(o.payment_status, ''))) NOT IN ('refunded', 'failed', 'cancelled', 'canceled') AND COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default')) AS total_spent, (SELECT COUNT(*) FROM orders o WHERE (o.customer_id = c.id OR (c.phone IS NOT NULL AND TRIM(c.phone) != '' AND o.customer_phone = c.phone)) AND LOWER(TRIM(COALESCE(o.status, ''))) NOT IN ('cancelled', 'canceled', 'failed', 'rejected', 'expired', 'refunded') AND LOWER(TRIM(COALESCE(o.payment_status, ''))) NOT IN ('refunded', 'failed', 'cancelled', 'canceled') AND COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default')) AS visit_count, c.tenant_id, c.created_at, c.updated_at FROM customers c LEFT JOIN cashback_wallets cw ON cw.customer_id = c.id AND COALESCE(NULLIF(TRIM(cw.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default')${activeWhere} ORDER BY c.created_at DESC LIMIT ? OFFSET ?`,
+      countQuery: `SELECT COUNT(*) as total FROM customers c${activeWhere}`,
+    };
+  };
 
   let results: unknown[] = [];
   let total = 0;
 
   try {
-    const queryRes = await db.prepare(canonicalQuery).bind(...params, limit, offset).all();
-    results = queryRes.results || [];
-    const totalRow = await db.prepare(canonicalCountQuery).bind(...params).first<{ total: number }>();
-    total = totalRow?.total ?? 0;
+    const canonical = buildCanonical(true);
+    try {
+      const queryRes = await db.prepare(canonical.query).bind(...params, limit, offset).all();
+      results = queryRes.results || [];
+      const totalRow = await db.prepare(canonical.countQuery).bind(...params).first<{ total: number }>();
+      total = totalRow?.total ?? 0;
+    } catch (innerErr) {
+      if (/no such column:\s*(?:c\.)?anonymized_at/i.test(innerErr instanceof Error ? innerErr.message : String(innerErr))) {
+        const canonicalNoAnon = buildCanonical(false);
+        const queryRes = await db.prepare(canonicalNoAnon.query).bind(...params, limit, offset).all();
+        results = queryRes.results || [];
+        const totalRow = await db.prepare(canonicalNoAnon.countQuery).bind(...params).first<{ total: number }>();
+        total = totalRow?.total ?? 0;
+      } else {
+        throw innerErr;
+      }
+    }
   } catch (err) {
     const missingTenantCol = /no such column:\s*(?:c\.|o\.|cw\.)?tenant_id/i.test(err instanceof Error ? err.message : String(err));
     const legacyClauses: string[] = missingTenantCol ? [] : ["(? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)"];
@@ -211,6 +232,8 @@ export async function createAdminCustomer(request: Request, env: Record<string, 
   );
 }
 
+const VALID_CUSTOMER_TIERS = new Set(['bronze', 'silver', 'gold', 'platinum', 'diamond', 'vip']);
+
 export async function updateAdminCustomer(request: Request, env: Record<string, unknown>, id: string, effectiveTenantId?: string) {
   const db = (env.AURA_DB ?? env.DB) as import('@cloudflare/workers-types').D1Database;
   const tenantId = resolveEnvTenant(env, effectiveTenantId);
@@ -219,6 +242,8 @@ export async function updateAdminCustomer(request: Request, env: Record<string, 
     phone?: string;
     email?: string;
     tier?: string;
+    birthday?: string;
+    date_of_birth?: string;
   };
   const baseUpdates: string[] = [];
   const baseParams: unknown[] = [];
@@ -234,23 +259,42 @@ export async function updateAdminCustomer(request: Request, env: Record<string, 
     baseUpdates.push('email = ?');
     baseParams.push(body.email.trim());
   }
+  const rawBirthday = typeof body.birthday === 'string' && body.birthday.trim()
+    ? body.birthday.trim()
+    : typeof body.date_of_birth === 'string' && body.date_of_birth.trim()
+      ? body.date_of_birth.trim()
+      : '';
+  if (rawBirthday) {
+    baseUpdates.push('birthday = ?');
+    baseParams.push(rawBirthday);
+  }
   const hasTier = typeof body.tier === 'string' && Boolean(body.tier.trim());
   if (baseUpdates.length === 0 && !hasTier) {
     return Response.json({ success: false, error: 'No fields to update' }, { status: 400 });
   }
 
   const tierValue = hasTier ? body.tier!.trim().toLowerCase() : null;
+  if (tierValue && !VALID_CUSTOMER_TIERS.has(tierValue)) {
+    return Response.json({ success: false, error: `Invalid tier: ${tierValue}` }, { status: 400 });
+  }
+
+  let changes = 0;
   try {
     const canonicalUpdates = [...baseUpdates];
     const canonicalParams = [...baseParams];
     if (tierValue) {
-      canonicalUpdates.push('loyalty_tier = ?');
-      canonicalParams.push(tierValue);
+      canonicalUpdates.push('loyalty_tier = ?', 'tier = ?');
+      canonicalParams.push(tierValue, tierValue);
     }
     canonicalParams.push(id, tenantId, tenantId);
-    await db.prepare(`UPDATE customers SET ${canonicalUpdates.join(', ')} WHERE id = ? AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)`).bind(...canonicalParams).run();
+    const res = await db.prepare(`UPDATE customers SET ${canonicalUpdates.join(', ')} WHERE id = ? AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)`).bind(...canonicalParams).run();
+    changes = Number(res?.meta?.changes ?? 0);
   } catch (err) {
-    const missingTenantCol = /no such column:\s*tenant_id/i.test(err instanceof Error ? err.message : String(err));
+    const errMsg = err instanceof Error ? err.message : String(err);
+    if (/unique/i.test(errMsg)) {
+      return Response.json({ success: false, error: 'Customer phone or email already exists' }, { status: 409 });
+    }
+    const missingTenantCol = /no such column:\s*tenant_id/i.test(errMsg);
     try {
       const canonicalUpdates = [...baseUpdates];
       const canonicalParams = [...baseParams];
@@ -263,13 +307,19 @@ export async function updateAdminCustomer(request: Request, env: Record<string, 
           throw err;
         }
         canonicalParams.push(id);
-        await db.prepare(`UPDATE customers SET ${canonicalUpdates.join(', ')} WHERE id = ?`).bind(...canonicalParams).run();
+        const res = await db.prepare(`UPDATE customers SET ${canonicalUpdates.join(', ')} WHERE id = ?`).bind(...canonicalParams).run();
+        changes = Number(res?.meta?.changes ?? 0);
       } else {
         canonicalParams.push(id, tenantId, tenantId);
-        await db.prepare(`UPDATE customers SET ${canonicalUpdates.join(', ')} WHERE id = ? AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)`).bind(...canonicalParams).run();
+        const res = await db.prepare(`UPDATE customers SET ${canonicalUpdates.join(', ')} WHERE id = ? AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)`).bind(...canonicalParams).run();
+        changes = Number(res?.meta?.changes ?? 0);
       }
     } catch (innerErr) {
-      const innerMissingTenant = missingTenantCol || /no such column:\s*tenant_id/i.test(innerErr instanceof Error ? innerErr.message : String(innerErr));
+      const innerMsg = innerErr instanceof Error ? innerErr.message : String(innerErr);
+      if (/unique/i.test(innerMsg)) {
+        return Response.json({ success: false, error: 'Customer phone or email already exists' }, { status: 409 });
+      }
+      const innerMissingTenant = missingTenantCol || /no such column:\s*tenant_id/i.test(innerMsg);
       const legacyUpdates = [...baseUpdates];
       const legacyParams = [...baseParams];
       if (tierValue) {
@@ -281,21 +331,32 @@ export async function updateAdminCustomer(request: Request, env: Record<string, 
           throw innerErr;
         }
         legacyParams.push(id);
-        await db.prepare(`UPDATE customers SET ${legacyUpdates.join(', ')} WHERE id = ?`).bind(...legacyParams).run();
+        const res = await db.prepare(`UPDATE customers SET ${legacyUpdates.join(', ')} WHERE id = ?`).bind(...legacyParams).run();
+        changes = Number(res?.meta?.changes ?? 0);
       } else {
         legacyParams.push(id, tenantId, tenantId);
-        await db.prepare(`UPDATE customers SET ${legacyUpdates.join(', ')} WHERE id = ? AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)`).bind(...legacyParams).run();
+        const res = await db.prepare(`UPDATE customers SET ${legacyUpdates.join(', ')} WHERE id = ? AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)`).bind(...legacyParams).run();
+        changes = Number(res?.meta?.changes ?? 0);
       }
     }
+  }
+  if (changes === 0) {
+    return Response.json({ success: false, error: 'Customer not found' }, { status: 404 });
   }
   return Response.json({ success: true, id });
 }
 
-export async function deleteAdminCustomer(env: Record<string, unknown>, id: string, effectiveTenantId?: string) {
+export async function deleteAdminCustomer(
+  env: Record<string, unknown>,
+  id: string,
+  effectiveTenantId?: string,
+  actorUser?: { id?: string; sub?: string; role?: string } | null
+) {
   const db = (env.AURA_DB ?? env.DB) as import('@cloudflare/workers-types').D1Database;
   const tenantId = resolveEnvTenant(env, effectiveTenantId);
-  const actorId = String((env as { user?: { id?: string } })?.user?.id || 'admin');
-  const actorRole = String((env as { user?: { role?: string } })?.user?.role || 'admin');
+  const resolvedUser = actorUser ?? (env as { user?: { id?: string; sub?: string; role?: string } })?.user;
+  const actorId = String(resolvedUser?.id || resolvedUser?.sub || 'admin');
+  const actorRole = String(resolvedUser?.role || 'admin');
   const kv = env.AUTH_KV as import('@cloudflare/workers-types').KVNamespace | undefined;
   const res = await eraseCustomerPii(db, {
     customerId: id,

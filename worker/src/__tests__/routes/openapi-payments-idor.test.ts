@@ -34,6 +34,7 @@ function makePaymentsTestEnv() {
   // a token whose id has no row reads as a revoked session, not as "no data".
   fixture.staffAccount('mgr-1', 'manager', 'default');
   fixture.staffAccount('staff-a', 'cashier');
+  fixture.staffAccount('sup-a', 'supervisor', 'cafe-a');
   const db = fixture.db;
 
   return {
@@ -219,16 +220,20 @@ describe('OpenAPI Payments IDOR & RBAC Hardening', () => {
 
     expect(getRes.status).toBe(200);
   });
-  it('confines list results to the signed tenant even when client requests another tenant', async () => {
+  it('rejects cross-tenant query/header override and confines same-tenant list results to the signed tenant', async () => {
     const env = makePaymentsTestEnv();
     await env.AURA_DB.prepare('UPDATE orders SET tenant_id = ? WHERE id = ?').bind('cafe-a', ORD_CUST_1).run();
     await env.AURA_DB.prepare('UPDATE orders SET tenant_id = ? WHERE id = ?').bind('cafe-b', ORD_CUST_2).run();
     const issuedAt = Math.floor(Date.now() / 1000);
     const token = await generateJWT({ id: 'staff-a', role: 'cashier', tenantId: 'cafe-a' , authVersion: 1, authTime: issuedAt, sessionType: 'staff-web'}, TEST_SECRET, 28800, issuedAt);
-    const res = await app.fetch(new Request('https://test.aura/api/payments?tenant_id=cafe-b', {
+    const forbiddenRes = await app.fetch(new Request('https://test.aura/api/payments?tenant_id=cafe-b', {
       headers: { Authorization: `Bearer ${token}`, 'x-tenant-id': 'cafe-b' } }), env);
-    expect(res.status).toBe(200);
-    const body = await res.json() as any;
+    expect(forbiddenRes.status).toBe(403);
+
+    const confinedRes = await app.fetch(new Request('https://test.aura/api/payments', {
+      headers: { Authorization: `Bearer ${token}` } }), env);
+    expect(confinedRes.status).toBe(200);
+    const body = await confinedRes.json() as any;
     expect(body.data.meta.total).toBe(1); expect(body.data.payments.map((payment: any) => payment.id)).toEqual([PAY_1]);
   });
 
@@ -238,7 +243,7 @@ describe('OpenAPI Payments IDOR & RBAC Hardening', () => {
     await env.AURA_DB.prepare("UPDATE payments SET status = 'completed' WHERE id = ?").bind(PAY_2).run();
     const before = await env.AURA_DB.prepare('SELECT * FROM payments WHERE id = ?').bind(PAY_2).first();
     const issuedAt = Math.floor(Date.now() / 1000);
-    const token = await generateJWT({ id: 'staff-a', role: 'cashier', tenantId: 'cafe-a' , authVersion: 1, authTime: issuedAt, sessionType: 'staff-web'}, TEST_SECRET, 28800, issuedAt);
+    const token = await generateJWT({ id: 'sup-a', role: 'supervisor', tenantId: 'cafe-a' , authVersion: 1, authTime: issuedAt, sessionType: 'staff-web'}, TEST_SECRET, 28800, issuedAt);
     const auth = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
     const url = operation === 'refund' ? '/api/payments/refund' : operation === 'refund-details' ? `/api/payments/refunds/${PAY_2}` : `/api/payments/${PAY_2}`;
     const spy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Provider must not be invoked'));

@@ -789,7 +789,16 @@ describe('M4-C Phase 04: OpenAPI Orders Contract & Customer Security', () => {
                 return reservations.find((r) => r.id === binds[0]) || null;
               }
               if (sql.includes('FROM staff_shifts WHERE id = ?')) {
-                return { clock_in: '2026-11-03T08:00:00Z', clock_out: '2026-11-03T16:00:00Z', tenant_id: 'store-sadec-2' };
+                return {
+                  clock_in: '2026-11-03T08:00:00Z',
+                  clock_out: '2026-11-03T16:00:00Z',
+                  staff_id: 'staff_s2',
+                  opening_cash: 100000,
+                  tenant_id: 'store-sadec-2',
+                };
+              }
+              if (sql.includes('FROM users WHERE id = ?')) {
+                return { tenant_id: 'hq', role: 'admin', is_active: 1 };
               }
               if (sql.includes('FROM payments')) {
                 return { total: 50000 };
@@ -833,7 +842,7 @@ describe('M4-C Phase 04: OpenAPI Orders Contract & Customer Security', () => {
           };
           return stmt;
         },
-        batch: async () => [],
+        batch: async (stmts: Array<{ run: () => Promise<unknown> }>) => Promise.all(stmts.map((s) => s.run())),
       } as any;
 
       const mismatchTbl = await validateOrderTable(mockDb, 'tbl_s1', 'store-sadec-2');
@@ -1081,7 +1090,7 @@ describe('M4-C Phase 04: OpenAPI Orders Contract & Customer Security', () => {
 
       // 2. qrRouter.get('/:slug') rejects cross-store explicit X-Tenant-ID
       const qrSecret = 'test-qr-secret-key-for-ai4-check';
-      const signedUrl = await signQRUrl('slug-s2-t01', qrSecret, 'http://localhost:3000');
+      const signedUrl = await signQRUrl('slug-s2-t01', qrSecret, 'http://localhost:3000', 'store-sadec-2');
       const parsedQr = new URL(signedUrl);
       const ts = parsedQr.searchParams.get('ts');
       const sig = parsedQr.searchParams.get('sig');
@@ -1090,7 +1099,7 @@ describe('M4-C Phase 04: OpenAPI Orders Contract & Customer Security', () => {
         { headers: { 'X-Tenant-ID': 'default' } },
         { AURA_DB: mockTableDb, QR_SIGNING_SECRET: qrSecret } as any
       );
-      expect(qrCrossTenantRes.status).toBe(404);
+      expect(qrCrossTenantRes.status).toBe(401);
 
       // 3. resolveServerProductPrice isolates modifier choices & groups by tenant
       const modChoices = [

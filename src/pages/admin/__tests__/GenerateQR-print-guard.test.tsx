@@ -1,7 +1,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, renderWithProviders, screen, waitFor } from '@/test-utils';
-import GenerateQRPage from '@/pages/admin/GenerateQR';
+import GenerateQRPage, { QrCard } from '@/pages/admin/GenerateQR';
 
 const stableT = (key?: string) => key ?? '';
 const stableI18n = { language: 'vi', changeLanguage: vi.fn() };
@@ -26,6 +26,7 @@ const READY_TABLE = {
 
 describe('GenerateQRPage print safety and tenant-neutral metadata', () => {
   beforeEach(() => {
+    localStorage.clear();
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -43,7 +44,9 @@ describe('GenerateQRPage print safety and tenant-neutral metadata', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    localStorage.clear();
   });
 
   it('uses tenant-neutral metadata copy without hardcoded flagship branding', async () => {
@@ -87,14 +90,17 @@ describe('GenerateQRPage print safety and tenant-neutral metadata', () => {
     try {
       renderWithProviders(<GenerateQRPage />);
 
-      const img = (await waitFor(() => screen.getByRole('img'))) as HTMLImageElement;
+      const img = (await waitFor(() => screen.getByRole('img'), { timeout: 3000 })) as HTMLImageElement;
 
       // Simulate PNG load failure: must show explicit error state, never a decorative SVG QR
       fireEvent.error(img);
 
-      await waitFor(() => {
-        expect(screen.getByTestId('qr-card').getAttribute('data-qr-error')).toBe('true');
-      });
+      await waitFor(
+        () => {
+          expect(screen.getByTestId('qr-card').getAttribute('data-qr-error')).toBe('true');
+        },
+        { timeout: 3000 }
+      );
       expect(document.querySelector('img[src^="data:image/svg+xml"]')).toBeNull();
       expect(screen.getByRole('status')).toBeTruthy();
 
@@ -109,7 +115,7 @@ describe('GenerateQRPage print safety and tenant-neutral metadata', () => {
       const cardRetryBtn = screen.getByRole('status').querySelector('button') as HTMLButtonElement;
       fireEvent.click(cardRetryBtn);
 
-      const recoveredImg = (await waitFor(() => screen.getByRole('img'))) as HTMLImageElement;
+      const recoveredImg = (await waitFor(() => screen.getByRole('img'), { timeout: 3000 })) as HTMLImageElement;
       expect(recoveredImg.getAttribute('src')).toBe('blob:http://localhost/real-qr-png');
       Object.defineProperty(recoveredImg, 'complete', { configurable: true, value: true });
       Object.defineProperty(recoveredImg, 'naturalWidth', { configurable: true, value: 400 });
@@ -121,5 +127,33 @@ describe('GenerateQRPage print safety and tenant-neutral metadata', () => {
       URL.createObjectURL = originalCreateObjectURL;
       URL.revokeObjectURL = originalRevokeObjectURL;
     }
+  });
+
+  it('preserves error state when image onError fires immediately after QrCard mounts before passive effects settle', async () => {
+    renderWithProviders(
+      <QrCard
+        tableNumber="B02"
+        zoneName="Tầng 1"
+        qrPngUrl="/api/admin/qr/alpha-brew-b02/png"
+        signedUrl="https://auraspace.cafe/s/alpha-brew?table=B02"
+        slug="alpha-brew-b02"
+        status="available"
+      />
+    );
+
+    const img = screen.getByRole('img');
+    fireEvent.error(img);
+
+    await waitFor(
+      () => {
+        expect(screen.getByTestId('qr-card').getAttribute('data-qr-error')).toBe('true');
+      },
+      { timeout: 3000 }
+    );
+
+    // Allow any pending passive effects/timers to flush and confirm error state is not clobbered.
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(screen.getByTestId('qr-card').getAttribute('data-qr-error')).toBe('true');
+    expect(screen.getByRole('status')).toBeTruthy();
   });
 });

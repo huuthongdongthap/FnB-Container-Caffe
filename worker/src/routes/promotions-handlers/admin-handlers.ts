@@ -9,6 +9,10 @@ import {
   resolvePromoWriteTenantId,
   validatePromotionNumericAndDateBounds,
 } from './helpers';
+import {
+  normalizePromotionDiscountType,
+  normalizePromotionDiscountValue,
+} from './promotion-schema-normalize';
 import type { CreatePromotionInput } from './types';
 
 const PROMO_ADMIN_ROLES = ['owner', 'manager', 'admin'];
@@ -185,23 +189,149 @@ export function registerPromotionAdminHandlers(router: Hono<{ Bindings: Env }>):
     if (validationErr) return c.json({ success: false, error: validationErr }, 400);
 
     const existing = await findPromoForTenant(db, code, writeTenant);
-    if (existing) return c.json({ success: false, error: 'Mã khuyến mãi đã tồn tại' }, 409);
+    if (existing && Number(existing.is_active ?? 1) !== 0) {
+      return c.json({ success: false, error: 'Mã khuyến mãi đã tồn tại' }, 409);
+    }
 
-    const p = [code, body.percent, body.max_discount ?? 0, body.min_order ?? 0, body.usage_limit ?? 0];
+    const rawBody = body as unknown as Record<string, unknown>;
+    const isFixed = normalizePromotionDiscountType(rawBody) === 'fixed';
+    const normType = isFixed ? 'fixed' : 'percent';
+    const normDiscountType = isFixed ? 'fixed_amount' : 'percentage';
+    const rawValue = Number(rawBody.discount_value ?? rawBody.value ?? body.percent ?? 0);
+    const effectivePercent = isFixed ? 0 : rawValue;
+    const effectiveMaxDiscount = Number(body.max_discount ?? rawBody.max_discount_value ?? 0);
+    const effectiveMinOrder = Number(body.min_order ?? rawBody.min_order_value ?? 0);
+    const effectiveUsageLimit = Number(body.usage_limit ?? rawBody.max_uses ?? 0);
+    const effectiveStartsAt = (body.starts_at ?? rawBody.valid_from ?? null) as string | null;
+    const effectiveExpiresAt = (body.expires_at ?? rawBody.valid_to ?? null) as string | null;
+    const usageLimitPerCustomer = Number(rawBody.usage_limit_per_customer ?? 0) || 0;
+    const p = [code, effectivePercent, effectiveMaxDiscount, effectiveMinOrder, effectiveUsageLimit];
     const active = body.is_active ?? 1;
+    if (existing) {
+      await db.prepare(
+        `UPDATE promotions
+         SET percent = ?, max_discount = ?, max_discount_value = ?, min_order = ?, min_order_value = ?,
+             usage_limit = ?, max_uses = ?, usage_limit_per_customer = ?,
+             usage_count = 0, current_uses = 0,
+             type = ?, discount_type = ?, value = ?, discount_value = ?,
+             starts_at = ?, valid_from = ?, expires_at = ?, valid_to = ?, is_active = ?
+         WHERE UPPER(code) = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+      ).bind(
+        effectivePercent, effectiveMaxDiscount, effectiveMaxDiscount, effectiveMinOrder, effectiveMinOrder,
+        effectiveUsageLimit, effectiveUsageLimit, usageLimitPerCustomer,
+        normType, normDiscountType, rawValue, rawValue,
+        effectiveStartsAt, effectiveStartsAt, effectiveExpiresAt, effectiveExpiresAt, active, code, writeTenant,
+      ).run().catch(async () => {
+        await db.prepare(
+          `UPDATE promotions
+           SET percent = ?, max_discount = ?, min_order = ?, usage_limit = ?, max_uses = ?, usage_limit_per_customer = ?,
+               usage_count = 0, current_uses = 0,
+               type = ?, discount_type = ?, value = ?, discount_value = ?,
+               starts_at = ?, expires_at = ?, is_active = ?
+           WHERE UPPER(code) = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+        ).bind(
+          ...p.slice(1), effectiveUsageLimit, usageLimitPerCustomer, normType, normDiscountType, rawValue, rawValue,
+          effectiveStartsAt, effectiveExpiresAt, active, code, writeTenant,
+        ).run().catch(async () => {
+          await db.prepare(
+            `UPDATE promotions
+             SET percent = ?, max_discount = ?, min_order = ?, usage_limit = ?,
+                 usage_count = 0, type = ?, discount_type = ?, value = ?, discount_value = ?,
+                 starts_at = ?, expires_at = ?, is_active = ?
+             WHERE UPPER(code) = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+          ).bind(
+            ...p.slice(1), normType, normDiscountType, rawValue, rawValue,
+            effectiveStartsAt, effectiveExpiresAt, active, code, writeTenant,
+          ).run().catch(async () => {
+            await db.prepare(
+              `UPDATE promotions
+               SET percent = ?, max_discount = ?, min_order = ?, usage_limit = ?,
+                   usage_count = 0, type = ?, value = ?, starts_at = ?, expires_at = ?, is_active = ?
+               WHERE UPPER(code) = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+            ).bind(
+              ...p.slice(1), normType, rawValue, effectiveStartsAt, effectiveExpiresAt, active, code, writeTenant,
+            ).run().catch(async () => {
+              await db.prepare(
+                "UPDATE promotions SET percent = ?, max_discount = ?, min_order = ?, usage_limit = ?, usage_count = 0, starts_at = ?, expires_at = ?, is_active = ? WHERE UPPER(code) = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+              ).bind(...p.slice(1), effectiveStartsAt, effectiveExpiresAt, active, code, writeTenant).run().catch(async () => {
+                if (writeTenant === 'default') {
+                  await db.prepare(
+                    'UPDATE promotions SET percent = ?, max_discount = ?, min_order = ?, usage_limit = ?, usage_count = 0, expires_at = ?, is_active = ? WHERE UPPER(code) = ?'
+                  ).bind(...p.slice(1), effectiveExpiresAt, active, code).run();
+                }
+              });
+            });
+          });
+        });
+      });
+      await db.prepare(
+        "UPDATE promotions SET used_count = 0 WHERE UPPER(code) = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+      ).bind(code, writeTenant).run().catch(() => {});
+      const revived = await findPromoForTenant(db, code, writeTenant);
+      return c.json({ success: true, data: revived }, 201);
+    }
+    const promoId = `promo_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
     try {
       await db.prepare(
-        'INSERT INTO promotions (code, percent, max_discount, min_order, usage_limit, usage_count, starts_at, expires_at, is_active, tenant_id) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?)'
-      ).bind(...p, body.starts_at ?? null, body.expires_at ?? null, active, writeTenant).run();
+        `INSERT INTO promotions
+          (id, code, percent, max_discount, max_discount_value, min_order, min_order_value,
+           usage_limit, max_uses, usage_limit_per_customer, usage_count, current_uses,
+           type, discount_type, value, discount_value, starts_at, valid_from, expires_at, valid_to, is_active, tenant_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        promoId, code, effectivePercent, effectiveMaxDiscount, effectiveMaxDiscount, effectiveMinOrder, effectiveMinOrder,
+        effectiveUsageLimit, effectiveUsageLimit, usageLimitPerCustomer,
+        normType, normDiscountType, rawValue, rawValue,
+        effectiveStartsAt, effectiveStartsAt, effectiveExpiresAt, effectiveExpiresAt, active, writeTenant,
+      ).run();
     } catch {
-      if (writeTenant !== 'default') return c.json({ success: false, error: 'Failed to create promotion' }, 500);
-      await db.prepare(
-        'INSERT INTO promotions (code, percent, max_discount, min_order, usage_limit, usage_count, starts_at, expires_at, is_active) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)'
-      ).bind(...p, body.starts_at ?? null, body.expires_at ?? null, active).run().catch(() =>
-        db.prepare(
-          'INSERT INTO promotions (code, percent, max_discount, min_order, usage_limit, usage_count, expires_at, is_active) VALUES (?, ?, ?, ?, ?, 0, ?, ?)'
-        ).bind(...p, body.expires_at ?? null, active).run()
-      );
+      try {
+        await db.prepare(
+          `INSERT INTO promotions
+            (id, code, percent, max_discount, min_order, usage_limit, usage_limit_per_customer, usage_count, type, discount_type, value, discount_value, starts_at, expires_at, is_active, tenant_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(
+          promoId, ...p, usageLimitPerCustomer, normType, normDiscountType, rawValue, rawValue,
+          effectiveStartsAt, effectiveExpiresAt, active, writeTenant,
+        ).run();
+      } catch {
+        try {
+          await db.prepare(
+            `INSERT INTO promotions
+              (id, code, percent, max_discount, min_order, usage_limit, usage_count, type, discount_type, value, discount_value, starts_at, expires_at, is_active, tenant_id)
+             VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ).bind(
+            promoId, ...p, normType, normDiscountType, rawValue, rawValue,
+            effectiveStartsAt, effectiveExpiresAt, active, writeTenant,
+          ).run();
+        } catch {
+          try {
+            await db.prepare(
+              `INSERT INTO promotions
+                (id, code, percent, max_discount, min_order, usage_limit, usage_count, type, value, starts_at, expires_at, is_active, tenant_id)
+               VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
+            ).bind(
+              promoId, ...p, normType, rawValue,
+              effectiveStartsAt, effectiveExpiresAt, active, writeTenant,
+            ).run();
+          } catch {
+            try {
+              await db.prepare(
+                'INSERT INTO promotions (id, code, percent, max_discount, min_order, usage_limit, usage_count, starts_at, expires_at, is_active, tenant_id) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)'
+              ).bind(promoId, ...p, effectiveStartsAt, effectiveExpiresAt, active, writeTenant).run();
+            } catch {
+              if (writeTenant !== 'default') return c.json({ success: false, error: 'Failed to create promotion' }, 500);
+              await db.prepare(
+                'INSERT INTO promotions (code, percent, max_discount, min_order, usage_limit, usage_count, starts_at, expires_at, is_active) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)'
+              ).bind(...p, effectiveStartsAt, effectiveExpiresAt, active).run().catch(() =>
+                db.prepare(
+                  'INSERT INTO promotions (code, percent, max_discount, min_order, usage_limit, usage_count, expires_at, is_active) VALUES (?, ?, ?, ?, ?, 0, ?, ?)'
+                ).bind(...p, effectiveExpiresAt, active).run()
+              );
+            }
+          }
+        }
+      }
     }
 
     const created = await findPromoForTenant(db, code, writeTenant);
@@ -225,36 +355,185 @@ export function registerPromotionAdminHandlers(router: Hono<{ Bindings: Env }>):
     const validationErr = validatePromotionNumericAndDateBounds(body, existing, false);
     if (validationErr) return c.json({ success: false, error: validationErr }, 400);
 
+    const rawPatchBody = body as Record<string, unknown>;
+    const rawPerCustomer = rawPatchBody.usage_limit_per_customer;
+    let usageLimitPerCustomerPatch: number | null = null;
+    if (rawPerCustomer !== undefined && rawPerCustomer !== null) {
+      const parsedPerCustomer = Number(rawPerCustomer);
+      if (!Number.isFinite(parsedPerCustomer) || parsedPerCustomer < 0) {
+        return c.json({ success: false, error: 'Giới hạn lượt dùng mỗi khách phải >= 0' }, 400);
+      }
+      usageLimitPerCustomerPatch = parsedPerCustomer;
+    }
+
+    const hasTypePatch = rawPatchBody.discount_type !== undefined || rawPatchBody.type !== undefined;
+    const effectiveIsFixed = hasTypePatch
+      ? normalizePromotionDiscountType(rawPatchBody) === 'fixed'
+      : normalizePromotionDiscountType(existing) === 'fixed';
+    const rawDiscountValPatch =
+      rawPatchBody.discount_value !== undefined
+        ? Number(rawPatchBody.discount_value)
+        : rawPatchBody.value !== undefined
+          ? Number(rawPatchBody.value)
+          : body.percent !== undefined
+            ? Number(body.percent)
+            : null;
+    const hasValueOrTypePatch = hasTypePatch || rawDiscountValPatch !== null;
+    const syncedValuePatch = hasValueOrTypePatch
+      ? (rawDiscountValPatch !== null ? rawDiscountValPatch : normalizePromotionDiscountValue(existing))
+      : null;
+    const nextPercentPatch = hasValueOrTypePatch ? (effectiveIsFixed ? 0 : syncedValuePatch) : null;
+    const nextTypePatch = hasTypePatch ? (effectiveIsFixed ? 'fixed' : 'percent') : null;
+    const nextDiscountTypePatch = hasTypePatch ? (effectiveIsFixed ? 'fixed_amount' : 'percentage') : null;
+    const nextMaxDiscountPatch = (body.max_discount ?? (rawPatchBody.max_discount_value as number | null | undefined) ?? null);
+    const nextMinOrderPatch = (body.min_order ?? (rawPatchBody.min_order_value as number | null | undefined) ?? null);
+    const nextUsageLimitPatch = (body.usage_limit ?? (rawPatchBody.max_uses as number | null | undefined) ?? null);
+    const nextStartsAtPatch = (body.starts_at ?? (rawPatchBody.valid_from as string | null | undefined) ?? null);
+    const nextExpiresAtPatch = (body.expires_at ?? (rawPatchBody.valid_to as string | null | undefined) ?? null);
+
     const whereClause = "WHERE (id = ? OR code = ?) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?";
     const whereArgs = [rawParam, code, writeTenant];
-    const baseFields = [body.percent ?? null, body.max_discount ?? null, body.min_order ?? null, body.usage_limit ?? null];
+    const baseFields = [nextPercentPatch, nextMaxDiscountPatch, nextMinOrderPatch, nextUsageLimitPatch];
     const setCols = 'percent = COALESCE(?, percent), max_discount = COALESCE(?, max_discount), min_order = COALESCE(?, min_order), usage_limit = COALESCE(?, usage_limit)';
+    const setColsWithPerCustomer = `${setCols}, usage_limit_per_customer = COALESCE(?, usage_limit_per_customer)`;
+    const baseFieldsWithPerCustomer = [...baseFields, usageLimitPerCustomerPatch];
 
     try {
       await db.prepare(
-        `UPDATE promotions SET ${setCols}, starts_at = COALESCE(?, starts_at), expires_at = COALESCE(?, expires_at), is_active = COALESCE(?, is_active), updated_at = CURRENT_TIMESTAMP ${whereClause}`
-      ).bind(...baseFields, body.starts_at ?? null, body.expires_at ?? null, body.is_active ?? null, ...whereArgs).run();
+        `UPDATE promotions SET percent = COALESCE(?, percent),
+             value = COALESCE(?, value),
+             discount_value = COALESCE(?, discount_value),
+             type = COALESCE(?, type),
+             discount_type = COALESCE(?, discount_type),
+             max_discount = COALESCE(?, max_discount),
+             max_discount_value = COALESCE(?, max_discount_value),
+             min_order = COALESCE(?, min_order),
+             min_order_value = COALESCE(?, min_order_value),
+             usage_limit = COALESCE(?, usage_limit),
+             max_uses = COALESCE(?, max_uses),
+             usage_limit_per_customer = COALESCE(?, usage_limit_per_customer),
+             starts_at = COALESCE(?, starts_at),
+             valid_from = COALESCE(?, valid_from),
+             expires_at = COALESCE(?, expires_at),
+             valid_to = COALESCE(?, valid_to),
+             is_active = COALESCE(?, is_active),
+             updated_at = CURRENT_TIMESTAMP
+         ${whereClause}`
+      ).bind(
+        nextPercentPatch, syncedValuePatch, syncedValuePatch, nextTypePatch, nextDiscountTypePatch,
+        nextMaxDiscountPatch, nextMaxDiscountPatch, nextMinOrderPatch, nextMinOrderPatch,
+        nextUsageLimitPatch, nextUsageLimitPatch, usageLimitPerCustomerPatch,
+        nextStartsAtPatch, nextStartsAtPatch, nextExpiresAtPatch, nextExpiresAtPatch,
+        body.is_active ?? null, ...whereArgs,
+      ).run();
     } catch {
       try {
         await db.prepare(
-          `UPDATE promotions SET ${setCols}, starts_at = COALESCE(?, starts_at), expires_at = COALESCE(?, expires_at), is_active = COALESCE(?, is_active) ${whereClause}`
-        ).bind(...baseFields, body.starts_at ?? null, body.expires_at ?? null, body.is_active ?? null, ...whereArgs).run();
+          `UPDATE promotions
+           SET percent = COALESCE(?, percent),
+               value = COALESCE(?, value),
+               discount_value = COALESCE(?, discount_value),
+               type = COALESCE(?, type),
+               discount_type = COALESCE(?, discount_type),
+               max_discount = COALESCE(?, max_discount),
+               min_order = COALESCE(?, min_order),
+               usage_limit = COALESCE(?, usage_limit),
+               usage_limit_per_customer = COALESCE(?, usage_limit_per_customer),
+               starts_at = COALESCE(?, starts_at),
+               expires_at = COALESCE(?, expires_at),
+               is_active = COALESCE(?, is_active)
+           ${whereClause}`
+        ).bind(
+          nextPercentPatch, syncedValuePatch, syncedValuePatch, nextTypePatch, nextDiscountTypePatch,
+          nextMaxDiscountPatch, nextMinOrderPatch, nextUsageLimitPatch, usageLimitPerCustomerPatch,
+          nextStartsAtPatch, nextExpiresAtPatch, body.is_active ?? null, ...whereArgs,
+        ).run();
       } catch {
         try {
           await db.prepare(
-            `UPDATE promotions SET ${setCols}, expires_at = COALESCE(?, expires_at), is_active = COALESCE(?, is_active) ${whereClause}`
-          ).bind(...baseFields, body.expires_at ?? null, body.is_active ?? null, ...whereArgs).run();
+            `UPDATE promotions
+             SET percent = COALESCE(?, percent),
+                 value = COALESCE(?, value),
+                 discount_value = COALESCE(?, discount_value),
+                 type = COALESCE(?, type),
+                 discount_type = COALESCE(?, discount_type),
+                 max_discount = COALESCE(?, max_discount),
+                 min_order = COALESCE(?, min_order),
+                 usage_limit = COALESCE(?, usage_limit),
+                 starts_at = COALESCE(?, starts_at),
+                 expires_at = COALESCE(?, expires_at),
+                 is_active = COALESCE(?, is_active)
+             ${whereClause}`
+          ).bind(
+            nextPercentPatch, syncedValuePatch, syncedValuePatch, nextTypePatch, nextDiscountTypePatch,
+            nextMaxDiscountPatch, nextMinOrderPatch, nextUsageLimitPatch,
+            nextStartsAtPatch, nextExpiresAtPatch, body.is_active ?? null, ...whereArgs,
+          ).run();
         } catch {
-          if (writeTenant === 'default') {
+          try {
             await db.prepare(
-              `UPDATE promotions SET ${setCols}, starts_at = COALESCE(?, starts_at), expires_at = COALESCE(?, expires_at), is_active = COALESCE(?, is_active) WHERE (id = ? OR code = ?)`
-            ).bind(...baseFields, body.starts_at ?? null, body.expires_at ?? null, body.is_active ?? null, rawParam, code).run().catch(() =>
-              db.prepare(
-                `UPDATE promotions SET ${setCols}, expires_at = COALESCE(?, expires_at), is_active = COALESCE(?, is_active) WHERE (id = ? OR code = ?)`
-              ).bind(...baseFields, body.expires_at ?? null, body.is_active ?? null, rawParam, code).run().catch(() => {})
-            );
+              `UPDATE promotions
+               SET percent = COALESCE(?, percent),
+                   value = COALESCE(?, value),
+                   type = COALESCE(?, type),
+                   max_discount = COALESCE(?, max_discount),
+                   min_order = COALESCE(?, min_order),
+                   usage_limit = COALESCE(?, usage_limit),
+                   starts_at = COALESCE(?, starts_at),
+                   expires_at = COALESCE(?, expires_at),
+                   is_active = COALESCE(?, is_active)
+               ${whereClause}`
+            ).bind(
+              nextPercentPatch, syncedValuePatch, nextTypePatch,
+              nextMaxDiscountPatch, nextMinOrderPatch, nextUsageLimitPatch,
+              nextStartsAtPatch, nextExpiresAtPatch, body.is_active ?? null, ...whereArgs,
+            ).run();
+          } catch {
+            try {
+              await db.prepare(
+                `UPDATE promotions SET ${setColsWithPerCustomer}, starts_at = COALESCE(?, starts_at), expires_at = COALESCE(?, expires_at), is_active = COALESCE(?, is_active), updated_at = CURRENT_TIMESTAMP ${whereClause}`
+              ).bind(...baseFieldsWithPerCustomer, nextStartsAtPatch, nextExpiresAtPatch, body.is_active ?? null, ...whereArgs).run();
+            } catch {
+          try {
+            await db.prepare(
+              `UPDATE promotions SET ${setColsWithPerCustomer}, starts_at = COALESCE(?, starts_at), expires_at = COALESCE(?, expires_at), is_active = COALESCE(?, is_active) ${whereClause}`
+            ).bind(...baseFieldsWithPerCustomer, nextStartsAtPatch, nextExpiresAtPatch, body.is_active ?? null, ...whereArgs).run();
+          } catch {
+            try {
+              await db.prepare(
+                `UPDATE promotions SET ${setCols}, starts_at = COALESCE(?, starts_at), expires_at = COALESCE(?, expires_at), is_active = COALESCE(?, is_active), updated_at = CURRENT_TIMESTAMP ${whereClause}`
+              ).bind(...baseFields, nextStartsAtPatch, nextExpiresAtPatch, body.is_active ?? null, ...whereArgs).run();
+            } catch {
+              try {
+                await db.prepare(
+                  `UPDATE promotions SET ${setCols}, starts_at = COALESCE(?, starts_at), expires_at = COALESCE(?, expires_at), is_active = COALESCE(?, is_active) ${whereClause}`
+                ).bind(...baseFields, nextStartsAtPatch, nextExpiresAtPatch, body.is_active ?? null, ...whereArgs).run();
+              } catch {
+                try {
+                  await db.prepare(
+                    `UPDATE promotions SET ${setCols}, expires_at = COALESCE(?, expires_at), is_active = COALESCE(?, is_active) ${whereClause}`
+                  ).bind(...baseFields, nextExpiresAtPatch, body.is_active ?? null, ...whereArgs).run();
+                } catch {
+                  if (writeTenant === 'default') {
+                    await db.prepare(
+                      `UPDATE promotions SET ${setColsWithPerCustomer}, starts_at = COALESCE(?, starts_at), expires_at = COALESCE(?, expires_at), is_active = COALESCE(?, is_active) WHERE (id = ? OR code = ?)`
+                    ).bind(...baseFieldsWithPerCustomer, nextStartsAtPatch, nextExpiresAtPatch, body.is_active ?? null, rawParam, code).run().catch(() =>
+                      db.prepare(
+                        `UPDATE promotions SET ${setCols}, starts_at = COALESCE(?, starts_at), expires_at = COALESCE(?, expires_at), is_active = COALESCE(?, is_active) WHERE (id = ? OR code = ?)`
+                      ).bind(...baseFields, nextStartsAtPatch, nextExpiresAtPatch, body.is_active ?? null, rawParam, code).run().catch(() =>
+                        db.prepare(
+                          `UPDATE promotions SET ${setCols}, expires_at = COALESCE(?, expires_at), is_active = COALESCE(?, is_active) WHERE (id = ? OR code = ?)`
+                        ).bind(...baseFields, nextExpiresAtPatch, body.is_active ?? null, rawParam, code).run().catch(() => {})
+                      )
+                    );
+                  }
+                }
+              }
+            }
           }
         }
+      }
+      }
       }
     }
 
@@ -268,11 +547,47 @@ export function registerPromotionAdminHandlers(router: Hono<{ Bindings: Env }>):
     const rawParam = c.req.param('code');
     const code = rawParam.toUpperCase();
     const existing = await findPromoForTenant(db, code, rawTenantId);
-    if (!existing) return c.json({ success: false, error: 'Không tìm thấy khuyến mãi' }, 404);
+    const isWelcomeTarget = code === 'WELCOME' || String(existing?.code || '').toUpperCase() === 'WELCOME';
+    if (!existing && !isWelcomeTarget) {
+      return c.json({ success: false, error: 'Không tìm thấy khuyến mãi' }, 404);
+    }
     const writeTenant =
       rawTenantId === '*'
-        ? (typeof existing.tenant_id === 'string' && existing.tenant_id.trim()) || 'default'
+        ? (typeof existing?.tenant_id === 'string' && existing.tenant_id.trim()) || 'default'
         : rawTenantId;
+
+    if (isWelcomeTarget) {
+      if (existing) {
+        await db.prepare(
+          "UPDATE promotions SET is_active = 0 WHERE (id = ? OR UPPER(code) = 'WELCOME') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+        )
+          .bind(rawParam, writeTenant)
+          .run()
+          .catch(() => {
+            if (writeTenant === 'default') {
+              return db.prepare("UPDATE promotions SET is_active = 0 WHERE (id = ? OR UPPER(code) = 'WELCOME')").bind(rawParam).run();
+            }
+            return null;
+          });
+      } else {
+        const tombstoneId = writeTenant === 'default' ? 'promo_welcome' : `promo_welcome_${writeTenant}`;
+        await db.prepare(
+          'INSERT INTO promotions (id, code, percent, max_discount, min_order, usage_limit, usage_count, starts_at, expires_at, is_active, tenant_id) VALUES (?, ?, 10, 30000, 0, 0, 0, NULL, NULL, 0, ?)'
+        )
+          .bind(tombstoneId, 'WELCOME', writeTenant)
+          .run()
+          .catch(() => {
+            if (writeTenant === 'default') {
+              return db
+                .prepare('INSERT INTO promotions (code, percent, max_discount, min_order, usage_limit, usage_count, is_active) VALUES (?, 10, 30000, 0, 0, 0, 0)')
+                .bind('WELCOME')
+                .run();
+            }
+            return null;
+          });
+      }
+      return c.json({ success: true, data: null });
+    }
 
     await db.prepare(
       "DELETE FROM promotions WHERE (id = ? OR code = ?) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"

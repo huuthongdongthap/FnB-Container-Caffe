@@ -7,72 +7,64 @@
 
 import { Hono } from 'hono';
 import { z } from 'zod';
+import { getClientIdentifier } from '../middleware/rate-limit';
 import type { Env } from '../types/env';
-import { resolvePublicTenantId } from '../middleware/tenant';
 
 // ─── Rate Limiting ──────────────────────────────────────────────────────────
 
 const VITALS_RATE_LIMIT_MAX = 60;
 const VITALS_RATE_LIMIT_WINDOW_MS = 60_000;
+const VITALS_RATE_BUCKET_MAX_KEYS = 1000;
 const vitalsRateBuckets = new Map<string, number[]>();
 
+const VALID_TENANT_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+
+function isValidTenantId(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '' && value.trim() !== '*' && VALID_TENANT_RE.test(value.trim());
+}
+
 function resolveVitalsTenantId(
-  c: { env: Env; req: { query: (k: string) => string | undefined; header: (k: string) => string | undefined } },
-  bodyTenantId?: string
+  c: {
+    env: Env;
+    get?: (key: string) => unknown;
+    req: { header: (k: string) => string | undefined };
+  },
 ): string {
-  const candidates = [
-    bodyTenantId,
-    c.req.query('tenant_id'),
-    c.req.header('x-tenant-id'),
-    c.req.header('X-Tenant-ID'),
+  // Never trust unauthenticated headers, query params, or body.tenant_id on public beacon endpoint
+  const user = typeof c.get === 'function' ? (c.get('user') as { tenant_id?: unknown; tenantId?: unknown } | undefined) : undefined;
+  const authCandidates: unknown[] = [
+    user?.tenant_id,
+    user?.tenantId,
+    typeof c.get === 'function' ? c.get('tenantId') : undefined,
+    typeof c.get === 'function' ? c.get('hostTenantId') : undefined,
   ];
-  for (const cand of candidates) {
-    if (typeof cand === 'string' && cand.trim() && cand.trim() !== '*') {
+  for (const cand of authCandidates) {
+    if (isValidTenantId(cand)) {
       return cand.trim();
     }
-  }
-  try {
-    const resolved = resolvePublicTenantId(c as unknown as Parameters<typeof resolvePublicTenantId>[0]);
-    if (resolved && resolved.trim() && resolved.trim() !== '*') {
-      return resolved.trim();
-    }
-  } catch {
-    // fallback to default
   }
   return 'default';
 }
 
-function resolveClientIp(c: { req: { header: (k: string) => string | undefined } }): string {
-  const raw =
-    c.req.header('cf-connecting-ip') ||
-    c.req.header('CF-Connecting-IP') ||
-    c.req.header('x-forwarded-for')?.split(',')[0] ||
-    c.req.header('X-Forwarded-For')?.split(',')[0] ||
-    c.req.header('x-real-ip') ||
-    'unknown';
-  return raw.trim() || 'unknown';
-}
-
 async function isVitalsRateLimited(
   env: Env | undefined,
-  tenantId: string,
   clientIp: string
 ): Promise<boolean> {
   const now = Date.now();
-  const key = `${tenantId}:${clientIp}`;
+  const key = clientIp;
   const cutoff = now - VITALS_RATE_LIMIT_WINDOW_MS;
   const existing = (vitalsRateBuckets.get(key) || []).filter((ts) => ts > cutoff);
 
-  if (env?.AURA_KV && typeof env.AURA_KV.get === 'function') {
+  if (env?.AUTH_KV && typeof env.AUTH_KV.get === 'function') {
     try {
       const kvKey = `rl:vitals:${key}:${Math.floor(now / VITALS_RATE_LIMIT_WINDOW_MS)}`;
-      const rawCount = await env.AURA_KV.get(kvKey);
+      const rawCount = await env.AUTH_KV.get(kvKey);
       const kvCount = rawCount ? parseInt(rawCount, 10) : 0;
       if (Number.isFinite(kvCount) && kvCount >= VITALS_RATE_LIMIT_MAX) {
         return true;
       }
-      if (typeof env.AURA_KV.put === 'function') {
-        await env.AURA_KV.put(kvKey, String(Math.max(kvCount, existing.length) + 1), { expirationTtl: 60 });
+      if (typeof env.AUTH_KV.put === 'function') {
+        await env.AUTH_KV.put(kvKey, String(Math.max(kvCount, existing.length) + 1), { expirationTtl: 60 });
       }
     } catch {
       // fall through to in-memory sliding window
@@ -85,6 +77,22 @@ async function isVitalsRateLimited(
   }
   existing.push(now);
   vitalsRateBuckets.set(key, existing);
+
+  if (vitalsRateBuckets.size > VITALS_RATE_BUCKET_MAX_KEYS) {
+    for (const [bucketKey, timestamps] of vitalsRateBuckets) {
+      const active = timestamps.filter((ts) => ts > cutoff);
+      if (active.length === 0) {
+        vitalsRateBuckets.delete(bucketKey);
+      } else {
+        vitalsRateBuckets.set(bucketKey, active);
+      }
+    }
+    while (vitalsRateBuckets.size > VITALS_RATE_BUCKET_MAX_KEYS) {
+      const oldestKey = vitalsRateBuckets.keys().next().value;
+      if (oldestKey === undefined) break;
+      vitalsRateBuckets.delete(oldestKey);
+    }
+  }
   return false;
 }
 
@@ -105,11 +113,11 @@ const vitalsSchema = z.object({
 const vitalsRouter = new Hono<{ Bindings: Env }>();
 
 vitalsRouter.post('/', async(c) => {
-  const clientIp = resolveClientIp(c);
-  const preBodyTenant = resolveVitalsTenantId(c);
-  if (await isVitalsRateLimited(c.env, preBodyTenant, clientIp)) {
+  const clientIp = getClientIdentifier(c);
+  if (await isVitalsRateLimited(c.env, clientIp)) {
     return c.json({ error: 'Too many requests' }, 429);
   }
+  const preBodyTenant = resolveVitalsTenantId(c);
 
   const body = await c.req.json().catch(() => null);
   if (!body) {
@@ -121,8 +129,8 @@ vitalsRouter.post('/', async(c) => {
     return c.json({ error: parsed.error.issues[0].message }, 400);
   }
 
-  const { name, value, rating, tenant_id: bodyTenantId } = parsed.data;
-  const tenantId = resolveVitalsTenantId(c, bodyTenantId);
+  const { name, value, rating } = parsed.data;
+  const tenantId = preBodyTenant;
 
   const writePromise = c.env?.AURA_DB
     ? c.env.AURA_DB.prepare(

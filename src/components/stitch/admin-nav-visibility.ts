@@ -6,7 +6,7 @@ export interface AdminNavActor {
   tenant_id?: string | null;
 }
 
-const TENANT_SAAS_ADMIN_ROLES = new Set(['owner', 'admin', 'manager']);
+const TENANT_SAAS_ADMIN_ROLES = new Set(['owner', 'admin']);
 const HQ_SUPER_ADMIN_ROLES = new Set(['owner', 'admin']);
 const HQ_TENANT_SCOPES = new Set(['hq', '*']);
 
@@ -36,7 +36,7 @@ export function isHqSuperAdminActor(actor?: AdminNavActor | null): boolean {
 
 /**
  * Mirrors backend `requireOwnerOrAdmin` (`worker/src/routes/saas-commercial.ts`):
- * tenant `owner`, `admin`, and `manager` accounts (plus HQ super-admins) can manage SaaS settings.
+ * tenant `owner` and `admin` accounts (plus HQ super-admins) can manage SaaS settings.
  * UI navigation filtering improves discoverability only; backend middleware enforces authorization.
  */
 export function isTenantSaasAdminActor(actor?: AdminNavActor | null): boolean {

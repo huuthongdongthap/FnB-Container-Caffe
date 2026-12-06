@@ -11,6 +11,38 @@ interface AuthContextType extends AuthState {
 }
 const AuthContext = createContext<AuthContextType | null>(null);
 
+export const MOBILE_STAFF_ROLES: ReadonlySet<string> = new Set([
+  'owner',
+  'admin',
+  'manager',
+  'supervisor',
+  'staff',
+  'waiter',
+  'phuc_vu',
+  'cashier',
+  'shipper',
+  'rider',
+  'kitchen',
+  'barista',
+  'chef',
+  'bep',
+]);
+
+export function isMobileStaffRole(role: string | null | undefined): boolean {
+  if (!role || typeof role !== 'string') return false;
+  return MOBILE_STAFF_ROLES.has(role.trim().toLowerCase());
+}
+
+export function isValidMobileSession(
+  token: string | null | undefined,
+  user: ClientSessionUser | null | undefined,
+): boolean {
+  if (!token || !user || !isMobileStaffRole(user.role)) return false;
+  const exp = tokenClaims(token).exp;
+  if (Number.isFinite(exp) && exp! * 1000 <= Date.now()) return false;
+  return true;
+}
+
 export function MobileAuthProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<AuthState>(() => ({ ...readClientSession(), loading: false }));
   useEffect(() => subscribeClientSession(session => setState({ ...session, loading: false })), []);
@@ -18,7 +50,7 @@ export function MobileAuthProvider({ children }: { children: React.ReactNode }) 
   const refresh = useCallback(async (signal?: AbortSignal) => {
     const { token, user } = readClientSession();
     const device = storedDevice();
-    if (!token || !user || !device) return false;
+    if (!token || !user || !device || !isMobileStaffRole(user.role)) return false;
     // Password sessions can use mobile screens but cannot become PIN refresh sessions.
     if (tokenClaims(token).sessionType === 'staff-web') return true;
     try {
@@ -85,7 +117,7 @@ export function MobileAuthProvider({ children }: { children: React.ReactNode }) 
     void apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
     invalidateClientSession(undefined, null, true);
   }, []);
-  return <AuthContext.Provider value={{ ...state, login, logout, forgetDevice, refresh, isAuthenticated: Boolean(state.token && state.user) }}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{ ...state, login, logout, forgetDevice, refresh, isAuthenticated: isValidMobileSession(state.token, state.user) }}>{children}</AuthContext.Provider>;
 }
 export function useMobileAuth(): AuthContextType {
   const context = useContext(AuthContext);
@@ -93,5 +125,5 @@ export function useMobileAuth(): AuthContextType {
   const state = readClientSession();
   return { ...state, loading: false, login: async () => false, refresh: async () => false,
     logout: () => invalidateClientSession(), forgetDevice: () => invalidateClientSession(undefined, null, true),
-    isAuthenticated: Boolean(state.token && state.user) };
+    isAuthenticated: isValidMobileSession(state.token, state.user) };
 }

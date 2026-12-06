@@ -319,15 +319,7 @@ describe('Phase 49 Slice AV2 — Mobile POS, Check-in, Admin Sales/Metrics/Audit
       app.route('/api/admin/metrics', adminMetrics);
 
       const res = await app.fetch(new Request('https://test.aura/api/admin/metrics?range=24h'), env);
-      expect(res.status).toBe(200);
-      const body = (await res.json()) as {
-        requests: { total: number };
-        revenue: { total: number };
-        topPaths: unknown[];
-      };
-      expect(body.requests.total).toBe(0);
-      expect(body.revenue.total).toBe(0);
-      expect(body.topPaths).toEqual([]);
+      expect(res.status).toBe(500);
 
       // Every attempted _metrics query for store-b MUST contain the tenant predicate (never unscoped fallback)
       for (const q of throwingQueries) {
@@ -339,7 +331,7 @@ describe('Phase 49 Slice AV2 — Mobile POS, Check-in, Admin Sales/Metrics/Audit
       const okEnv = { ...createMockEnv(), AURA_DB: okDb as unknown as D1Database };
       const okRes = await app.fetch(new Request('https://test.aura/api/admin/metrics?range=24h'), okEnv);
       expect(okRes.status).toBe(200);
-      const latencyQuery = okQueries.find((q) => q.sql.includes('ORDER BY duration'));
+      const latencyQuery = okQueries.find((q) => q.sql.includes('ORDER BY created_at DESC'));
       expect(latencyQuery?.sql).toContain('LIMIT 5000');
     });
   });
@@ -385,7 +377,7 @@ describe('Phase 49 Slice AV2 — Mobile POS, Check-in, Admin Sales/Metrics/Audit
       expect(crossExportRes.status).toBe(403);
     });
 
-    it('clamps page (<= 1000) and batchSize (<= 2500), normalizes YYYY-MM-DD dateTo to end-of-day, and neutralizes | and multiline formulas in escapeCsv', async () => {
+    it('clamps page (<= 1000) and pageSize (<= 100), normalizes YYYY-MM-DD dateTo to end-of-day, and neutralizes | and multiline formulas in escapeCsv', async () => {
       const { db, executedQueries } = createStatefulSqlMock({
         auditRows: [
           {
@@ -421,8 +413,8 @@ describe('Phase 49 Slice AV2 — Mobile POS, Check-in, Admin Sales/Metrics/Audit
         (q) => q.sql.includes('SELECT * FROM audit_logs') || q.sql.includes('SELECT * FROM audit_log')
       );
       expect(auditQuery).toBeDefined();
-      expect(auditQuery?.args).toContain(2500);
-      expect(auditQuery?.args).toContain('2026-11-03T23:59:59.999Z');
+      expect(auditQuery?.args).toContain(100);
+      expect(auditQuery?.args).toContain('2026-11-03 23:59:59.999Z');
 
       // CSV helper formula injection hardening
       expect(escapeCsv('|/bin/sh')).toBe("\"'|/bin/sh\"");
@@ -590,7 +582,10 @@ describe('Phase 49 Slice AV2 — Mobile POS, Check-in, Admin Sales/Metrics/Audit
       expect(custVerifyQuery?.args).toEqual(['cust-vn-1', 'store-a']);
 
       const updateCheckinQuery = executedQueries.find(
-        (q) => q.sql.includes('UPDATE checkins SET status = ?') && q.sql.includes("COALESCE(tenant_id, 'default') = ?")
+        (q) =>
+          q.sql.includes('UPDATE checkins SET status = ?') &&
+          (q.sql.includes("COALESCE(tenant_id, 'default') = ?") ||
+            q.sql.includes("COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"))
       );
       expect(updateCheckinQuery).toBeDefined();
       expect(updateCheckinQuery?.args).toContain('store-a');
@@ -598,7 +593,8 @@ describe('Phase 49 Slice AV2 — Mobile POS, Check-in, Admin Sales/Metrics/Audit
       const updateWalletQuery = executedQueries.find(
         (q) =>
           q.sql.includes('UPDATE cashback_wallets SET balance = balance + ?') &&
-          q.sql.includes("COALESCE(tenant_id, 'default') = ?")
+          (q.sql.includes("COALESCE(tenant_id, 'default') = ?") ||
+            q.sql.includes("COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"))
       );
       expect(updateWalletQuery).toBeDefined();
       expect(updateWalletQuery?.args).toContain('store-a');
@@ -692,6 +688,8 @@ describe('Phase 49 Slice AV2 — Mobile POS, Check-in, Admin Sales/Metrics/Audit
         items: JSON.stringify([{ name: 'Matcha Latte', qty: 1, price: 55000 }]),
         total: 55000,
         status: 'preparing',
+        order_type: 'delivery',
+        assigned_shipper_id: 'u-shipper',
         tenant_id: 'store-a',
       };
 
@@ -745,14 +743,14 @@ describe('Phase 49 Slice AV2 — Mobile POS, Check-in, Admin Sales/Metrics/Audit
   });
 
   describe('6. vitals.ts hardening', () => {
-    it('scopes web_vitals inserts by tenant and returns 429 when per-IP/tenant rate limit is exceeded on POST /api/vitals', async () => {
+    it('ignores unauthenticated X-Tenant-ID, scopes authenticated user tenant, and enforces IP-only rate limit on POST /api/vitals', async () => {
       const app = new Hono<{ Bindings: Env }>();
       registerVitalsRoute(app);
 
       const { db, executedQueries } = createStatefulSqlMock();
       const env = { ...createMockEnv(), AURA_DB: db as unknown as D1Database };
 
-      // 60 requests from the same IP + tenant succeed with 204
+      // 60 unauthenticated requests from the same IP succeed with 204 and default to 'default' even with X-Tenant-ID header
       for (let i = 0; i < 60; i++) {
         const res = await app.fetch(
           new Request('https://test.aura/api/vitals', {
@@ -769,25 +767,48 @@ describe('Phase 49 Slice AV2 — Mobile POS, Check-in, Admin Sales/Metrics/Audit
         expect(res.status).toBe(204);
       }
 
-      // Verify tenant_id is persisted inside _metrics tags JSON
+      // Unauthenticated X-Tenant-ID must NOT be trusted — persisted as 'default'
       const insertMetric = executedQueries.find((q) => q.sql.includes('INSERT INTO _metrics'));
       expect(insertMetric).toBeDefined();
-      expect(String(insertMetric?.args[2] ?? '')).toContain('"tenant_id":"store-vitals-1"');
+      expect(String(insertMetric?.args[2] ?? '')).toContain('"tenant_id":"default"');
 
-      // 61st request within the same minute from same IP + tenant returns 429
+      // 61st request within the same minute from same IP with a rotated X-Tenant-ID still returns 429
       const blockedRes = await app.fetch(
         new Request('https://test.aura/api/vitals', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             'CF-Connecting-IP': '203.0.113.77',
-            'X-Tenant-ID': 'store-vitals-1',
+            'X-Tenant-ID': 'store-vitals-rotated',
           },
           body: JSON.stringify({ name: 'LCP', value: 1900, rating: 'good' }),
         }),
         env
       );
       expect(blockedRes.status).toBe(429);
+
+      // Authenticated user context scopes vitals insert to user's tenant
+      const authApp = new Hono<{ Bindings: Env }>();
+      authApp.use('*', async (c, next) => {
+        c.set('user' as never, { id: 'u-1', role: 'staff', tenantId: 'store-vitals-1' } as never);
+        await next();
+      });
+      registerVitalsRoute(authApp);
+
+      const authRes = await authApp.fetch(
+        new Request('https://test.aura/api/vitals', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'CF-Connecting-IP': '203.0.113.88',
+          },
+          body: JSON.stringify({ name: 'LCP', value: 1300, rating: 'good' }),
+        }),
+        env
+      );
+      expect(authRes.status).toBe(204);
+      const authInsert = executedQueries.filter((q) => q.sql.includes('INSERT INTO _metrics')).pop();
+      expect(String(authInsert?.args[2] ?? '')).toContain('"tenant_id":"store-vitals-1"');
     });
   });
 });

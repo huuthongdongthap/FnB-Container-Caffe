@@ -1,9 +1,11 @@
 'use client';
 
 import { useState, useCallback, useEffect } from 'react';
-import { useMobileAuth as _useMobileAuth } from '@/hooks/use-mobile-auth';
+import { useMobileAuth } from '@/hooks/use-mobile-auth';
 import { apiFetch } from '@/lib/api-client';
-import { isSameSessionSnapshot, readSessionSnapshot, subscribeSessionChange } from '@/lib/client-session';
+import { isSameSessionSnapshot, readClientSession, readSessionSnapshot, subscribeSessionChange } from '@/lib/client-session';
+
+const TABLE_MUTATION_ROLES = new Set(['owner', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'admin', 'cashier']);
 
 /* ── Types ────────────────────────────────────────────────────────── */
 
@@ -67,9 +69,12 @@ function actionBtn(color: string, active: boolean): React.CSSProperties {
 /* ── Component ──────────────────────────────────────────────────────*/
 
 export default function TableManager() {
+  const { user } = useMobileAuth();
+  const effectiveRole = (user?.role || readClientSession().user?.role || '').trim().toLowerCase();
+  const canMutateTableStatus = !effectiveRole || TABLE_MUTATION_ROLES.has(effectiveRole);
   const [tables, setTables] = useState<TableRow[]>([]);
   const [loading, setLoading] = useState(true);
-  const [_error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [confirmTarget, setConfirmTarget] = useState<{ id: string; newStatus: string } | null>(null);
 
   const loadTables = useCallback(async () => {
@@ -137,6 +142,44 @@ export default function TableManager() {
         <h1 style={headerTitle}>Quản lý bàn / Tables</h1>
       </div>
 
+      {error && (
+        <div
+          role="alert"
+          style={{
+            margin: '12px 14px 0',
+            padding: '10px 12px',
+            borderRadius: 10,
+            background: 'rgba(239, 68, 68, 0.16)',
+            border: '1px solid rgba(239, 68, 68, 0.5)',
+            color: '#fca5a5',
+            fontSize: 13,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 10,
+          }}
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={() => void loadTables()}
+            style={{
+              padding: '5px 10px',
+              borderRadius: 8,
+              border: '1px solid rgba(252, 165, 165, 0.6)',
+              background: 'transparent',
+              color: '#fecaca',
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: 'pointer',
+              flexShrink: 0,
+            }}
+          >
+            Thử lại / Retry
+          </button>
+        </div>
+      )}
+
       {loading && tables.length === 0 && <div style={empty}>Đang tải... / Loading...</div>}
 
       {!loading && tables.length === 0 && (
@@ -152,16 +195,18 @@ export default function TableManager() {
             <div style={number}>Bàn {table.table_number}</div>
             <div style={capacity}>{table.capacity} chỗ / seats</div>
             <div style={statusBadge}>{STATUS_LABELS[table.status]}</div>
-            <div style={btns}>
-              {STATUS_LIST.map(({ key, color }) => (
-                <button key={key}
-                  style={actionBtn(color, table.status === key)}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => handleStatusClick(table, key)}>
-                  {STATUS_TAB_LABELS[key]}
-                </button>
-              ))}
-            </div>
+            {canMutateTableStatus && (
+              <div style={btns} data-testid={`table-actions-${table.id}`}>
+                {STATUS_LIST.map(({ key, color }) => (
+                  <button key={key}
+                    style={actionBtn(color, table.status === key)}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => handleStatusClick(table, key)}>
+                    {STATUS_TAB_LABELS[key]}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         ))}
       </div>

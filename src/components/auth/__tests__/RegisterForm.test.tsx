@@ -44,7 +44,7 @@ describe('RegisterForm', () => {
     mockStore.error = null;
     mockStore.token = null;
     mockUseAuthStore.getState = vi.fn(() => mockStore);
-    mockRegister.mockResolvedValue(undefined);
+    mockRegister.mockResolvedValue({ authenticated: false, user: null, message: null });
   });
 
   it('renders name + email + phone + password inputs', () => {
@@ -81,6 +81,28 @@ describe('RegisterForm', () => {
 
     await waitFor(() => {
       expect(mockRegister).toHaveBeenCalled();
+    });
+  });
+
+  it('shows the verification notice instead of authenticating when no token is returned', async () => {
+    mockRegister.mockResolvedValue({
+      authenticated: false,
+      user: null,
+      message: 'Đăng ký thành công. Vui lòng kiểm tra email để xác thực.',
+    });
+    render(<RegisterForm />);
+
+    fireEvent.change(screen.getByPlaceholderText(/Nguyễn Văn A/i), { target: { value: 'Test User' } });
+    fireEvent.change(screen.getByPlaceholderText(/email@example.com/i), { target: { value: 'test@test.com' } });
+    fireEvent.change(screen.getByPlaceholderText('0901234567'), { target: { value: '0901234567' } });
+    const passFields = screen.getAllByPlaceholderText('••••••••');
+    fireEvent.change(passFields[0]!, { target: { value: 'password123' } });
+    fireEvent.change(passFields[1]!, { target: { value: 'password123' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /đăng ký|register/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('status').textContent).toContain('kiểm tra email');
     });
   });
 

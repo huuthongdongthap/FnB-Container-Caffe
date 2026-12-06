@@ -272,127 +272,61 @@ export async function placeOrder(
         ])
       : stmt.run();
   // A concurrent same-key request that committed first wins; its result is returned verbatim.
-  const failed = async (err: unknown): Promise<PlaceOrderResult> =>
-    (await findSaved()) ?? { ok: false, code: 'd1_error', error: `failed to create order: ${(err as Error).message}` };
-  let insertedWithGuestHash = false;
-  if (guestTokenHash) {
-    try {
-      await exec(db.prepare(`
-        INSERT INTO orders (
-          id, items, total, status, customer_name, customer_phone,
-          order_type, notes, customer_id, guest_token_hash, tenant_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).bind(
-        orderId,
-        itemsJson,
-        totalCents,
-        'pending',
-        input.customerName ?? null,
-        input.customerPhone,
-        input.channel,
-        input.notes ?? null,
-        input.customerId || null,
-        guestTokenHash,
-        effectiveTenant,
-        now,
-      ));
-      insertedWithGuestHash = true;
-    } catch {
-      insertedWithGuestHash = false;
-    }
-  }
-  if (!insertedWithGuestHash) try {
-    await exec(db.prepare(`
-      INSERT INTO orders (
-        id, items, total, status, customer_name, customer_phone,
-        order_type, notes, customer_id, tenant_id, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).bind(
-      orderId,
-      itemsJson,
-      totalCents,
-      'pending',
-      input.customerName ?? null,
-      input.customerPhone,
-      input.channel,
-      input.notes ?? null,
-      input.customerId,
-      effectiveTenant,
-      now,
-    ));
-  } catch (firstErr) {
-    try {
-      const orderNumber = `ORD-${orderId.replace(/^ord_/i, '').toUpperCase()}`;
+  const failed = async (): Promise<PlaceOrderResult> =>
+    (await findSaved()) ?? { ok: false, code: 'd1_error', error: 'Failed to create order' };
+  const safeCustomerName = input.customerName?.trim() || input.customerPhone.trim() || 'Guest';
+  const paymentMethod = 'cod';
+  const orderNumber = `ORD-${orderId.replace(/^ord_/i, '').toUpperCase()}`;
+
+  try {
+    if (guestTokenHash) {
       await exec(db.prepare(`
         INSERT INTO orders (
           id, order_number, items, total, status, customer_name, customer_phone,
-          order_type, notes, customer_id, tenant_id, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          payment_method, order_type, notes, customer_id, guest_token_hash, tenant_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).bind(
         orderId,
         orderNumber,
         itemsJson,
         totalCents,
         'pending',
-        input.customerName ?? null,
+        safeCustomerName,
         input.customerPhone,
+        paymentMethod,
         input.channel,
         input.notes ?? null,
-        input.customerId,
+        input.customerId || null,
+        guestTokenHash,
         effectiveTenant,
         now,
         now,
       ));
-    } catch (scopedErr) {
-      if (effectiveTenant !== 'default') {
-        const err = scopedErr ?? firstErr;
-        return failed(err);
-      }
-      try {
-        await exec(db.prepare(`
-          INSERT INTO orders (
-            id, items, total, status, customer_name, customer_phone,
-            order_type, notes, customer_id, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).bind(
-          orderId,
-          itemsJson,
-          totalCents,
-          'pending',
-          input.customerName ?? null,
-          input.customerPhone,
-          input.channel,
-          input.notes ?? null,
-          input.customerId,
-          now,
-        ));
-      } catch {
-        try {
-          const orderNumber = `ORD-${orderId.replace(/^ord_/i, '').toUpperCase()}`;
-          await exec(db.prepare(`
-            INSERT INTO orders (
-              id, order_number, items, total, status, customer_name, customer_phone,
-              order_type, notes, customer_id, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `).bind(
-            orderId,
-            orderNumber,
-            itemsJson,
-            totalCents,
-            'pending',
-            input.customerName ?? null,
-            input.customerPhone,
-            input.channel,
-            input.notes ?? null,
-            input.customerId,
-            now,
-            now,
-          ));
-        } catch (e) {
-          return failed(e);
-        }
-      }
+    } else {
+      await exec(db.prepare(`
+        INSERT INTO orders (
+          id, order_number, items, total, status, customer_name, customer_phone,
+          payment_method, order_type, notes, customer_id, tenant_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        orderId,
+        orderNumber,
+        itemsJson,
+        totalCents,
+        'pending',
+        safeCustomerName,
+        input.customerPhone,
+        paymentMethod,
+        input.channel,
+        input.notes ?? null,
+        input.customerId || null,
+        effectiveTenant,
+        now,
+        now,
+      ));
     }
+  } catch {
+    return failed();
   }
 
   // Loyalty accrual and first-order referral rewards are deferred until payment

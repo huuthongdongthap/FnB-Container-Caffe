@@ -21,12 +21,16 @@ const KNOWN_PUSH_ROLES = new Set([
   'staff-waiter',
   'owner',
   'manager',
+  'supervisor',
   'admin',
   'waiter',
   'kitchen',
+  'bep',
   'barista',
   'chef',
   'cashier',
+  'shipper',
+  'rider',
 ]);
 
 export function usePushNotifications(defaultToken?: string) {
@@ -79,8 +83,11 @@ export function usePushNotifications(defaultToken?: string) {
         return false;
       }
 
-      // Register service worker if not already controlled
-      if (!navigator.serviceWorker.controller) {
+      // Ensure unified /sw.js is registered (avoids split-brain if an older SW was controlling)
+      if (
+        !navigator.serviceWorker.controller ||
+        !navigator.serviceWorker.controller.scriptURL.endsWith('/sw.js')
+      ) {
         await navigator.serviceWorker.register('/sw.js');
       }
       const reg = await navigator.serviceWorker.ready;
@@ -92,35 +99,42 @@ export function usePushNotifications(defaultToken?: string) {
       });
 
       const isRoleAsFirstArg = Boolean(customerId && KNOWN_PUSH_ROLES.has(customerId) && role === 'customer');
-      const resolvedCustomerId = isRoleAsFirstArg ? null : (customerId || null);
+      const resolvedCustomerId = isRoleAsFirstArg ? undefined : (customerId || undefined);
       const resolvedRole = isRoleAsFirstArg ? customerId! : (role || 'customer');
       const authToken = token || defaultToken || (typeof localStorage !== 'undefined' ? localStorage.getItem('aura_auth_token') : null);
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (authToken) headers.Authorization = `Bearer ${authToken}`;
 
-      // Send to backend
+      // Send to backend (omit customer_id when unauthenticated guest rather than sending null)
       const subData = subscription.toJSON();
+      const subscribePayload: Record<string, unknown> = {
+        endpoint: subData.endpoint,
+        auth_key: subData.keys?.auth || '',
+        p256dh_key: subData.keys?.p256dh || '',
+        user_agent: navigator.userAgent,
+        role: resolvedRole,
+      };
+      if (resolvedCustomerId) {
+        subscribePayload.customer_id = resolvedCustomerId;
+      }
       const subscribeRes = await fetch(`${API_BASE}/api/push/subscribe`, {
         method: 'POST',
         credentials: 'include',
         headers,
-        body: JSON.stringify({
-          endpoint: subData.endpoint,
-          auth_key: subData.keys?.auth || '',
-          p256dh_key: subData.keys?.p256dh || '',
-          customer_id: resolvedCustomerId,
-          user_agent: navigator.userAgent,
-          role: resolvedRole,
-        }),
+        body: JSON.stringify(subscribePayload),
       });
 
-      const result = await subscribeRes.json();
-      if (result.success) {
+      const result = await subscribeRes.json().catch(() => ({ success: false, error: 'Khong the dang ky thong bao' }));
+      if (subscribeRes.ok && result.success) {
         setIsSubscribed(true);
         setSubscribing(false);
         return true;
       } else {
-        setError('Khong the dang ky thong bao');
+        setError(
+          subscribeRes.status === 401
+            ? 'Vui long dang nhap de dang ky thong bao'
+            : (result.error || 'Khong the dang ky thong bao')
+        );
         setSubscribing(false);
         return false;
       }
@@ -137,6 +151,7 @@ export function usePushNotifications(defaultToken?: string) {
         const reg = await navigator.serviceWorker.ready;
         const sub = await reg.pushManager.getSubscription();
         if (sub) {
+          const subData = sub.toJSON();
           await sub.unsubscribe();
 
           const explicitToken = typeof tokenOrEvent === 'string' ? tokenOrEvent : undefined;
@@ -144,13 +159,15 @@ export function usePushNotifications(defaultToken?: string) {
           const headers: Record<string, string> = { 'Content-Type': 'application/json' };
           if (authToken) headers.Authorization = `Bearer ${authToken}`;
 
-          // Notify backend
-          const subData = sub.toJSON();
+          // Notify backend with auth_key so guests and operational staff pass ownership check
           await fetch(`${API_BASE}/api/push/unsubscribe`, {
             method: 'POST',
             credentials: 'include',
             headers,
-            body: JSON.stringify({ endpoint: subData.endpoint }),
+            body: JSON.stringify({
+              endpoint: subData.endpoint,
+              auth_key: subData.keys?.auth || '',
+            }),
           });
         }
       }

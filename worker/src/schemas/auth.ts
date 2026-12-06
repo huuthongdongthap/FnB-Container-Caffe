@@ -11,6 +11,7 @@ import {
   LoyaltyTierEnum,
   DeviceFingerprintSchema,
   IdempotencyKeySchema,
+  QueryBooleanSchema,
 } from './common';
 
 /**
@@ -42,6 +43,11 @@ export const VerifyEmailSchema = z.object({
 
 export const ResetPasswordSchema = z.object({
   email: z.string().email(),
+  code: z.string().optional(),
+  otp: z.string().optional(),
+  newPassword: z.string().min(8).max(128).optional(),
+  new_password: z.string().min(8).max(128).optional(),
+  password: z.string().min(8).max(128).optional(),
   idempotencyKey: IdempotencyKeySchema.optional(),
 }).openapi('ResetPassword');
 
@@ -249,7 +255,7 @@ export const AuthRoutes = {
     summary: 'List all staff members (owner only)',
     tags: ['Auth'],
     security: [{ BearerAuth: [] }],
-    request: { query: PaginationQuerySchema.extend({ role: StaffRoleEnum.optional(), isActive: z.coerce.boolean().optional() }) },
+    request: { query: PaginationQuerySchema.extend({ role: StaffRoleEnum.optional(), isActive: QueryBooleanSchema.optional() }) },
     responses: {
       200: { description: 'Staff list', content: { 'application/json': { schema: SuccessResponseSchema(StaffListResponseSchema) } } },
       401: { description: 'Unauthorized', content: { 'application/json': { schema: ErrorResponseSchema } } },

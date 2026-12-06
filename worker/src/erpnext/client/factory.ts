@@ -19,7 +19,11 @@ export function createErpnextClient(env: ErpnextEnv): ErpnextClient | null {
 }
 
 export async function createErpnextClientWithKv(
-  env: ErpnextEnv & { AUTH_KV?: import('@cloudflare/workers-types').KVNamespace },
+  env: ErpnextEnv & {
+    AUTH_KV?: import('@cloudflare/workers-types').KVNamespace;
+    TENANT_SECRETS_KEY?: string;
+    JWT_SECRET?: string;
+  },
   tenantId?: string,
 ): Promise<ErpnextClient | null> {
   return resolveTenantErpnextClient(env, tenantId);

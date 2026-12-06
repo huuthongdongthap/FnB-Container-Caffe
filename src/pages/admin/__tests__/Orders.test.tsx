@@ -41,6 +41,11 @@ vi.mock('@/components/stitch', () => ({
       <button type="button" data-testid="goto-page-2" onClick={() => onPageChange?.(2)}>Page 2</button>
       <button type="button" data-testid="filter-preparing" onClick={() => onFilterChange?.('preparing')}>Filter Prep</button>
       <button type="button" data-testid="search-vip" onClick={() => onSearch?.('VIP')}>Search VIP</button>
+      {orders.map((order: any) => (
+        <div key={order.id} data-testid={`order-actions-${order.id}`}>
+          {order.additionalActions}
+        </div>
+      ))}
     </div>
   ),
 }));
@@ -88,7 +93,7 @@ describe('AdminOrdersPage', () => {
 
   it('passes header title to Stitch component', () => {
     renderWithProviders(<AdminOrdersPage />);
-    expect(screen.getByTestId('header-title').textContent).toBe('Orders');
+    expect(screen.getByTestId('header-title').textContent).toBe('terminal.nav.orders');
   });
 
   it('shows loading state', () => {
@@ -115,27 +120,57 @@ describe('AdminOrdersPage', () => {
     expect(screen.getByTestId('stats-count').textContent).toBe('4');
   });
 
-  it('wires real pagination props, hides fake dashboard panels, and resets to page 1 on filter/search', () => {
+  it('wires real pagination props, hides fake dashboard panels, and resets to page 1 on filter/search', async () => {
     const { getByTestId } = renderWithProviders(<AdminOrdersPage />);
     expect(getByTestId('current-page').textContent).toBe('1');
     expect(getByTestId('page-size').textContent).toBe('12');
     expect(getByTestId('total-count').textContent).toBe('27');
     expect(getByTestId('show-dashboard').textContent).toBe('false');
-    expect(fetchOrdersSpy).toHaveBeenLastCalledWith(1, { status: undefined, search: undefined }, 12);
+    expect(fetchOrdersSpy).toHaveBeenLastCalledWith(1, { status: undefined, search: undefined, searchField: undefined, orderType: undefined }, 12);
 
     fireEvent.click(getByTestId('goto-page-2'));
     expect(getByTestId('current-page').textContent).toBe('2');
-    expect(fetchOrdersSpy).toHaveBeenLastCalledWith(2, { status: undefined, search: undefined }, 12);
+    expect(fetchOrdersSpy).toHaveBeenLastCalledWith(2, { status: undefined, search: undefined, searchField: undefined, orderType: undefined }, 12);
 
     fireEvent.click(getByTestId('filter-preparing'));
     expect(getByTestId('current-page').textContent).toBe('1');
-    expect(fetchOrdersSpy).toHaveBeenLastCalledWith(1, { status: 'preparing', search: undefined }, 12);
+    expect(fetchOrdersSpy).toHaveBeenLastCalledWith(1, { status: 'preparing', search: undefined, searchField: undefined, orderType: undefined }, 12);
 
     fireEvent.click(getByTestId('goto-page-2'));
     expect(getByTestId('current-page').textContent).toBe('2');
 
     fireEvent.click(getByTestId('search-vip'));
     expect(getByTestId('current-page').textContent).toBe('1');
-    expect(fetchOrdersSpy).toHaveBeenLastCalledWith(1, { status: 'preparing', search: 'VIP' }, 12);
+    await vi.waitFor(() => {
+      expect(fetchOrdersSpy).toHaveBeenLastCalledWith(1, { status: 'preparing', search: 'VIP', searchField: 'all', orderType: undefined }, 12);
+    });
+  });
+
+  it('shows QR action for active unpaid/pending online methods (payos, vietqr, bank_transfer, qr) and hides it for cash, paid, refunded, and cancelled orders', () => {
+    const nowIso = new Date().toISOString();
+    setupStore({
+      orders: [
+        { id: 'ord-payos-unpaid', customer: 'A', status: 'pending', total: 50000, items: 1, payment_method: 'payos', payment_status: 'unpaid', createdAt: nowIso },
+        { id: 'ord-payos-pending', customer: 'B', status: 'confirmed', total: 50000, items: 1, paymentMethod: 'PAYOS', paymentStatus: 'pending', createdAt: nowIso },
+        { id: 'ord-vietqr-unpaid', customer: 'C', status: 'pending', total: 50000, items: 1, payment_method: 'vietqr', payment_status: 'unpaid', createdAt: nowIso },
+        { id: 'ord-bank-unpaid', customer: 'C2', status: 'pending', total: 50000, items: 1, payment_method: 'bank_transfer', payment_status: 'unpaid', createdAt: nowIso },
+        { id: 'ord-qr-unpaid', customer: 'C3', status: 'pending', total: 50000, items: 1, payment_method: 'qr', payment_status: 'unpaid', createdAt: nowIso },
+        { id: 'ord-cash-unpaid', customer: 'D', status: 'pending', total: 50000, items: 1, payment_method: 'cash', payment_status: 'unpaid', createdAt: nowIso },
+        { id: 'ord-payos-paid', customer: 'E', status: 'preparing', total: 50000, items: 1, payment_method: 'payos', payment_status: 'paid', createdAt: nowIso },
+        { id: 'ord-payos-refunded', customer: 'F', status: 'preparing', total: 50000, items: 1, payment_method: 'payos', payment_status: 'refunded', createdAt: nowIso },
+        { id: 'ord-payos-cancelled', customer: 'G', status: 'cancelled', total: 50000, items: 1, payment_method: 'payos', payment_status: 'unpaid', createdAt: nowIso },
+      ],
+    });
+    renderWithProviders(<AdminOrdersPage />);
+
+    expect(screen.queryByTestId('show-payos-qr-ord-payos-unpaid')).toBeTruthy();
+    expect(screen.queryByTestId('show-payos-qr-ord-payos-pending')).toBeTruthy();
+    expect(screen.queryByTestId('show-payos-qr-ord-vietqr-unpaid')).toBeTruthy();
+    expect(screen.queryByTestId('show-payos-qr-ord-bank-unpaid')).toBeTruthy();
+    expect(screen.queryByTestId('show-payos-qr-ord-qr-unpaid')).toBeTruthy();
+    expect(screen.queryByTestId('show-payos-qr-ord-cash-unpaid')).toBeNull();
+    expect(screen.queryByTestId('show-payos-qr-ord-payos-paid')).toBeNull();
+    expect(screen.queryByTestId('show-payos-qr-ord-payos-refunded')).toBeNull();
+    expect(screen.queryByTestId('show-payos-qr-ord-payos-cancelled')).toBeNull();
   });
 });

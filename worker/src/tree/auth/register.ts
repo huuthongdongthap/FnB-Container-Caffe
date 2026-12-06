@@ -53,14 +53,15 @@ export async function registerUser(request: Request, env: Record<string, unknown
     try {
       const customerId = generateId('CUS_');
       const now = new Date().toISOString();
+      const normalizedCustomerPhone = String(phone || '').trim() || null;
       try {
         await db.prepare(
           'INSERT OR IGNORE INTO customers (id, email, name, phone, loyalty_points, loyalty_tier, tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, 0, \'bronze\', ?, ?, ?)'
-        ).bind(customerId, email, name || '', phone || '', storeTenant, now, now).run();
+        ).bind(customerId, email, name || '', normalizedCustomerPhone, storeTenant, now, now).run();
       } catch {
         await db.prepare(
           'INSERT OR IGNORE INTO customers (id, email, name, phone, loyalty_points, loyalty_tier, created_at, updated_at) VALUES (?, ?, ?, ?, 0, \'bronze\', ?, ?)'
-        ).bind(customerId, email, name || '', phone || '', now, now).run();
+        ).bind(customerId, email, name || '', normalizedCustomerPhone, now, now).run();
       }
     } catch { /* non-fatal */ }
 
@@ -68,7 +69,16 @@ export async function registerUser(request: Request, env: Record<string, unknown
 const trialEnds = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
 
     const token = await generateJWT(
-      { email, name: user.name, id: user.id, role: user.role, tenantId, tier: 'BASIC' },
+      {
+        email,
+        name: user.name,
+        id: user.id,
+        role: user.role,
+        tenantId,
+        tier: 'BASIC',
+        ...(typeof env.JWT_AUDIENCE === 'string' && env.JWT_AUDIENCE ? { aud: env.JWT_AUDIENCE } : {}),
+        ...(typeof env.JWT_ISSUER === 'string' && env.JWT_ISSUER ? { iss: env.JWT_ISSUER } : {}),
+      },
       env.JWT_SECRET as string,
       env.JWT_EXPIRY_SECONDS as string
     );

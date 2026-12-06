@@ -100,9 +100,11 @@ export function classifyError(err: unknown, defaultStatus = 500): ErrorClassific
 
 export function generateTraceContext(existing?: Partial<TraceContext>): TraceContext {
   const randomHex = (bytes: number) => {
+    const arr = new Uint8Array(bytes);
+    crypto.getRandomValues(arr);
     let result = '';
-    for (let i = 0; i < bytes; i++) {
-      result += Math.floor(Math.random() * 256).toString(16).padStart(2, '0');
+    for (let i = 0; i < arr.length; i++) {
+      result += arr[i]!.toString(16).padStart(2, '0');
     }
     return result;
   };

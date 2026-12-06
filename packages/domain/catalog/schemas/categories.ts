@@ -9,6 +9,7 @@ import {
   SlugSchema,
   CategoryTypeEnum,
   DateTimeSchema,
+  QueryBooleanSchema,
 } from 'worker/src/schemas/common';
 
 /**
@@ -89,7 +90,7 @@ export const CategoryRoutes = {
       query: PaginationQuerySchema.extend({
         type: CategoryTypeEnum.optional(),
         parentId: z.string().min(1).optional(),
-        isActive: z.coerce.boolean().optional(),
+        isActive: QueryBooleanSchema.optional(),
         locale: LocaleEnum.optional(),
       }),
     },
@@ -107,7 +108,7 @@ export const CategoryRoutes = {
       query: z.object({
         locale: LocaleEnum.optional(),
         type: CategoryTypeEnum.optional(),
-        isActive: z.coerce.boolean().optional(),
+        isActive: QueryBooleanSchema.optional(),
       }),
     },
     responses: {

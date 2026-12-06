@@ -421,7 +421,7 @@ export async function subscribePush(c: Context<{ Bindings: Env }>) {
             return errorResponse('Endpoint push đã thuộc về tài khoản khác', 409);
           }
         } catch {
-          await c.env.AURA_DB
+          const fallbackRes = await c.env.AURA_DB
             .prepare(
               `INSERT INTO push_subscriptions
                    (id, customer_id, endpoint, auth_key, p256dh_key, role, user_agent, created_at, updated_at)
@@ -437,9 +437,13 @@ export async function subscribePush(c: Context<{ Bindings: Env }>) {
             )
             .bind(id, userId, endpoint, auth, p256dh, role, userAgent, now, now)
             .run();
+          const fallbackChanges = (fallbackRes as { meta?: { changes?: number } })?.meta?.changes;
+          if (fallbackChanges === 0) {
+            return errorResponse('Endpoint push đã thuộc về tài khoản khác', 409);
+          }
         }
       } else {
-        await c.env.AURA_DB
+        const directRes = await c.env.AURA_DB
           .prepare(
             `INSERT INTO push_subscriptions
                  (id, customer_id, endpoint, auth_key, p256dh_key, role, user_agent, created_at, updated_at)
@@ -455,6 +459,10 @@ export async function subscribePush(c: Context<{ Bindings: Env }>) {
           )
           .bind(id, userId, endpoint, auth, p256dh, role, userAgent, now, now)
           .run();
+        const directChanges = (directRes as { meta?: { changes?: number } })?.meta?.changes;
+        if (directChanges === 0) {
+          return errorResponse('Endpoint push đã thuộc về tài khoản khác', 409);
+        }
       }
     }
 

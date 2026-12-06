@@ -111,11 +111,11 @@ export async function validateStaffSession(db: D1Database, claims: Partial<Staff
   const result = evaluateStaffSession(claims, account);
   if (!result.valid) throw new StaffSessionError(result.code);
   if (claims.sessionType === 'staff-mobile') {
-    let device;
+    let device: { staff_id: string; is_active?: number | null } | null = null;
     try {
-      device = await db.prepare('SELECT id, staff_id FROM staff_devices WHERE id = ?').bind(claims.deviceId).first<{ staff_id: string }>();
+      device = await db.prepare('SELECT * FROM staff_devices WHERE id = ?').bind(claims.deviceId).first<{ staff_id: string; is_active?: number | null }>();
     } catch { throw new SessionUnavailableError(); }
-    if (!device || device.staff_id !== account.id) throw new StaffSessionError('DEVICE_REVOKED');
+    if (!device || device.is_active === 0 || device.staff_id !== account.id) throw new StaffSessionError('DEVICE_REVOKED');
   }
   return account;
 }

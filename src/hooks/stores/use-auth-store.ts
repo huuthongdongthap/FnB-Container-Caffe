@@ -41,7 +41,21 @@ interface AuthResponse {
   message?: string;
   data?: {
     user?: AuthUser;
+    tokens?: { accessToken?: string };
+    message?: string;
+    verification_required?: boolean;
   };
+}
+
+/**
+ * Registration is email-verification-first: the backend provisions the account
+ * and returns no token. `authenticated` is only true when a real session token
+ * came back, so callers never treat a tokenless 201 as a signed-in user.
+ */
+export interface RegisterOutcome {
+  authenticated: boolean;
+  user: AuthUser | null;
+  message: string | null;
 }
 
 interface AuthState {
@@ -110,28 +124,36 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         body: JSON.stringify({ name, email, phone, password }),
       });
 
-      if (!isCurrentLogin(attempt)) return;
-      if (res?.token && typeof window !== 'undefined') {
-        try {
-          localStorage.setItem(AUTH_TOKEN_KEY, res.token);
-        } catch { /* storage quota or restricted */ }
+      if (!isCurrentLogin(attempt)) {
+        return { authenticated: false, user: null, message: null };
       }
 
+      // Registration is email-verification-first, so a tokenless 201 means
+      // "verify your email", never an authenticated session.
+      const token = res?.token || res?.data?.tokens?.accessToken;
       const resolvedUser = res?.user || res?.data?.user;
-      if (resolvedUser) {
-        if (res?.token) saveClientSession(res.token, resolvedUser);
-        if (typeof window !== 'undefined') {
-          try {
-            localStorage.setItem(AUTH_USER_KEY, JSON.stringify(resolvedUser));
-          } catch { /* storage quota or restricted */ }
-        }
-        set(state => ({ user: resolvedUser, loading: false, error: null, sessionVersion: state.sessionVersion + 1 }));
-      } else {
-        await get().fetchMe();
+      const message = res?.message || res?.data?.message || null;
+
+      if (!token || !resolvedUser) {
+        set({ user: null, loading: false, error: null });
+        return { authenticated: false, user: null, message };
       }
+
+      saveClientSession(token, resolvedUser);
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem(AUTH_TOKEN_KEY, token);
+          localStorage.setItem(AUTH_USER_KEY, JSON.stringify(resolvedUser));
+        } catch { /* storage quota or restricted */ }
+      }
+      set(state => ({ user: resolvedUser, loading: false, error: null, sessionVersion: state.sessionVersion + 1 }));
+      return { authenticated: true, user: resolvedUser, message };
     } catch (err) {
-      if (!isCurrentLogin(attempt)) return;
+      if (!isCurrentLogin(attempt)) {
+        return { authenticated: false, user: null, message: null };
+      }
       set({ user: null, loading: false, error: err instanceof Error ? err.message : 'Network error' });
+      return { authenticated: false, user: null, message: null };
     }
   },
 

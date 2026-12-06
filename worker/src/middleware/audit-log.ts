@@ -30,24 +30,34 @@ export function audit(action: string, explicitResourceType?: string): Middleware
           c.req.header?.('X-Store-ID') ??
           ''
       ).trim();
+      const fallbackTenant = (() => {
+        try {
+          return resolvePilotStore(c.env) || 'default';
+        } catch {
+          return 'default';
+        }
+      })();
       const resolvedTenant = user
         ? isHqAdmin
           ? (
               (ctxTenant && ctxTenant !== '*' && ctxTenant.toLowerCase() !== 'hq' ? ctxTenant : '') ||
               (headerTenant && headerTenant !== '*' && headerTenant.toLowerCase() !== 'hq' ? headerTenant : '') ||
               (rawUserTenant && rawUserTenant !== '*' && rawUserTenant.toLowerCase() !== 'hq' ? rawUserTenant : '') ||
-              resolvePilotStore(c.env)
+              (rawUserTenant ? rawUserTenant : 'hq')
             )
           : (
               (rawUserTenant && rawUserTenant !== '*' && rawUserTenant.toLowerCase() !== 'hq' ? rawUserTenant : '') ||
               (ctxTenant && ctxTenant !== '*' && ctxTenant.toLowerCase() !== 'hq' ? ctxTenant : '') ||
-              resolvePilotStore(c.env)
+              fallbackTenant
             )
-        : resolvePilotStore(c.env);
+        : fallbackTenant;
 
       const resourceType = explicitResourceType || action.split('_')[0] || 'resource';
       const resourceId = extractResourceId(c) || null;
       const ipAddress = c.req.header('cf-connecting-ip') || null;
+      const httpStatus = c.res?.status ?? 200;
+      const outcome: 'success' | 'failure' | 'rejected' =
+        httpStatus >= 500 ? 'failure' : httpStatus >= 400 ? 'rejected' : 'success';
       const writeResult = await writeCanonicalAuditLog(c.env.AURA_DB, {
         actor: {
           id: user?.id || 'anonymous',
@@ -59,17 +69,16 @@ export function audit(action: string, explicitResourceType?: string): Middleware
         action,
         resourceType,
         resourceId,
-        metadata: { method: c.req.method, path: c.req.path },
+        outcome,
+        metadata: { method: c.req.method, path: c.req.path, httpStatus },
         ipAddress,
       }, { policy: 'best_effort' });
-
       if (!writeResult.ok) {
         const rec = writeResult.record;
         await c.env.AURA_DB.prepare(
-          `INSERT INTO audit_logs (id, user_id, actor_id, action, resource_type, entity_type, resource_id, entity_id, details, metadata, ip_address, tenant_id, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO audit_logs (user_id, actor_id, action, resource_type, entity_type, resource_id, entity_id, details, metadata, ip_address, tenant_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).bind(
-          rec.id,
           rec.user_id,
           rec.actor_id,
           rec.action,
@@ -82,7 +91,7 @@ export function audit(action: string, explicitResourceType?: string): Middleware
           rec.ip_address,
           resolvedTenant,
           rec.created_at
-        ).run().catch(() => {});
+        ).run();
       }
     } catch {
       // non-fatal
@@ -110,29 +119,34 @@ function extractResourceId(c: { req: { method: string; path: string; param: (key
  * every activation must leave a durable trail with from/to/by for SIEM review.
  * Fire-and-forget: an audit write failure must never block the request it describes.
  */
-export function writeTenantOverrideAudit(
+export async function writeTenantOverrideAudit(
   c: { env?: Env; req?: { method?: string; path?: string; header?: (name: string) => string | undefined } },
   user: { id?: string; name?: string; email?: string; role?: string; tenantId?: string } | undefined,
   from: string | undefined,
   to: string
-): void {
+): Promise<void> {
   if (!c.env?.AURA_DB) return;
-  writeCanonicalAuditLog(c.env.AURA_DB, {
-    actor: {
-      id: user?.id || 'unknown',
-      name: user?.name || user?.email || 'unknown',
-      role: user?.role,
-      tenantId: from,
-    },
-    action: 'tenant_override',
-    resourceType: 'tenant',
-    resourceId: to,
-    metadata: {
-      method: c.req?.method,
-      path: c.req?.path,
-      tenant_from: from ?? null,
-      tenant_to: to,
-    },
-    ipAddress: c.req?.header?.('cf-connecting-ip') || null,
-  }, { policy: 'best_effort' }).catch(() => {});
+  try {
+    await writeCanonicalAuditLog(c.env.AURA_DB, {
+      actor: {
+        id: user?.id || 'unknown',
+        name: user?.name || user?.email || 'unknown',
+        role: user?.role,
+        tenantId: from,
+      },
+      tenantId: to || from || 'default',
+      action: 'tenant_override',
+      resourceType: 'tenant',
+      resourceId: to,
+      metadata: {
+        method: c.req?.method,
+        path: c.req?.path,
+        tenant_from: from ?? null,
+        tenant_to: to,
+      },
+      ipAddress: c.req?.header?.('cf-connecting-ip') || null,
+    }, { policy: 'best_effort' });
+  } catch {
+    // non-fatal
+  }
 }

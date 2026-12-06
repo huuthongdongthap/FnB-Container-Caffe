@@ -169,6 +169,7 @@ describe('Phase 46 Slice AS1 — Subscriptions, NowPayments IPN, MRR/ARR, Plan C
 
       const res = await processNowPaymentsIpn(db, {
         payment_id: 'pay_actual_999',
+        invoice_id: 'np_hosted_123',
         order_id: 'invoice_inv_init_1',
         payment_status: 'finished',
         price_amount: 15_000_000,
@@ -234,6 +235,7 @@ describe('Phase 46 Slice AS1 — Subscriptions, NowPayments IPN, MRR/ARR, Plan C
 
       const res = await processNowPaymentsIpn(db, {
         payment_id: 'pay_renew_888',
+        invoice_id: 'np_hosted_456',
         order_id: 'invoice_inv_renew_2',
         payment_status: 'finished',
         price_amount: 15_000_000,
@@ -321,7 +323,12 @@ describe('Phase 46 Slice AS1 — Subscriptions, NowPayments IPN, MRR/ARR, Plan C
       const db = {
         prepare: vi.fn((sql: string) => ({
           bind: (...args: unknown[]) => ({
-            first: async () => ({ count: 0 }),
+            first: async () => {
+              if (sql.includes('normalized_mrr')) {
+                return { count: 2, mrr: 150_000_000, normalized_mrr: 20_000_000 };
+              }
+              return { count: 0 };
+            },
             run: async () => {
               if (sql.includes('INSERT INTO mrr_snapshots')) {
                 boundSnapshotArgs = args;
@@ -343,10 +350,11 @@ describe('Phase 46 Slice AS1 — Subscriptions, NowPayments IPN, MRR/ARR, Plan C
         'default'
       );
 
-      expect(boundSnapshotArgs[2]).toBe(20_000_000);
-      expect(boundSnapshotArgs[3]).toBe(240_000_000);
-      expect(boundSnapshotArgs[4]).toBe(2);
-      expect(boundSnapshotArgs[8]).toBe(10_000_000);
+      // Args: [snapId, normTenant, date, mrr, arr, active, newSubsCount, churnCount, churnRatePct, avgContractValue, createdAt]
+      expect(boundSnapshotArgs[3]).toBe(20_000_000);
+      expect(boundSnapshotArgs[4]).toBe(240_000_000);
+      expect(boundSnapshotArgs[5]).toBe(2);
+      expect(boundSnapshotArgs[9]).toBe(10_000_000);
     });
   });
 
@@ -555,7 +563,7 @@ describe('Phase 46 Slice AS1 — Subscriptions, NowPayments IPN, MRR/ARR, Plan C
       const otherCustomerRes = await getInvoiceReceipt(
         makeContext({ id: 'cust_other_2', role: 'customer' }, 'tenant_1', db)
       );
-      expect(otherCustomerRes.status).toBe(403);
+      expect(otherCustomerRes.status).toBe(404);
     });
 
     it('fails closed with 404 for non-default tenant when tenant columns cannot be verified', async () => {

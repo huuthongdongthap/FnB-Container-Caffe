@@ -3,21 +3,30 @@ import { AUTH_TOKEN_KEY } from './stores/use-auth-store';
 import { invalidateClientSession, sessionErrorRequiresLogin } from '../lib/client-session';
 
 /** Authenticated streaming fetch keeps the bearer token out of request URLs. */
-export async function consumeKdsStream(signal: AbortSignal, snapshot: (orders: unknown[]) => void) {
+export async function consumeKdsStream(
+  signal: AbortSignal,
+  snapshot: (orders: unknown[]) => void,
+  station?: string,
+  onConnectionChange?: (connected: boolean) => void,
+) {
   while (!signal.aborted) {
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
       const token = localStorage.getItem(AUTH_TOKEN_KEY);
-      const response = await fetch(`${API_BASE}/api/kds/orders/stream`, {
+      const stationQuery =
+        station && station !== 'all' ? `?station=${encodeURIComponent(station)}` : '';
+      const response = await fetch(`${API_BASE}/api/kds/orders/stream${stationQuery}`, {
         credentials: 'include', signal,
         headers: { Accept: 'text/event-stream', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       });
       if (response.status === 401 || response.status === 403) {
+        onConnectionChange?.(false);
         const error = await response.json().catch(() => ({}));
         if (sessionErrorRequiresLogin(response.status, error.code)) invalidateClientSession(token, error.error);
         return;
       }
       if (!response.ok || !response.body) throw new Error('KDS stream unavailable');
+      onConnectionChange?.(true);
       reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -46,8 +55,10 @@ export async function consumeKdsStream(signal: AbortSignal, snapshot: (orders: u
         }
       }
     } catch {
+      onConnectionChange?.(false);
       if (signal.aborted) return;
     } finally {
+      onConnectionChange?.(false);
       await reader?.cancel().catch(() => {});
     }
     if (signal.aborted) return;

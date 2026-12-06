@@ -26,6 +26,7 @@ function createStatefulMockDb(seed?: {
   reservations?: Array<Record<string, unknown>>;
   qrCodes?: Array<Record<string, unknown>>;
   menuItems?: Array<Record<string, unknown>>;
+  orders?: Array<Record<string, unknown>>;
   staffTenantId?: string;
   failTenantScopedUpdate?: boolean;
 }) {
@@ -35,7 +36,7 @@ function createStatefulMockDb(seed?: {
   const menuItems: Array<Record<string, unknown>> = (seed?.menuItems ?? []).map((m) => ({ ...m }));
   const orderItems: Array<Record<string, unknown>> = [];
   const payments: Array<Record<string, unknown>> = [];
-  const orders: Array<Record<string, unknown>> = [];
+  const orders: Array<Record<string, unknown>> = (seed?.orders ?? []).map((o) => ({ ...o }));
   const queries: Array<{ sql: string; binds: unknown[] }> = [];
 
   const matchesTenant = (row: Record<string, unknown>, tenantId: unknown) => {
@@ -91,6 +92,15 @@ function createStatefulMockDb(seed?: {
         if (sql.includes('FROM menu_items')) {
           const id = String(binds[0] ?? '');
           const found = menuItems.find((m) => String(m.id) === id);
+          if (!found) return null;
+          if (sql.includes('tenant_id') && binds.length >= 2) {
+            return matchesTenant(found, binds[1]) ? ({ ...found } as unknown as T) : null;
+          }
+          return { ...found } as unknown as T;
+        }
+        if (sql.includes('FROM orders WHERE id = ?')) {
+          const id = String(binds[0] ?? '');
+          const found = orders.find((o) => String(o.id) === id);
           if (!found) return null;
           if (sql.includes('tenant_id') && binds.length >= 2) {
             return matchesTenant(found, binds[1]) ? ({ ...found } as unknown as T) : null;
@@ -322,7 +332,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
         customerName: 'Bob',
         customerPhone: '0909998887',
         guestCount: 2,
-        date: '2026-12-01',
+        date: '2027-12-01',
         time: '18:00',
         operatingUnitId: 'tenant_a',
       });
@@ -348,7 +358,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             table_id: 't01',
             customer_name: 'Guest 1',
             customer_phone: '0901111111',
-            date: '2026-12-01',
+            date: '2027-12-01',
             time: '18:00',
             status: 'confirmed',
             tenant_id: 'tenant_a',
@@ -358,7 +368,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             table_id: 't01',
             customer_name: 'Guest 2',
             customer_phone: '0902222222',
-            date: '2026-12-01',
+            date: '2027-12-01',
             time: '20:00',
             status: 'confirmed',
             tenant_id: 'tenant_a',
@@ -417,7 +427,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             table_id: 't01',
             customer_name: 'Cancelled Guest',
             customer_phone: '0903333333',
-            date: '2026-12-01',
+            date: '2027-12-01',
             time: '18:00',
             status: 'cancelled',
             tenant_id: 'tenant_a',
@@ -545,14 +555,14 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
       const inactiveBody = (await inactiveRes.json()) as { error: string };
       expect(inactiveBody.error).toContain('inactive');
 
-      const activeUrl = new URL(await signQRUrl('table-5-active', QR_SECRET, 'https://auraspace.vn'));
-      // Cross-tenant header must be rejected with 404
+      const activeUrl = new URL(await signQRUrl('table-5-active', QR_SECRET, 'https://auraspace.vn', 'tenant_b'));
+      // Cross-tenant header must be rejected (401 on tenant-bound HMAC mismatch)
       const crossTenantRes = await app.request(
         `${activeUrl.pathname}${activeUrl.search}`,
         { headers: { 'X-Tenant-ID': 'tenant_a' } },
         env
       );
-      expect(crossTenantRes.status).toBe(404);
+      expect(crossTenantRes.status).toBe(401);
 
       // Matching tenant succeeds and scopes UPDATE table_qr_codes by tenant_id
       const okRes = await app.request(
@@ -579,6 +589,28 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
         menuItems: [
           { id: 'item_espresso', name: 'Espresso', price: 35000, available: 1, tenant_id: 'tenant_b' },
         ],
+        orders: [
+          {
+            id: 'ord_parent_maint',
+            table_id: 't_maint',
+            status: 'pending',
+            payment_status: 'unpaid',
+            total: 70000,
+            discount: 0,
+            items: JSON.stringify([{ id: 'item_espresso', product_id: 'item_espresso', name: 'Espresso', price: 35000, quantity: 2 }]),
+            tenant_id: 'tenant_b',
+          },
+          {
+            id: 'ord_parent_ok',
+            table_id: 't_ok',
+            status: 'pending',
+            payment_status: 'unpaid',
+            total: 70000,
+            discount: 0,
+            items: JSON.stringify([{ id: 'item_espresso', product_id: 'item_espresso', name: 'Espresso', price: 35000, quantity: 2 }]),
+            tenant_id: 'tenant_b',
+          },
+        ],
         staffTenantId: 'tenant_b',
       });
       const env = { AURA_DB: state.db, JWT_SECRET } as unknown as Record<string, unknown>;
@@ -604,7 +636,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
 
       // 1. Reject Maintenance table
       const maintRes = await splitOrders(
-        makeReq({ table_id: 't_maint', orders: [validOrderEntry, validOrderEntry] }),
+        makeReq({ table_id: 't_maint', parent_order_id: 'ord_parent_maint', orders: [validOrderEntry, validOrderEntry] }),
         env,
         undefined,
         trustedActor
@@ -617,6 +649,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
       const discountRes = await splitOrders(
         makeReq({
           table_id: 't_ok',
+          parent_order_id: 'ord_parent_ok',
           orders: [
             { ...validOrderEntry, discount: 10000, total: 25000 },
             validOrderEntry,
@@ -634,6 +667,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
       const tamperedTotalRes = await splitOrders(
         makeReq({
           table_id: 't_ok',
+          parent_order_id: 'ord_parent_ok',
           orders: [
             { ...validOrderEntry, total: 5000 },
             validOrderEntry,
@@ -651,6 +685,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
       const okRes = await splitOrders(
         makeReq({
           table_id: 't_ok',
+          parent_order_id: 'ord_parent_ok',
           orders: [validOrderEntry, validOrderEntry],
         }),
         env,

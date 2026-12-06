@@ -1,19 +1,26 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 
 const approved = new Map([
   ['20261204_01_runtime_schema_prerequisites.sql', '4f7d9e5ffe1a0cbad6ca488c6cfde9b3a19cdb63291c79fc4b275b3ee779b286'],
   ['20261115_01_tenant_unique_constraints_and_indexes.sql', 'd516b03f7f9bee8717839ac8ac5bbb1d95f925fdad5d6dcfb54a81980c70e244'],
   ['20261118_01_orders_loyalty_points_redeemed.sql', '88c78d8c1b33b5d3b1e141b4365c34ea4ea915ffd10f92c27a6aa7a1105e0244'],
+  ['20261127_01_reservations_customer_id_and_waitlist.sql', 'ecf7b5b9068c92fa7c92887f4b3206432e5d754d90b4ca6e291fd872cc4139b2'],
+  ['20261127_02_audit_logs_immutability_triggers.sql', '5a57ab114d2068157a4ee35b226aa07f6c2227d1bec45121ae464d86fcdf5775'],
+  ['20261128_01_restore_subscriptions_triggers.sql', '5d1c260c9afcdd87a9aaba45e5a8514456cde0b15c7e4dbb53cdeb55612e74a5'],
+  ['20261128_02_inventory_guards_indexes_and_bom_cost_fix.sql', 'cb6f2c0290ac1eb768ee7f3d514ffb2bfce9c6ccfe113d916f2f1cb0d37fd74b'],
 ]);
+
+const STATEMENT_PATTERN = /^(?:CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\b[\s\S]*?\bEND;|DROP\s+TRIGGER\s+IF\s+EXISTS\s+\w+;|(?:CREATE|ALTER) [^;]+;)/gm;
 
 function requireMatch(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-function load(file) {
+export function load(file) {
   const name = basename(file);
   requireMatch(approved.has(name), `Unsupported migration for --resume-existing: ${name}`);
   const bytes = readFileSync(file);
@@ -42,7 +49,7 @@ function load(file) {
   return { source, statements, bases, names };
 }
 
-function query(names) {
+export function query(names) {
   // One row for every requested name, including absent objects, so a truncated result cannot look like missing DDL.
   return `WITH requested(target) AS (VALUES ${names.map(name => `('${name}')`).join(', ')})
 SELECT target, s.type, s.name, s.tbl_name, s.sql FROM requested
@@ -59,7 +66,7 @@ function readSnapshot(file, names) {
     requireMatch(row && names.includes(row.target) && !objects.has(row.target), 'Unexpected or duplicate D1 schema row');
     const absent = row.type === null && row.name === null && row.tbl_name === null && row.sql === null;
     requireMatch(absent || (['table', 'view', 'index', 'trigger'].includes(row.type) &&
-      typeof row.name === 'string' && row.name.toLowerCase() === row.target &&
+      typeof row.name === 'string' && row.name.toLowerCase() === row.target.toLowerCase() &&
       typeof row.tbl_name === 'string' && typeof row.sql === 'string' && row.sql.length > 0),
     `Incomplete D1 schema row: ${row.target}`);
     objects.set(row.target, absent ? null : row);
@@ -98,12 +105,12 @@ function columnTerm(ddl, name) {
   }
 }
 
-function prepare(migration, snapshot, destination) {
+export function prepare(migration, snapshot, destination) {
   const { source, statements, bases, names } = migration;
   const objects = readSnapshot(snapshot, names);
   const local = new DatabaseSync(':memory:');
   const completed = new Set();
-  const storedSql = local.prepare('SELECT sql FROM main.sqlite_schema WHERE name = ?');
+  const storedSql = local.prepare('SELECT sql FROM main.sqlite_schema WHERE name = ? COLLATE NOCASE');
   try {
     for (const table of bases) {
       const row = objects.get(table);
@@ -151,12 +158,21 @@ function prepare(migration, snapshot, destination) {
         } finally {
           local.exec('ROLLBACK TO verify_column; RELEASE verify_column');
         }
+      } else if (type === 'drop_trigger') {
+        const actual = objects.get(name);
+        if (!actual) {
+          completed.add(sql);
+          continue;
+        }
+        requireMatch(actual.type === 'trigger', `Schema drift: trigger ${name}`);
+        local.exec(sql);
+        continue;
       } else {
         local.exec(sql);
         const actual = objects.get(name);
         if (!actual) continue;
         const expected = storedSql.get(name)?.sql;
-        requireMatch(actual.type === type && actual.tbl_name.toLowerCase() === (table ?? name) &&
+        requireMatch(actual.type === type && actual.tbl_name.toLowerCase() === (table ?? name).toLowerCase() &&
           expected && sameTokens(tokens(actual.sql), tokens(expected)), `Schema drift: ${type} ${name}`);
       }
       completed.add(sql);
@@ -169,13 +185,24 @@ function prepare(migration, snapshot, destination) {
   }
 }
 
-try {
-  const [action, ...args] = process.argv.slice(2);
-  if (action === '--check') args.forEach(load);
-  else if (action === '--query') console.log(query(load(args[0]).names));
-  else if (action === '--prepare') prepare(load(args[0]), args[1], args[2]);
-  else throw new Error('Expected --check, --query, or --prepare');
-} catch (error) {
-  console.error(`ERROR: ${error.message}`);
-  process.exitCode = 1;
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
+  try {
+    const [action, ...args] = process.argv.slice(2);
+    if (action === '--check') args.forEach(load);
+    else if (action === '--query') console.log(query(load(args[0]).names));
+    else if (action === '--prepare') prepare(load(args[0]), args[1], args[2]);
+    else throw new Error('Expected --check, --query, or --prepare');
+  } catch (error) {
+    console.error(`ERROR: ${error.message}`);
+    process.exitCode = 1;
+  }
 }

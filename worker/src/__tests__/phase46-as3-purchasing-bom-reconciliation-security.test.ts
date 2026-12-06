@@ -429,10 +429,15 @@ describe('Phase 46 Slice AS3 — Purchasing & Receiving, BOM Depletion, Cash Rec
                   return {
                     clock_in: '2026-11-03T08:00:00.000Z',
                     clock_out: '2026-11-03T16:00:00.000Z',
+                    staff_id: 'staff_1',
+                    opening_cash: 200000,
                     tenant_id: 'tenant_b',
                   };
                 }
                 return null;
+              }
+              if (sql.includes('FROM users WHERE id = ?')) {
+                return { tenant_id: 'tenant_b', role: 'staff', is_active: 1 };
               }
               if (sql.includes('FROM shift_reconciliations WHERE shift_id = ?')) {
                 const shiftId = args[0];
@@ -459,7 +464,12 @@ describe('Phase 46 Slice AS3 — Purchasing & Receiving, BOM Depletion, Cash Rec
               }
               return null;
             },
-            all: async () => ({ results: [] }),
+            all: async () => {
+              if (sql.includes('FROM payments') && sql.includes('tenant_id')) {
+                throw new Error('no such column: payments.tenant_id');
+              }
+              return { results: [] };
+            },
             run: async () => {
               if (sql.includes('INSERT INTO shift_reconciliations')) {
                 reconciliations.push({
@@ -472,7 +482,8 @@ describe('Phase 46 Slice AS3 — Purchasing & Receiving, BOM Depletion, Cash Rec
             },
           }),
         }),
-        batch: async () => [],
+        batch: async (stmts: Array<{ run?: () => Promise<unknown> }>) =>
+          Promise.all(stmts.map((s) => (typeof s?.run === 'function' ? s.run() : Promise.resolve({ meta: { changes: 1 } })))),
       };
 
       // 1. Negative opening_float is rejected

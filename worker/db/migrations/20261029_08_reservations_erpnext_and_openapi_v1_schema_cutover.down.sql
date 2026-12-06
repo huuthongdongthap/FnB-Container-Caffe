@@ -39,6 +39,7 @@ DROP INDEX IF EXISTS idx_customers_erpnext_id;
 DROP INDEX IF EXISTS idx_reservations_date_status;
 DROP INDEX IF EXISTS idx_reservations_cal_booking_uid;
 
+DROP INDEX IF EXISTS idx_promotion_usages_idempotency_uniq;
 ALTER TABLE promotion_usages DROP COLUMN idempotency_key;
 
 ALTER TABLE promotions DROP COLUMN updated_at;
@@ -72,11 +73,33 @@ ALTER TABLE purchase_orders DROP COLUMN received_date;
 ALTER TABLE purchase_orders DROP COLUMN total_amount;
 ALTER TABLE purchase_orders DROP COLUMN expected_date;
 
-ALTER TABLE email_verifications DROP COLUMN verified_at;
-ALTER TABLE email_verifications DROP COLUMN used;
-ALTER TABLE email_verifications DROP COLUMN type;
-ALTER TABLE email_verifications DROP COLUMN token;
-ALTER TABLE email_verifications DROP COLUMN user_id;
+DROP INDEX IF EXISTS idx_email_verifications_tenant_email;
+-- SQLite cannot drop a column that participates in a PRIMARY KEY (tenant_id, email, type),
+-- so rebuild email_verifications to the pre-20261029_08 base columns.
+DROP TABLE IF EXISTS _rb_email_verifications;
+CREATE TABLE IF NOT EXISTS _rb_email_verifications (
+  id TEXT,
+  email TEXT PRIMARY KEY,
+  code TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+INSERT INTO _rb_email_verifications (id, email, code, expires_at, created_at)
+SELECT
+  id,
+  CASE WHEN ROW_NUMBER() OVER (PARTITION BY email ORDER BY created_at DESC, id) = 1
+    THEN email
+    ELSE email || '__' || ROW_NUMBER() OVER (PARTITION BY email ORDER BY created_at DESC, id)
+  END,
+  code,
+  expires_at,
+  created_at
+FROM email_verifications;
+DROP TABLE IF EXISTS email_verifications;
+ALTER TABLE _rb_email_verifications RENAME TO email_verifications;
+CREATE INDEX IF NOT EXISTS idx_email_verifications_id ON email_verifications(id);
+CREATE INDEX IF NOT EXISTS idx_email_verifications_email ON email_verifications(email);
+CREATE INDEX IF NOT EXISTS idx_email_verifications_code ON email_verifications(email, code);
 
 ALTER TABLE users DROP COLUMN hire_date;
 ALTER TABLE users DROP COLUMN avatar_url;
@@ -92,6 +115,7 @@ ALTER TABLE customers DROP COLUMN erpnext_id;
 ALTER TABLE customers DROP COLUMN tax_id;
 
 ALTER TABLE reservations DROP COLUMN special_requests;
+DROP INDEX IF EXISTS idx_reservations_active_v1_slot;
 ALTER TABLE reservations DROP COLUMN reservation_time;
 ALTER TABLE reservations DROP COLUMN customer_email;
 ALTER TABLE reservations DROP COLUMN cal_booking_uid;

@@ -14,7 +14,7 @@ import {
   revokeStaffDevice,
   listStaffDevices,
 } from '@aura/domain-staff';
-import { getKdsMobile, updateKdsStatus } from '@aura/domain-kitchen';
+import { getKdsMobile, updateKdsStatus, markKdsOrderItemReady } from '@aura/domain-kitchen';
 import { getTablesMobile, updateTableStatus } from './tables-mobile';
 import { getOrdersMobile, createOrderMobile, getOrderDetail } from './orders-mobile';
 import { sopMobileRouter } from './sop-mobile';
@@ -24,7 +24,7 @@ import type { Env } from '../types/env';
 export const staffMobileRouter = new Hono<{ Bindings: Env }>();
 
 // ── Public: device login + token refresh + me ──
-const ALL_STAFF_ROLES = ['owner', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'kitchen', 'barista', 'chef', 'admin', 'shipper'];
+const ALL_STAFF_ROLES = ['owner', 'manager', 'supervisor', 'staff', 'waiter', 'phuc_vu', 'cashier', 'kitchen', 'barista', 'chef', 'bep', 'admin', 'shipper', 'rider'];
 
 const enforceMobileTenantScope = async (c: any, next: () => Promise<void>) => {
   const candidates = [
@@ -62,8 +62,10 @@ const enforceMobileTenantScope = async (c: any, next: () => Promise<void>) => {
   await next();
 };
 
+import { loginRateLimit } from '../middleware/rate-limit-login';
+
 const mobilePublic = new Hono<{ Bindings: Env }>();
-mobilePublic.post('/login', enforceMobileTenantScope, staffMobileLogin);
+mobilePublic.post('/login', loginRateLimit(), enforceMobileTenantScope, staffMobileLogin);
 mobilePublic.post('/refresh', enforceMobileTenantScope, staffTokenRefresh);
 mobilePublic.get('/me', requireStaff(ALL_STAFF_ROLES), enforceMobileTenantScope, (c) => getCurrentUser(c.req.raw, c.env));
 staffMobileRouter.route('/', mobilePublic);
@@ -84,6 +86,7 @@ const mobileKds = new Hono<{ Bindings: Env }>();
 mobileKds.use('*', requireStaff(ALL_STAFF_ROLES), enforceMobileTenantScope);
 mobileKds.get('/orders', getKdsMobile);
 mobileKds.patch('/orders/:id/status', updateKdsStatus);
+mobileKds.post('/orders/:id/ready', markKdsOrderItemReady);
 staffMobileRouter.route('/kds', mobileKds);
 
 // ── Protected: Notifications (mobile PWA) ──

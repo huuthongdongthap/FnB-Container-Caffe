@@ -85,12 +85,19 @@ interface InventoryRow {
   tenant_id?: string | null;
 }
 
+function toSqliteUtcTimestamp(date: Date): string {
+  return date.toISOString().slice(0, 19).replace('T', ' ');
+}
+
 async function queryTenantDepletions(
   db: import('@cloudflare/workers-types').D1Database,
   startDate: string,
   tenantId: string,
   allowedItemIds?: Set<string>
 ): Promise<{ item_id: string; total_depleted: number }[]> {
+  const normalizedStart = startDate.includes('T')
+    ? startDate.slice(0, 19).replace('T', ' ')
+    : startDate;
   const filterRows = (rows: { item_id: string; total_depleted: number; tenant_id?: string | null }[]) =>
     (rows || []).filter((r) => {
       if (!matchesTenantRow(r as unknown as Record<string, unknown>, tenantId)) return false;
@@ -103,43 +110,71 @@ async function queryTenantDepletions(
     });
 
   const queryStockMovementDepletions = async () => {
+    const netSumExpr = `MAX(0, SUM(CASE
+      WHEN sm.type IN ('release', 'restore', 'reversal', 'cancel_restore', 'return')
+        OR (sm.type = 'adjustment' AND sm.quantity > 0 AND sm.reference_type = 'order')
+      THEN -ABS(sm.quantity)
+      ELSE ABS(sm.quantity)
+    END))`;
+    const typeFilterExpr = `(
+      sm.type IN ('out', 'consumption', 'sale', 'usage', 'deduction', 'order_deduction', 'order_consumption', 'reserve', 'release', 'restore', 'reversal', 'cancel_restore', 'return')
+      OR (sm.type = 'waste' AND COALESCE(sm.reference_type, '') != 'order')
+      OR (sm.type = 'adjustment' AND (sm.quantity < 0 OR (sm.quantity > 0 AND sm.reference_type = 'order')))
+    )`;
     try {
       const res = await db.prepare(`
-        SELECT ingredient_id as item_id,
-               MAX(0, SUM(CASE WHEN type IN ('release', 'restore', 'reversal', 'cancel_restore') THEN -ABS(quantity) ELSE ABS(quantity) END)) as total_depleted,
-               tenant_id
-        FROM stock_movements
-        WHERE created_at >= ? AND (type IN ('out', 'consumption', 'sale', 'waste', 'usage', 'deduction', 'order_deduction', 'order_consumption', 'reserve', 'release', 'restore', 'reversal', 'cancel_restore') OR (type = 'adjustment' AND quantity < 0))
-          AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)
-        GROUP BY ingredient_id, tenant_id
-      `).bind(startDate, tenantId, tenantId).all<{ item_id: string; total_depleted: number; tenant_id?: string | null }>();
+        SELECT sm.ingredient_id as item_id,
+               ${netSumExpr} as total_depleted,
+               sm.tenant_id
+        FROM stock_movements sm
+        WHERE replace(substr(sm.created_at, 1, 19), 'T', ' ') >= ?
+          AND ${typeFilterExpr}
+          AND (? = '*' OR COALESCE(NULLIF(TRIM(sm.tenant_id), ''), 'default') = ?)
+        GROUP BY sm.ingredient_id, sm.tenant_id
+      `).bind(normalizedStart, tenantId, tenantId).all<{ item_id: string; total_depleted: number; tenant_id?: string | null }>();
       return filterRows(res.results || []);
     } catch {
       try {
         const res = await db.prepare(`
-          SELECT ingredient_id as item_id,
-                 MAX(0, SUM(CASE WHEN type IN ('release', 'restore', 'reversal', 'cancel_restore') THEN -ABS(quantity) ELSE ABS(quantity) END)) as total_depleted,
-                 tenant_id
-          FROM stock_movements
-          WHERE created_at >= ? AND (type IN ('out', 'consumption', 'sale', 'waste', 'usage', 'deduction', 'order_deduction', 'order_consumption', 'reserve', 'release', 'restore', 'reversal', 'cancel_restore') OR (type = 'adjustment' AND quantity < 0))
-          GROUP BY ingredient_id, tenant_id
-        `).bind(startDate).all<{ item_id: string; total_depleted: number; tenant_id?: string | null }>();
+          SELECT sm.ingredient_id as item_id,
+                 ${netSumExpr} as total_depleted,
+                 sm.tenant_id
+          FROM stock_movements sm
+          WHERE replace(substr(sm.created_at, 1, 19), 'T', ' ') >= ?
+            AND ${typeFilterExpr}
+            AND (? = '*' OR COALESCE(NULLIF(TRIM(sm.tenant_id), ''), 'default') = ?)
+          GROUP BY sm.ingredient_id, sm.tenant_id
+        `).bind(normalizedStart, tenantId, tenantId).all<{ item_id: string; total_depleted: number; tenant_id?: string | null }>();
         return filterRows(res.results || []);
       } catch {
-        if (tenantId !== 'default' && tenantId !== '*') {
-          return [];
-        }
         try {
           const res = await db.prepare(`
-            SELECT ingredient_id as item_id,
-                   MAX(0, SUM(CASE WHEN type IN ('release', 'restore', 'reversal', 'cancel_restore') THEN -ABS(quantity) ELSE ABS(quantity) END)) as total_depleted
-            FROM stock_movements
-            WHERE created_at >= ? AND (type IN ('out', 'consumption', 'sale', 'waste', 'usage', 'deduction', 'order_deduction', 'order_consumption', 'reserve', 'release', 'restore', 'reversal', 'cancel_restore') OR (type = 'adjustment' AND quantity < 0))
-            GROUP BY ingredient_id
-          `).bind(startDate).all<{ item_id: string; total_depleted: number; tenant_id?: string | null }>();
+            SELECT sm.ingredient_id as item_id,
+                   ${netSumExpr} as total_depleted,
+                   sm.tenant_id
+            FROM stock_movements sm
+            WHERE replace(substr(sm.created_at, 1, 19), 'T', ' ') >= ?
+              AND ${typeFilterExpr}
+            GROUP BY sm.ingredient_id, sm.tenant_id
+          `).bind(normalizedStart).all<{ item_id: string; total_depleted: number; tenant_id?: string | null }>();
           return filterRows(res.results || []);
         } catch {
-          return [];
+          if (tenantId !== 'default' && tenantId !== '*') {
+            return [];
+          }
+          try {
+            const res = await db.prepare(`
+              SELECT sm.ingredient_id as item_id,
+                     ${netSumExpr} as total_depleted
+              FROM stock_movements sm
+              WHERE replace(substr(sm.created_at, 1, 19), 'T', ' ') >= ?
+                AND ${typeFilterExpr}
+              GROUP BY sm.ingredient_id
+            `).bind(normalizedStart).all<{ item_id: string; total_depleted: number; tenant_id?: string | null }>();
+            return filterRows(res.results || []);
+          } catch {
+            return [];
+          }
         }
       }
     }
@@ -229,50 +264,75 @@ async function queryTenantInventoryItems(
   const unitCol = includeUnit ? ', unit' : '';
   let items: InventoryRow[] = [];
   let hasTenantCol = true;
+  let needsIngredientsFallback = false;
+
   try {
     const res = await db.prepare(`
       SELECT id, sku, name, current_stock, min_stock, max_stock${unitCol}, tenant_id
-      FROM inventory_items
-      WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND active = 1
+      FROM (
+        SELECT id, sku, name, current_stock, min_stock, max_stock${unitCol}, tenant_id
+        FROM inventory_items
+        WHERE (?1 = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?2) AND active = 1
+        UNION ALL
+        SELECT id, COALESCE(sku, id) AS sku, name, current_stock, min_stock, max_stock${unitCol}, tenant_id
+        FROM ingredients
+        WHERE (?1 = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?2) AND is_active = 1
+          AND NOT EXISTS (
+            SELECT 1 FROM inventory_items ii
+            WHERE (ii.id = ingredients.id OR (ii.sku IS NOT NULL AND ingredients.sku IS NOT NULL AND ii.sku = ingredients.sku))
+              AND (?1 = '*' OR COALESCE(NULLIF(TRIM(ii.tenant_id), ''), 'default') = ?2) AND ii.active = 1
+          )
+      )
       ORDER BY sku ASC
     `).bind(tenantId, tenantId).all<InventoryRow>();
     items = (res.results || []).filter((r) => matchesTenantRow(r as unknown as Record<string, unknown>, tenantId));
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/no such column:\s*tenant_id/i.test(msg)) {
-      hasTenantCol = false;
-    } else if (/no such column:\s*max_stock/i.test(msg)) {
-      try {
-        const res = await db.prepare(`
-          SELECT id, sku, name, current_stock, min_stock${unitCol}, tenant_id
-          FROM inventory_items
-          WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND active = 1
-          ORDER BY sku ASC
-        `).bind(tenantId, tenantId).all<InventoryRow>();
-        items = (res.results || []).filter((r) => matchesTenantRow(r as unknown as Record<string, unknown>, tenantId));
-      } catch {
+  } catch {
+    needsIngredientsFallback = true;
+    try {
+      const res = await db.prepare(`
+        SELECT id, sku, name, current_stock, min_stock, max_stock${unitCol}, tenant_id
+        FROM inventory_items
+        WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND active = 1
+        ORDER BY sku ASC
+      `).bind(tenantId, tenantId).all<InventoryRow>();
+      items = (res.results || []).filter((r) => matchesTenantRow(r as unknown as Record<string, unknown>, tenantId));
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/no such column:\s*tenant_id/i.test(msg)) {
         hasTenantCol = false;
-      }
-    } else {
-      try {
-        const res = await db.prepare(`
-          SELECT id, COALESCE(sku, id) AS sku, name, current_stock, min_stock, max_stock${unitCol}, tenant_id
-          FROM inventory_items
-          WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND COALESCE(active, is_active, 1) = 1
-          ORDER BY COALESCE(sku, id) ASC
-        `).bind(tenantId, tenantId).all<InventoryRow>();
-        items = (res.results || []).filter((r) => matchesTenantRow(r as unknown as Record<string, unknown>, tenantId));
-      } catch {
+      } else if (/no such column:\s*max_stock/i.test(msg)) {
         try {
           const res = await db.prepare(`
-            SELECT id, COALESCE(sku, id) AS sku, name, current_stock, min_stock${unitCol}, tenant_id
+            SELECT id, sku, name, current_stock, min_stock${unitCol}, tenant_id
+            FROM inventory_items
+            WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND active = 1
+            ORDER BY sku ASC
+          `).bind(tenantId, tenantId).all<InventoryRow>();
+          items = (res.results || []).filter((r) => matchesTenantRow(r as unknown as Record<string, unknown>, tenantId));
+        } catch {
+          hasTenantCol = false;
+        }
+      } else {
+        try {
+          const res = await db.prepare(`
+            SELECT id, COALESCE(sku, id) AS sku, name, current_stock, min_stock, max_stock${unitCol}, tenant_id
             FROM inventory_items
             WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND COALESCE(active, is_active, 1) = 1
             ORDER BY COALESCE(sku, id) ASC
           `).bind(tenantId, tenantId).all<InventoryRow>();
           items = (res.results || []).filter((r) => matchesTenantRow(r as unknown as Record<string, unknown>, tenantId));
         } catch {
-          hasTenantCol = false;
+          try {
+            const res = await db.prepare(`
+              SELECT id, COALESCE(sku, id) AS sku, name, current_stock, min_stock${unitCol}, tenant_id
+              FROM inventory_items
+              WHERE (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) AND COALESCE(active, is_active, 1) = 1
+              ORDER BY COALESCE(sku, id) ASC
+            `).bind(tenantId, tenantId).all<InventoryRow>();
+            items = (res.results || []).filter((r) => matchesTenantRow(r as unknown as Record<string, unknown>, tenantId));
+          } catch {
+            hasTenantCol = false;
+          }
         }
       }
     }
@@ -402,7 +462,7 @@ inventoryForecastingRouter.get('/run-rate', async (c) => {
     return c.json({ success: true, data: [] });
   }
 
-  const startDate = new Date(Date.now() - days * 86400000).toISOString();
+  const startDate = toSqliteUtcTimestamp(new Date(Date.now() - days * 86400000));
   const allowedItemIds = new Set(items.map((it) => it.id));
 
   // Query transaction depletion per item (with tenant scoping + fallback across schema variants)
@@ -502,7 +562,7 @@ inventoryForecastingRouter.post('/snapshot', requireAuth([...FORECASTING_SNAPSHO
     return c.json({ success: true, message: 'No items to snapshot', count: 0 });
   }
 
-  const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString();
+  const sevenDaysAgo = toSqliteUtcTimestamp(new Date(Date.now() - 7 * 86400000));
   const allowedItemIds = new Set(items.map((it) => it.id));
   const depletions = await queryTenantDepletions(db, sevenDaysAgo, tenantId, allowedItemIds);
   const depMap = buildDepletionMap(depletions);

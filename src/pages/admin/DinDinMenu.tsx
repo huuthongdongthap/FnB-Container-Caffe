@@ -3,14 +3,19 @@
 import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { HelmetHead } from '@/components/seo/HelmetHead';
+import { useAuthStore } from '@/hooks/stores/use-auth-store';
 import { EMPTY_ITEM } from './DinDinMenu-constants';
 import { useDinDinMenu } from './DinDinMenu-hooks';
 import { DinDinLoading } from './DinDinMenu-loading';
 import { DinDinSectionList } from './DinDinMenu-section-list';
 import { DinDinItemForm } from './DinDinMenu-item-form';
 
+const DINDIN_CONFIG_SAVE_ROLES = ['owner', 'admin', 'manager', 'supervisor'];
+
 export default function DinDinMenu() {
   const { t } = useTranslation('admin');
+  const userRole = useAuthStore((state) => state.user?.role);
+  const canSaveConfig = !userRole || DINDIN_CONFIG_SAVE_ROLES.includes(userRole);
   const {
     config, loading, error, success, saving,
     editingSection, editingItem, newItem, sectionName, d08Warning,
@@ -75,15 +80,23 @@ export default function DinDinMenu() {
         )}
 
         {config.sections.length > 0 && (
-          <div className="pt-2">
-            <button
-              type="button"
-              onClick={() => persistConfig(config)}
-              disabled={saving}
-              className="rounded-full px-6 py-3 text-sm font-semibold bg-[var(--aura-chrome-mid)] text-white active:scale-95 transition-transform disabled:opacity-50"
-            >
-              {saving ? t('saving', { defaultValue: 'Đang lưu...' }) : t('save', { defaultValue: 'Lưu menu' })}
-            </button>
+          <div className="pt-2 space-y-2">
+            {canSaveConfig ? (
+              <button
+                type="button"
+                onClick={() => persistConfig(config)}
+                disabled={saving}
+                className="rounded-full px-6 py-3 text-sm font-semibold bg-[var(--aura-chrome-mid)] text-white active:scale-95 transition-transform disabled:opacity-50"
+              >
+                {saving ? t('saving', { defaultValue: 'Đang lưu...' }) : t('save', { defaultValue: 'Lưu menu' })}
+              </button>
+            ) : (
+              <p className="text-xs text-[var(--aura-text-secondary)]" role="status">
+                {t('dindin.saveRestricted', {
+                  defaultValue: 'Chỉ quản lý (Owner, Admin, Manager, Supervisor) mới có quyền lưu cấu hình menu.',
+                })}
+              </p>
+            )}
           </div>
         )}
       </div>

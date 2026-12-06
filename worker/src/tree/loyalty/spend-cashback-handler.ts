@@ -4,7 +4,6 @@
  */
 import type { Context } from 'hono';
 import { spendCashbackSchema } from '../../lib/validators';
-import { resolvePilotStore } from '../../lib/pilot-store';
 import type { Env } from '../../types/env';
 import type { Customer, CashbackWallet } from '../../types/models';
 
@@ -30,14 +29,7 @@ export async function handleSpendCashback(c: Context<{ Bindings: Env }>) {
   const custAny = cust as unknown as { tenant_id?: string | null; tenantId?: string | null };
   const custTenantRaw = custAny.tenant_id ?? custAny.tenantId;
   const custTenant = (custTenantRaw && String(custTenantRaw).trim()) || '';
-  let storeTenant = custTenant || 'default';
-  if (c.env?.PILOT_TENANT_ID) {
-    try {
-      storeTenant = resolvePilotStore(c.env as unknown as Record<string, unknown>);
-    } catch {
-      // keep fallback
-    }
-  }
+  const storeTenant = custTenant || 'default';
   const queryTenant = (
     c.req?.query?.('tenant_id') ||
     c.req?.query?.('tenantId') ||
@@ -96,21 +88,17 @@ export async function handleSpendCashback(c: Context<{ Bindings: Env }>) {
   if (!order) {
     return c.json({ success: false, error: 'Order not found' }, 404);
   }
-  const orderStatus = order.status ? String(order.status).trim().toLowerCase() : '';
-  const paymentStatus = order.payment_status ? String(order.payment_status).trim().toLowerCase() : '';
+  const ALLOWED_SPEND_ORDER_STATUSES = new Set(['pending', 'confirmed', 'preparing']);
+  const orderStatus = order.status ? String(order.status).trim().toLowerCase() : 'pending';
+  const paymentStatus = order.payment_status ? String(order.payment_status).trim().toLowerCase() : 'unpaid';
   if (
-    orderStatus === 'cancelled' ||
-    orderStatus === 'canceled' ||
-    orderStatus === 'rejected' ||
-    orderStatus === 'failed' ||
-    orderStatus === 'expired' ||
-    orderStatus === 'refunded' ||
-    orderStatus === 'completed' ||
+    !ALLOWED_SPEND_ORDER_STATUSES.has(orderStatus) ||
     paymentStatus === 'refunded' ||
     paymentStatus === 'failed' ||
     paymentStatus === 'cancelled' ||
     paymentStatus === 'canceled' ||
-    paymentStatus === 'paid'
+    paymentStatus === 'paid' ||
+    paymentStatus === 'completed'
   ) {
     return c.json({ success: false, error: 'Order is not eligible for cashback spend' }, 400);
   }
@@ -183,113 +171,257 @@ export async function handleSpendCashback(c: Context<{ Bindings: Env }>) {
   }
 
   const now = new Date().toISOString();
-  let updateResult;
-  try {
-    updateResult = await db.prepare(
-      "UPDATE cashback_wallets SET balance = balance - ?, total_spent = total_spent + ?, updated_at = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND balance >= ?"
-    ).bind(amount, amount, now, cust.id, storeTenant, amount).run();
-  } catch (walletUpdateErr) {
-    if (storeTenant !== 'default') {
-      throw walletUpdateErr;
+  const txId = makeCashbackTxId();
+  const walletId = wallet.id ?? `wal_${cust.id}`;
+
+  const getChanges = (res: { meta?: { changes?: number }; changes?: number } | undefined): number =>
+    res?.meta?.changes ?? (res as unknown as { changes?: number } | undefined)?.changes ?? 0;
+
+  const getCols = async (table: string): Promise<Set<string> | null> => {
+    try {
+      const stmt = db.prepare(`PRAGMA table_info(${table})`);
+      if (typeof stmt.all !== 'function') return null;
+      const res = await stmt.all<{ name: string }>();
+      return new Set((res.results ?? []).map(c => c.name));
+    } catch {
+      return null;
     }
-    updateResult = await db.prepare(
-      'UPDATE cashback_wallets SET balance = balance - ?, total_spent = total_spent + ?, updated_at = ? WHERE customer_id = ? AND balance >= ?'
-    ).bind(amount, amount, now, cust.id, amount).run();
+  };
+  const [orderCols, custCols] = await Promise.all([getCols('orders'), getCols('customers')]);
+  const isMockSchema = !orderCols || orderCols.size === 0;
+  const orderHasTotalAmount = isMockSchema || orderCols.has('total_amount');
+  const orderHasDiscount = isMockSchema || orderCols.has('discount');
+  const custHasCashbackBal = !isMockSchema && Boolean(custCols && custCols.has('cashback_balance'));
+
+  const orderSetParts = ['cashback_used = ?'];
+  const orderSetBinds: unknown[] = [amount];
+  if (orderHasDiscount) {
+    orderSetParts.push('discount = COALESCE(discount, 0) + ?');
+    orderSetBinds.push(amount);
+  }
+  if (orderHasTotalAmount) {
+    orderSetParts.push(
+      'total = MAX(0, COALESCE(total, total_amount, 0) - ?)',
+      'total_amount = MAX(0, COALESCE(total, total_amount, 0) - ?)',
+    );
+    orderSetBinds.push(amount, amount);
+  } else {
+    orderSetParts.push('total = MAX(0, COALESCE(total, 0) - ?)');
+    orderSetBinds.push(amount);
   }
 
-  if ((updateResult.meta?.changes ?? (updateResult as unknown as { changes?: number }).changes) === 0) {
-    return c.json({ success: false, error: 'So du khong du (race condition)', balance: wallet.balance }, 400);
+  const orderUpdateStmt = db.prepare(
+    `UPDATE orders
+       SET ${orderSetParts.join(',\n           ')}
+     WHERE id = ?
+       AND COALESCE(cashback_used, 0) = 0
+       AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+       AND LOWER(COALESCE(status, 'pending')) IN ('pending', 'confirmed', 'preparing')
+       AND LOWER(COALESCE(payment_status, 'unpaid')) NOT IN ('paid', 'completed', 'refunded', 'cancelled', 'canceled', 'failed')
+       AND EXISTS (
+         SELECT 1 FROM cashback_wallets
+         WHERE customer_id = ?
+           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+           AND balance >= ?
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM cashback_transactions
+         WHERE order_id = ?
+           AND type = 'spend'
+           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+       )`
+  ).bind(
+    ...orderSetBinds,
+    order_id,
+    storeTenant,
+    cust.id,
+    storeTenant,
+    amount,
+    order_id,
+    storeTenant,
+  );
+
+  const walletUpdateStmt = db.prepare(
+    `UPDATE cashback_wallets SET balance = balance - ?, total_spent = total_spent + ?, updated_at = ?
+     WHERE customer_id = ?
+       AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+       AND balance >= ?
+       AND EXISTS (
+         SELECT 1 FROM orders
+         WHERE id = ?
+           AND COALESCE(cashback_used, 0) = ?
+           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM cashback_transactions
+         WHERE order_id = ?
+           AND type = 'spend'
+           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+       )`
+  ).bind(
+    amount,
+    amount,
+    now,
+    cust.id,
+    storeTenant,
+    amount,
+    order_id,
+    amount,
+    storeTenant,
+    order_id,
+    storeTenant,
+  );
+
+  const txInsertStmt = db.prepare(
+    `INSERT INTO cashback_transactions (id, wallet_id, customer_id, order_id, type, amount, balance_after, tenant_id, created_at)
+     SELECT ?, ?, ?, ?, 'spend', ?, balance, ?, ?
+     FROM cashback_wallets
+     WHERE customer_id = ?
+       AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+       AND EXISTS (
+         SELECT 1 FROM orders
+         WHERE id = ?
+           AND COALESCE(cashback_used, 0) = ?
+           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+       )
+       AND NOT EXISTS (
+         SELECT 1 FROM cashback_transactions
+         WHERE order_id = ?
+           AND type = 'spend'
+           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+       )`
+  ).bind(
+    txId,
+    walletId,
+    cust.id,
+    order_id,
+    amount,
+    storeTenant,
+    now,
+    cust.id,
+    storeTenant,
+    order_id,
+    amount,
+    storeTenant,
+    order_id,
+    storeTenant,
+  );
+
+  const stmts: D1PreparedStatement[] = [
+    orderUpdateStmt,
+    walletUpdateStmt,
+    txInsertStmt,
+  ];
+  if (custHasCashbackBal) {
+    stmts.push(
+      db.prepare(
+        `UPDATE customers
+           SET cashback_balance = (
+             SELECT balance FROM cashback_wallets
+             WHERE customer_id = ?
+               AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+             LIMIT 1
+           )
+         WHERE id = ?
+           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+           AND EXISTS (
+             SELECT 1 FROM cashback_transactions WHERE id = ?
+           )`
+      ).bind(cust.id, storeTenant, cust.id, storeTenant, txId),
+    );
   }
 
-  const refundWalletOnOrderConflict = async () => {
-    await db.prepare(
-      "UPDATE cashback_wallets SET balance = balance + ?, total_spent = MAX(0, total_spent - ?), updated_at = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-    ).bind(amount, amount, now, cust.id, storeTenant).run().catch(async () => {
-      if (storeTenant === 'default') {
-        await db.prepare(
-          'UPDATE cashback_wallets SET balance = balance + ?, total_spent = MAX(0, total_spent - ?), updated_at = ? WHERE customer_id = ?'
-        ).bind(amount, amount, now, cust.id).run().catch(() => {});
-      }
-    });
+  const buildOrderRollbackSql = () => {
+    const parts = ['cashback_used = 0'];
+    const binds: unknown[] = [];
+    if (orderHasDiscount) {
+      parts.push('discount = MAX(0, COALESCE(discount, 0) - ?)');
+      binds.push(amount);
+    }
+    if (orderHasTotalAmount) {
+      parts.push(
+        'total = COALESCE(total, 0) + ?',
+        'total_amount = COALESCE(total_amount, COALESCE(total, 0)) + ?',
+      );
+      binds.push(amount, amount);
+    } else {
+      parts.push('total = COALESCE(total, 0) + ?');
+      binds.push(amount);
+    }
+    binds.push(order_id, amount, storeTenant);
+    return {
+      sql: `UPDATE orders SET ${parts.join(', ')} WHERE id = ? AND COALESCE(cashback_used, 0) = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`,
+      binds,
+    };
   };
 
-  try {
-    let orderUpdateRes: { meta?: { changes?: number }; changes?: number } | undefined;
-    try {
-      orderUpdateRes = await db.prepare(
-        "UPDATE orders SET cashback_used = ?, discount = COALESCE(discount, 0) + ?, total = MAX(0, COALESCE(total, total_amount, 0) - ?) WHERE id = ? AND COALESCE(cashback_used, 0) = 0 AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND COALESCE(status, 'pending') NOT IN ('cancelled', 'completed') AND COALESCE(payment_status, 'unpaid') NOT IN ('paid', 'completed', 'refunded')"
-      ).bind(amount, amount, amount, order_id, storeTenant).run();
-    } catch {
-      try {
-        orderUpdateRes = await db.prepare(
-          "UPDATE orders SET cashback_used = ?, discount = COALESCE(discount, 0) + ?, total = MAX(0, total - ?) WHERE id = ? AND COALESCE(cashback_used, 0) = 0 AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND COALESCE(status, 'pending') NOT IN ('cancelled', 'completed') AND COALESCE(payment_status, 'unpaid') NOT IN ('paid', 'completed', 'refunded')"
-        ).bind(amount, amount, amount, order_id, storeTenant).run();
-      } catch (scopedOrdErr) {
-        if (storeTenant !== 'default') {
-          throw scopedOrdErr;
-        }
-        try {
-          orderUpdateRes = await db.prepare(
-            "UPDATE orders SET cashback_used = ?, discount = COALESCE(discount, 0) + ?, total = MAX(0, total - ?) WHERE id = ? AND COALESCE(cashback_used, 0) = 0 AND COALESCE(status, 'pending') NOT IN ('cancelled', 'completed') AND COALESCE(payment_status, 'unpaid') NOT IN ('paid', 'completed', 'refunded')"
-          ).bind(amount, amount, amount, order_id).run();
-        } catch {
-          try {
-            orderUpdateRes = await db.prepare(
-              "UPDATE orders SET cashback_used = ?, total = MAX(0, total - ?) WHERE id = ? AND COALESCE(cashback_used, 0) = 0 AND COALESCE(status, 'pending') NOT IN ('cancelled', 'completed') AND COALESCE(payment_status, 'unpaid') NOT IN ('paid', 'completed', 'refunded')"
-            ).bind(amount, amount, order_id).run();
-          } catch {
-            orderUpdateRes = await db.prepare(
-              'UPDATE orders SET cashback_used = ? WHERE id = ? AND COALESCE(cashback_used, 0) = 0'
-            ).bind(amount, order_id).run();
-          }
-        }
-      }
-    }
-    const orderChanges = orderUpdateRes?.meta?.changes ?? (orderUpdateRes as unknown as { changes?: number })?.changes ?? 1;
-    if (orderChanges === 0) {
-      await refundWalletOnOrderConflict();
-      return c.json({ success: false, error: 'Ví đã được dùng cho đơn này' }, 409);
-    }
+  const compensateOrderUpdate = async (): Promise<number> => {
+    const { sql, binds } = buildOrderRollbackSql();
+    const res = await db.prepare(sql).bind(...binds).run().catch(() => null);
+    return getChanges(res as { meta?: { changes?: number }; changes?: number } | undefined);
+  };
+
+  const compensateWalletDebit = async (): Promise<void> => {
     await db.prepare(
-      "UPDATE orders SET total_amount = total WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-    ).bind(order_id, storeTenant).run().catch(() => {});
-  } catch {
-    if (storeTenant !== 'default') {
-      await refundWalletOnOrderConflict();
-      return c.json({ success: false, error: 'Ví đã được dùng cho đơn này' }, 409);
-    }
-    let fallbackOrderRes: { meta?: { changes?: number }; changes?: number } | undefined;
+      "UPDATE cashback_wallets SET balance = balance + ?, total_spent = MAX(0, total_spent - ?), updated_at = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+    ).bind(amount, amount, now, cust.id, storeTenant).run().catch(() => {});
+  };
+
+  let orderChanges = 0;
+  let walletChanges = 0;
+  let txChanges = 0;
+  if (typeof db.batch === 'function') {
     try {
-      fallbackOrderRes = await db.prepare(
-        "UPDATE orders SET discount = COALESCE(discount, 0) + ?, total = MAX(0, total - ?) WHERE id = ? AND COALESCE(status, 'pending') NOT IN ('cancelled', 'completed') AND COALESCE(payment_status, 'unpaid') NOT IN ('paid', 'completed', 'refunded')"
-      ).bind(amount, amount, order_id).run();
-    } catch {
-      fallbackOrderRes = await db.prepare('UPDATE orders SET discount = COALESCE(discount, 0) + ? WHERE id = ?').bind(amount, order_id).run().catch(() => undefined);
+      const batchResults = await db.batch(stmts);
+      orderChanges = getChanges(batchResults[0] as { meta?: { changes?: number }; changes?: number } | undefined);
+      walletChanges = getChanges(batchResults[1] as { meta?: { changes?: number }; changes?: number } | undefined);
+      txChanges = getChanges(batchResults[2] as { meta?: { changes?: number }; changes?: number } | undefined);
+    } catch (batchErr) {
+      // On real D1, db.batch() rolls back atomically so cashback_used is already 0 (no-op).
+      // On non-transactional SQLite test wrappers, compensate if order/wallet mutated before ledger insert failed.
+      if ((await compensateOrderUpdate()) > 0) {
+        await compensateWalletDebit();
+      }
+      throw batchErr;
     }
-    const fallbackChanges = fallbackOrderRes ? (fallbackOrderRes.meta?.changes ?? (fallbackOrderRes as unknown as { changes?: number }).changes ?? 1) : 0;
-    if (fallbackChanges === 0) {
-      await refundWalletOnOrderConflict();
-      return c.json({ success: false, error: 'Ví đã được dùng cho đơn này' }, 409);
+  } else {
+    const oRes = await orderUpdateStmt.run();
+    orderChanges = getChanges(oRes as { meta?: { changes?: number }; changes?: number } | undefined);
+    if (orderChanges === 0) {
+      return c.json({ success: false, error: 'Ví đã được dùng cho đơn này hoặc đơn không hợp lệ' }, 409);
+    }
+    const wRes = await walletUpdateStmt.run();
+    walletChanges = getChanges(wRes as { meta?: { changes?: number }; changes?: number } | undefined);
+    if (walletChanges === 0) {
+      // Wallet debit failed: revert the order update so the customer never gets a free discount.
+      await compensateOrderUpdate();
+      return c.json({ success: false, error: 'So du khong du (race condition)', balance: wallet.balance }, 400);
+    }
+    try {
+      const tRes = await txInsertStmt.run();
+      txChanges = getChanges(tRes as { meta?: { changes?: number }; changes?: number } | undefined);
+    } catch (txErr) {
+      await compensateOrderUpdate();
+      await compensateWalletDebit();
+      throw txErr;
+    }
+    if (stmts[3]) {
+      await stmts[3].run().catch(() => {});
     }
   }
-  const txId = makeCashbackTxId();
-  try {
-    await db.prepare(
-      "INSERT INTO cashback_transactions (id, wallet_id, customer_id, order_id, type, amount, balance_after, tenant_id, created_at) VALUES (?, ?, ?, ?, 'spend', ?, ?, ?, ?)"
-    ).bind(txId, wallet.id ?? `wal_${cust.id}`, cust.id, order_id, amount, newBalance, storeTenant, now).run();
-  } catch (txInsertErr) {
-    if (storeTenant !== 'default') {
-      throw txInsertErr;
+
+  if (orderChanges !== 1 || walletChanges !== 1 || txChanges !== 1) {
+    // Compensate any partial commit (e.g. order updated while wallet/ledger matched 0 rows).
+    if (orderChanges > 0) {
+      await compensateOrderUpdate();
     }
-    try {
-      await db.prepare(
-        'INSERT INTO cashback_transactions (id, wallet_id, customer_id, order_id, type, amount, balance_after, created_at) VALUES (?, ?, ?, ?, \'spend\', ?, ?, ?)'
-      ).bind(txId, wallet.id ?? `wal_${cust.id}`, cust.id, order_id, amount, newBalance, now).run();
-    } catch {
-      await db.prepare(
-        'INSERT INTO cashback_transactions (id, customer_id, order_id, type, amount, balance_after, created_at) VALUES (?, ?, ?, \'spend\', ?, ?, ?)'
-      ).bind(txId, cust.id, order_id, amount, newBalance, now).run().catch(() => {});
+    if (walletChanges > 0) {
+      await compensateWalletDebit();
     }
+    if (orderChanges === 0) {
+      return c.json({ success: false, error: 'Ví đã được dùng cho đơn này hoặc đơn không hợp lệ' }, 409);
+    }
+    return c.json({ success: false, error: 'So du khong du (race condition)', balance: wallet.balance }, 400);
   }
   try {
     await db.prepare(

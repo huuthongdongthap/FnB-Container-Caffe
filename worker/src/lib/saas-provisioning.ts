@@ -12,7 +12,7 @@ import { GRACE_DAYS, SAAS_PLANS, TRIAL_DAYS, normalizeSaasPlanId, type SaasPlanI
 import { addDaysIso } from './saas-entitlement';
 import { SAAS_TEMPLATES, isValidTemplateId, type SaasTemplateId } from './saas-templates';
 
-const RESERVED_SLUGS = new Set([
+export const RESERVED_SLUGS = new Set([
   'default',
   'hq',
   'admin',
@@ -415,6 +415,19 @@ export async function provisionSelfServeTenant(
       prod.bom.forEach((bomItem, bIdx) => {
         const ingId = ingredientIdMap.get(bomItem.ingredientKey);
         if (!ingId) return;
+        const bomId = `ri_${slug}_${prod.key}_${bIdx + 1}`;
+        // Ingredient deduction (`deductOrderStock` / `getCanonicalRecipe`) reads
+        // `recipe_items`; the ingredient delete guard also inspects `recipe_ingredients`.
+        // Seeding only one of the two silently disables BOM deduction for the new tenant.
+        statements.push(
+          db
+            .prepare(
+              `INSERT INTO recipe_items (
+                tenant_id, id, recipe_id, ingredient_id, quantity, unit
+              ) VALUES (?, ?, ?, ?, ?, ?)`
+            )
+            .bind(tenantId, bomId, recipeId, ingId, bomItem.quantity, bomItem.unit)
+        );
         statements.push(
           db
             .prepare(
@@ -424,7 +437,7 @@ export async function provisionSelfServeTenant(
             )
             .bind(
               tenantId,
-              `ri_${slug}_${prod.key}_${bIdx + 1}`,
+              bomId,
               recipeId,
               prodId,
               ingId,
@@ -438,6 +451,17 @@ export async function provisionSelfServeTenant(
   });
 
   // 9. Seed Cafe Tables + initial Table QR codes atomically in the same batch
+  let hasTableQrTenantId = true;
+  try {
+    const qrCols = await db.prepare('PRAGMA table_info(table_qr_codes)').all<{ name?: string }>();
+    const rows = qrCols.results ?? [];
+    if (rows.length > 0) {
+      hasTableQrTenantId = rows.some((col) => col.name === 'tenant_id');
+    }
+  } catch {
+    // Keep default true if PRAGMA is unavailable
+  }
+
   template.tables.forEach((tbl, idx) => {
     const tblId = `tbl_${slug}_${tbl.code.toLowerCase()}`;
     const uniqueTableNumber = `${slug}-${tbl.code}`;
@@ -451,15 +475,27 @@ export async function provisionSelfServeTenant(
         )
         .bind(tblId, uniqueTableNumber, tbl.code, tbl.name, tbl.capacity, tbl.zone, idx + 1, tenantId, nowIso, nowIso)
     );
-    statements.push(
-      db
-        .prepare(
-          `INSERT INTO table_qr_codes (
-            table_id, slug, tenant_id, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?)`
-        )
-        .bind(tblId, qrSlug, tenantId, nowIso, nowIso)
-    );
+    if (hasTableQrTenantId) {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO table_qr_codes (
+              table_id, slug, tenant_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?)`
+          )
+          .bind(tblId, qrSlug, tenantId, nowIso, nowIso)
+      );
+    } else {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO table_qr_codes (
+              table_id, slug, created_at, updated_at
+            ) VALUES (?, ?, ?, ?)`
+          )
+          .bind(tblId, qrSlug, nowIso, nowIso)
+      );
+    }
   });
 
   // 10. Seed Default Shifts
@@ -505,6 +541,19 @@ export async function provisionSelfServeTenant(
       );
     }
     throw new ProvisionError(500, 'provisioning_failed', 'Không thể khởi tạo quán lúc này. Vui lòng thử lại sau.');
+  }
+
+  // Brand-new tenants have zero legacy refund history — mark refund ledger ready immediately.
+  try {
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO refund_tenant_readiness (tenant_id, reconciled_at, reconciled_by, evidence)
+         VALUES (?, ?, ?, ?)`
+      )
+      .bind(tenantId, nowIso, ownerId, `new-tenant-provisioning:${tenantId}`)
+      .run();
+  } catch {
+    // Non-fatal in minimal test schemas without refund_tenant_readiness
   }
 
   return {

@@ -4,6 +4,17 @@ import { z } from '@hono/zod-openapi';
  * Common OpenAPI schemas for all routes
  */
 
+// Strict boolean query parameter parser (avoids Boolean("false") === true from z.coerce.boolean())
+export const QueryBooleanSchema = z.preprocess((val) => {
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'string') {
+    const normalized = val.trim().toLowerCase();
+    if (normalized === 'true' || normalized === '1') return true;
+    if (normalized === 'false' || normalized === '0') return false;
+  }
+  return val;
+}, z.boolean());
+
 // Pagination
 export const PaginationQuerySchema = z.object({
   page: z.coerce.number().int().positive().default(1).openapi({
@@ -130,10 +141,13 @@ export const OrderStatusEnum = z.enum([
   'confirmed',
   'preparing',
   'ready',
+  'delivering',
   'served',
   'delivered',
   'completed',
   'cancelled',
+  'failed',
+  'expired',
   'refunded',
 ]).openapi({
   example: 'confirmed',
@@ -208,13 +222,18 @@ export const ProductStatusEnum = z.enum(['active', 'inactive', 'archived', 'out_
 // Staff role enum
 export const StaffRoleEnum = z.enum([
   'owner',
+  'admin',
   'manager',
+  'supervisor',
   'staff',
   'barista',
   'cashier',
   'waiter',
   'kitchen',
-  'admin',
+  'chef',
+  'bep',
+  'shipper',
+  'rider',
 ]).openapi({
   example: 'barista',
   description: 'Staff role',

@@ -28,7 +28,10 @@ export interface BroadcastResult {
   sent_count?: number;
   failed_count?: number;
   total?: number;
+  queued?: number;
+  truncated?: boolean;
   pending?: boolean;
+  idempotent_replay?: boolean;
   channels?: string[];
   skipped?: Record<string, string>;
 }
@@ -52,10 +55,16 @@ export function useSegments(enabled = true) {
  */
 export function useSendBroadcast() {
   return useMutation<BroadcastResult, Error, BroadcastPayload>({
-    mutationFn: (payload: BroadcastPayload) =>
-      apiFetch<BroadcastResult>('/api/broadcast/send', {
+    mutationFn: (payload: BroadcastPayload) => {
+      const headers: Record<string, string> = {};
+      if (payload.idempotency_key?.trim()) {
+        headers['Idempotency-Key'] = payload.idempotency_key.trim();
+      }
+      return apiFetch<BroadcastResult>('/api/broadcast/send', {
         method: 'POST',
+        headers,
         body: JSON.stringify(payload),
-      }),
+      });
+    },
   });
 }

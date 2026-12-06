@@ -7,23 +7,54 @@ export interface AdminStats {
   todayOrders: number;
   avgOrderValue: number;
   activeCustomers: number;
+  revenueChangePercent?: number | null;
 }
 
 export interface AdminOrder {
   id: string;
+  orderNumber?: string;
   customer: string;
+  customerPhone?: string;
+  customerAddress?: string;
+  orderType?: 'dine_in' | 'takeaway' | 'delivery' | string;
+  tableId?: string;
+  tableNumber?: string;
+  tableZone?: string;
+  paymentMethod?: string;
+  paymentStatus?: string;
+  isCod?: number | boolean;
+  isHeldOutOfKds?: boolean;
+  notes?: string;
+  deliveryTime?: string;
+  startedAt?: string;
+  readyAt?: string;
+  servedAt?: string;
+  cancelledAt?: string;
+  cancelledReason?: string;
+  assignedShipperId?: string;
+  shipperName?: string;
+  failureReason?: string;
   items: number;
-  itemsList?: Array<{ name: string; quantity: number }>;
+  itemsList?: Array<{ name: string; quantity: number; price?: number; notes?: string; modifiers?: string[] }>;
+  subtotal?: number;
+  shippingFee?: number;
+  discount?: number;
+  serviceFee?: number;
+  cashbackUsed?: number;
   total: number;
   status: string;
   payment: string;
   createdAt: string;
+  pendingLoyaltyReversal?: boolean;
+  pendingLoyaltyTransferRef?: string;
+  pendingLoyaltyRefundAmount?: number;
 }
 
 export interface AdminCustomer {
   id: string;
   name: string;
   phone: string;
+  email?: string | null;
   totalOrders: number;
   totalSpent: number;
   tier: string;
@@ -132,6 +163,11 @@ export function useAdmin(options: UseAdminOptions = {}): AdminResult {
                 itemCount = 0;
               }
             }
+            const rawPendingAmount = raw?.pendingLoyaltyRefundAmount ?? raw?.pending_loyalty_refund_amount;
+            const parsedPendingAmount =
+              rawPendingAmount !== undefined && rawPendingAmount !== null && rawPendingAmount !== '' && Number.isFinite(Number(rawPendingAmount))
+                ? Number(rawPendingAmount)
+                : undefined;
             return {
               ...raw,
               id: String(raw?.id ?? ''),
@@ -141,6 +177,14 @@ export function useAdmin(options: UseAdminOptions = {}): AdminResult {
               status: String(raw?.status ?? 'pending'),
               payment: String(raw?.payment ?? raw?.payment_method ?? 'cash'),
               createdAt: String(raw?.createdAt ?? raw?.created_at ?? ''),
+              pendingLoyaltyReversal: Boolean(raw?.pendingLoyaltyReversal ?? raw?.pending_loyalty_reversal),
+              pendingLoyaltyTransferRef:
+                typeof raw?.pendingLoyaltyTransferRef === 'string'
+                  ? raw.pendingLoyaltyTransferRef
+                  : typeof raw?.pending_loyalty_transfer_ref === 'string'
+                    ? raw.pending_loyalty_transfer_ref
+                    : undefined,
+              ...(parsedPendingAmount !== undefined ? { pendingLoyaltyRefundAmount: parsedPendingAmount } : {}),
             } as AdminOrder;
           }),
       ),

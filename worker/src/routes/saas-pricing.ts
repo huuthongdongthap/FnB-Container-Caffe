@@ -86,10 +86,11 @@ export async function getPricing(c: Context<{ Bindings: Env }>): Promise<Respons
 
    const allRows = results ?? [];
    const tenantRows = allRows.filter((row) => matchesTenantRow(row, tenantId));
+   const defaultRows = allRows.filter((row) => !row.tenant_id || row.tenant_id === 'default');
    const effectiveRows =
-     tenantRows.length > 0 || tenantId === 'default' || tenantId === '*'
+     tenantRows.length > 0
        ? tenantRows
-       : [];
+       : defaultRows;
    const tiers = effectiveRows.map(mapRow);
    return c.json({ ok: true, data: tiers, lang });
  } catch (err) {

@@ -36,7 +36,7 @@ function base64UrlEncodeBinary(uint8Array: Uint8Array): string {
   return btoa(binaryString).replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
 }
 
-function base64UrlDecode(s: string): string {
+function base64UrlDecodeBytes(s: string): Uint8Array<ArrayBuffer> {
   if (typeof s !== 'string') {
     throw new Error('base64UrlDecode expects string');
   }
@@ -49,7 +49,16 @@ function base64UrlDecode(s: string): string {
   } else if (pad === 1) {
     throw new Error('Invalid base64url: length % 4 == 1');
   }
-  return atob(b64);
+  const binary = atob(b64);
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function base64UrlDecode(s: string): string {
+  return new TextDecoder('utf-8').decode(base64UrlDecodeBytes(s));
 }
 
 export async function generateJWT(
@@ -108,6 +117,19 @@ export async function verifyJWT(
     if (!headerBase64 || !payloadBase64 || !signatureBase64) {
       return null;
     }
+
+    const parsedHeader = JSON.parse(base64UrlDecode(headerBase64));
+    if (!parsedHeader || typeof parsedHeader !== 'object' || Array.isArray(parsedHeader)) {
+      return null;
+    }
+    const header = parsedHeader as { alg?: unknown; typ?: unknown };
+    if (header.alg !== 'HS256') {
+      return null;
+    }
+    if (header.typ !== undefined && header.typ !== 'JWT') {
+      return null;
+    }
+
     const signatureInput = `${headerBase64}.${payloadBase64}`;
 
     const key = await crypto.subtle.importKey(
@@ -118,34 +140,38 @@ export async function verifyJWT(
       ['verify']
     );
 
-    const signature = Uint8Array.from(base64UrlDecode(signatureBase64), c => c.charCodeAt(0));
+    const signature = base64UrlDecodeBytes(signatureBase64);
     const isValid = await crypto.subtle.verify('HMAC', key, signature, encoder.encode(signatureInput));
 
     if (!isValid) {
       return null;
     }
 
-    const payload = JSON.parse(base64UrlDecode(payloadBase64)) as JwtPayload;
+    const parsedPayload = JSON.parse(base64UrlDecode(payloadBase64));
+    if (!parsedPayload || typeof parsedPayload !== 'object' || Array.isArray(parsedPayload)) {
+      return null;
+    }
+    const payload = parsedPayload as JwtPayload;
 
     const now = Date.now() / 1000;
 
-    // exp validation with clock skew
-    if (payload.exp && payload.exp < now - JWT_CLOCK_SKEW_SECONDS) {
+    // exp validation with clock skew (required)
+    if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp) || payload.exp < now - JWT_CLOCK_SKEW_SECONDS) {
       return null;
     }
 
     // nbf validation with clock skew
-    if (payload.nbf && payload.nbf > now + JWT_CLOCK_SKEW_SECONDS) {
+    if (payload.nbf !== undefined && (typeof payload.nbf !== 'number' || !Number.isFinite(payload.nbf) || payload.nbf > now + JWT_CLOCK_SKEW_SECONDS)) {
       return null;
     }
 
-    // aud validation
-    if (options.expectedAudience && payload.aud && payload.aud !== options.expectedAudience) {
+    // aud validation (required when expectedAudience is specified)
+    if (options.expectedAudience && payload.aud !== options.expectedAudience) {
       return null;
     }
 
-    // iss validation
-    if (options.expectedIssuer && payload.iss && payload.iss !== options.expectedIssuer) {
+    // iss validation (required when expectedIssuer is specified)
+    if (options.expectedIssuer && payload.iss !== options.expectedIssuer) {
       return null;
     }
 
@@ -184,12 +210,24 @@ function getExplicitToken(request: Request): string | null {
   return null;
 }
 
-/** Token the browser sent implicitly, from the login session cookie. */
+const COOKIE_TOKEN_PRECEDENCE = [
+  'aura_staff_token',
+  'aura_access_token',
+  'access_token',
+  'token',
+] as const;
+
+/** Token the browser sent implicitly, from any login session cookie in strict precedence order. */
 function getCookieToken(request: Request): string | null {
   const cookie = request.headers.get('Cookie');
   if (!cookie) return null;
-  const match = cookie.match(/(?:^|;\s*)access_token=([^\s;]+)/);
-  return match && match[1] ? match[1] : null;
+  for (const cookieName of COOKIE_TOKEN_PRECEDENCE) {
+    const match = cookie.match(new RegExp(`(?:^|;\\s*)${cookieName}=([^\\s;]+)`));
+    if (match && match[1]) {
+      return match[1];
+    }
+  }
+  return null;
 }
 
 /** True when the only credential on the request is the session cookie. */
@@ -235,15 +273,7 @@ export function timingSafeEqualString(a: string, b: string): boolean {
   return diff === 0;
 }
 
-// ── Password hashing (PBKDF2 + legacy SHA-256) ──
-
-async function legacyHashPassword(password: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const data = encoder.encode(password);
-  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-  return Array.from(new Uint8Array(hashBuffer))
-    .map(b => b.toString(16).padStart(2, '0')).join('');
-}
+// ── Password hashing (PBKDF2 only; unsalted legacy SHA-256 removed) ──
 
 export async function hashPassword(password: string): Promise<string> {
   const enc = new TextEncoder();
@@ -261,22 +291,45 @@ export async function hashPassword(password: string): Promise<string> {
 }
 
 export async function verifyPassword(password: string, stored: string): Promise<boolean> {
-  if (typeof stored !== 'string') {
+  if (typeof password !== 'string' || typeof stored !== 'string') {
     return false;
   }
-  if (stored.startsWith('pbkdf2$')) {
-    const parts = stored.split('$');
-    const iterStr = parts[1];
-    const saltHex = parts[2];
-    const hashHex = parts[3];
-    if (!iterStr || !saltHex || !hashHex) {
-      return false;
-    }
-    const iter = parseInt(iterStr, 10);
-    const saltMatch = saltHex.match(/.{2}/g);
-    if (!saltMatch) {
-      return false;
-    }
+  if (!stored.startsWith('pbkdf2$')) {
+    return false;
+  }
+  const parts = stored.split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2') {
+    return false;
+  }
+  const iterStr = parts[1];
+  const saltHex = parts[2];
+  const hashHex = parts[3];
+  if (!iterStr || !saltHex || !hashHex) {
+    return false;
+  }
+  if (!/^\d+$/.test(iterStr)) {
+    return false;
+  }
+  const iter = Number(iterStr);
+  if (!Number.isSafeInteger(iter) || iter < 1000 || iter > 1_000_000) {
+    return false;
+  }
+  if (
+    saltHex.length < 16 ||
+    saltHex.length > 128 ||
+    saltHex.length % 2 !== 0 ||
+    !/^[0-9a-fA-F]+$/.test(saltHex)
+  ) {
+    return false;
+  }
+  if (!/^[0-9a-fA-F]{64}$/.test(hashHex)) {
+    return false;
+  }
+  const saltMatch = saltHex.match(/.{2}/g);
+  if (!saltMatch) {
+    return false;
+  }
+  try {
     const salt = new Uint8Array(saltMatch.map(h => parseInt(h, 16)));
     const enc = new TextEncoder();
     const keyMat = await crypto.subtle.importKey(
@@ -287,8 +340,8 @@ export async function verifyPassword(password: string, stored: string): Promise<
     );
     const computed = Array.from(new Uint8Array(bits))
       .map(b => b.toString(16).padStart(2, '0')).join('');
-    return timingSafeEqualString(computed, hashHex);
+    return timingSafeEqualString(computed, hashHex.toLowerCase());
+  } catch {
+    return false;
   }
-  const legacy = await legacyHashPassword(password);
-  return timingSafeEqualString(legacy, stored);
 }

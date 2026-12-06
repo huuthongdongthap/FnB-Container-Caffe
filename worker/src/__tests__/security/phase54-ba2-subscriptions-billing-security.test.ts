@@ -63,6 +63,15 @@ function createSqliteD1(sqlite: DatabaseSync): D1Database {
 function createSubSchema(): DatabaseSync {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(`
+    CREATE TABLE users (
+      id TEXT PRIMARY KEY,
+      name TEXT,
+      role TEXT,
+      tenant_id TEXT DEFAULT 'default',
+      is_active INTEGER DEFAULT 1,
+      auth_version INTEGER DEFAULT 1
+    );
+    INSERT INTO users (id, name, role, tenant_id, is_active, auth_version) VALUES ('admin-1', 'Admin', 'admin', 'default', 1, 1);
     CREATE TABLE subscription_plans (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
@@ -254,7 +263,7 @@ describe('Phase 54 Slice BA2: Subscriptions, Billing Cycles, Invoices & MRR Secu
         { method: 'GET' },
         { ...TEST_ENV, AURA_DB: db } as unknown as Env
       );
-      expect(res.status).toBe(403);
+      expect(res.status).toBe(404);
     });
   });
 });

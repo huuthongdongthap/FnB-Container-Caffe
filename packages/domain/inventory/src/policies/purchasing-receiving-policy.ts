@@ -194,7 +194,7 @@ export async function createCanonicalPurchaseOrder(
     await runAtomicBatch(db as unknown as CanonicalD1Database, buildCreateBatch(false));
   }
 
-  return { id: poId, poNumber, supplierId: input.supplierId, status: 'ordered', total: subtotal, items: processedItems };
+  return { id: poId, poNumber, po_number: poNumber, supplierId: input.supplierId, status: 'ordered', total: subtotal, items: processedItems };
 }
 
 export async function receivePurchaseOrder(

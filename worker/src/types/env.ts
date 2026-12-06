@@ -13,6 +13,10 @@ export interface Env {
   // KV Namespace
   AUTH_KV: import('@cloudflare/workers-types').KVNamespace;
 
+  // R2 Media Storage (optional — configure [[r2_buckets]] in wrangler.toml when provisioned)
+  MEDIA_BUCKET?: import('@cloudflare/workers-types').R2Bucket;
+  MEDIA_PUBLIC_BASE_URL?: string;
+
   // Auth
   JWT_SECRET: string;
   JWT_EXPIRY_SECONDS?: string;
@@ -51,6 +55,7 @@ export interface Env {
   MIXPOST_API_URL?: string;
   MIXPOST_API_TOKEN?: string;
   MIXPOST_ACCOUNTS?: string;
+  MIXPOST_TENANT_ACCOUNTS_JSON?: string;
 
   // pretix
   PRETIX_API_URL?: string;
@@ -64,11 +69,15 @@ export interface Env {
   ERPNEXT_API_SECRET?: string;
   ERPNEXT_SYNC_ENABLED?: string;
 
-  // Resend (email)
+  // Email (Resend primary, SendGrid fallback)
   RESEND_API_KEY?: string;
+  SENDGRID_API_KEY?: string;
 
-  // SpeedSMS
+  // SpeedSMS / SMS Webhook
   SPEEDSMS_API_KEY?: string;
+  SPEEDSMS_API_SECRET?: string;
+  SMS_WEBHOOK_URL?: string;
+  SMS_WEBHOOK_SECRET?: string;
 
   // Web Push
   VAPID_PUBLIC_KEY?: string;
@@ -79,6 +88,7 @@ export interface Env {
   ZALO_APP_ID?: string;
   ZALO_APP_SECRET?: string;
   ZALO_ACCESS_TOKEN?: string;
+  ZALO_OA_ACCESS_TOKEN?: string;
   ZALO_REFRESH_TOKEN?: string;
   ZALO_OA_TOKEN?: string;
   ZALO_ZNS_TEMPLATE_GENERAL_PROMOTION?: string;

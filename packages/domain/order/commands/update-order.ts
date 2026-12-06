@@ -7,20 +7,28 @@ import { jsonResponse, errorResponse } from 'worker/src/middleware/cors';
 import { createLogger } from 'worker/src/middleware/logger';
 import { parseJSON } from '../model/helpers';
 import { isTerminal } from '../model/order-state-machine';
-import { transitionOrderStatus, changedRows } from '../policies/order-status-transition';
+import { transitionOrderStatus, changedRows, isVoidStatus } from '../policies/order-status-transition';
 import { releaseTableIfNoActiveOrders } from '../policies/table-occupancy-release';
+import { compensateVoidedOrder } from '../policies/order-rollback';
+import {
+  fanOutOrderBroadcast,
+  normalizeBroadcastTotal,
+  parseBroadcastItems,
+  parseBroadcastTimestamp,
+} from '../policies/order-broadcast';
 import type { ErpnextEnv } from 'worker/src/clients/erpnext-client';
 import type { WorkerEnv } from 'worker/src/clients/erpnext-accounting-client';
 
 const log = createLogger({ route: 'orders' });
-const ORDER_FIELD_STAFF_ROLES = ['owner', 'manager', 'supervisor', 'admin', 'cashier', 'waiter', 'staff'];
+const ORDER_FIELD_STAFF_ROLES = ['owner', 'manager', 'supervisor', 'admin', 'cashier', 'waiter', 'phuc_vu', 'staff', 'shipper', 'rider'];
 
 export async function updateOrder(
   request: Request,
   env: Record<string, unknown>,
   id: string,
   actorRole?: string,
-  tenantId: string = 'default'
+  tenantId: string = 'default',
+  actorId?: string
 ) {
   try {
     const body = await parseJSON(request);
@@ -50,23 +58,44 @@ export async function updateOrder(
     let results: Record<string, unknown>[];
     try {
       const q = await db.prepare(
-        `SELECT id, status, items, total, payment_status, customer_name, customer_phone, table_id, created_at, tenant_id, session_id FROM orders WHERE id = ?${tenantClause}`
+        `SELECT id, status, items, total, order_number, payment_status, payment_method, order_type, assigned_shipper_id, customer_name, customer_phone, customer_address, notes, delivery_time, started_at, ready_at, table_id, created_at, tenant_id, session_id FROM orders WHERE id = ?${tenantClause}`
       ).bind(id, ...tenantBinds).all<Record<string, unknown>>();
       results = q.results ?? [];
     } catch {
       try {
         const q = await db.prepare(
-          `SELECT id, status, items, total, payment_status, customer_name, customer_phone, table_id, created_at, tenant_id FROM orders WHERE id = ?${tenantClause}`
+          `SELECT id, status, items, total, order_number, payment_status, payment_method, order_type, customer_name, customer_phone, customer_address, notes, delivery_time, started_at, ready_at, table_id, created_at, tenant_id, session_id FROM orders WHERE id = ?${tenantClause}`
         ).bind(id, ...tenantBinds).all<Record<string, unknown>>();
         results = q.results ?? [];
-      } catch (selectErr) {
-        if (!/no such column:\s*tenant_id/i.test(String(selectErr)) || (tenantId !== 'default' && tenantId !== '*')) {
-          throw selectErr;
+      } catch {
+        try {
+          const q = await db.prepare(
+            `SELECT id, status, items, total, payment_status, payment_method, order_type, customer_name, customer_phone, customer_address, notes, delivery_time, table_id, created_at, tenant_id, session_id FROM orders WHERE id = ?${tenantClause}`
+          ).bind(id, ...tenantBinds).all<Record<string, unknown>>();
+          results = q.results ?? [];
+        } catch {
+          try {
+            const q = await db.prepare(
+              `SELECT id, status, items, total, payment_status, order_type, customer_name, customer_phone, table_id, created_at, tenant_id FROM orders WHERE id = ?${tenantClause}`
+            ).bind(id, ...tenantBinds).all<Record<string, unknown>>();
+            results = q.results ?? [];
+          } catch {
+            try {
+              const q = await db.prepare(
+                `SELECT id, status, items, total, payment_status, customer_name, customer_phone, table_id, created_at, tenant_id FROM orders WHERE id = ?${tenantClause}`
+              ).bind(id, ...tenantBinds).all<Record<string, unknown>>();
+              results = q.results ?? [];
+            } catch (selectErr) {
+              if (!/no such column:\s*tenant_id/i.test(String(selectErr)) || (tenantId !== 'default' && tenantId !== '*')) {
+                throw selectErr;
+              }
+              const q = await db.prepare(
+                `SELECT id, status, items, total, payment_status, customer_name, customer_phone, table_id, created_at FROM orders WHERE id = ?`
+              ).bind(id).all<Record<string, unknown>>();
+              results = q.results ?? [];
+            }
+          }
         }
-        const q = await db.prepare(
-          `SELECT id, status, items, total, payment_status, customer_name, customer_phone, table_id, created_at FROM orders WHERE id = ?`
-        ).bind(id).all<Record<string, unknown>>();
-        results = q.results ?? [];
       }
     }
 
@@ -75,32 +104,87 @@ export async function updateOrder(
     }
 
     const currentStatus = String(results[0].status ?? '');
-    if ((body.notes !== undefined || body.delivery_time !== undefined) && isTerminal(currentStatus)) {
+    const currentPaymentStatus = String((results[0] as { payment_status?: unknown }).payment_status ?? 'unpaid').trim().toLowerCase();
+    const hasFieldUpdate =
+      body.notes !== undefined ||
+      body.delivery_time !== undefined ||
+      body.payment_method !== undefined ||
+      body.assigned_shipper_id !== undefined ||
+      body.shipper_name !== undefined ||
+      body.failure_reason !== undefined;
+    if (hasFieldUpdate && isTerminal(currentStatus)) {
       return errorResponse('Cannot modify a completed or cancelled order', 400);
     }
     if (
-      (body.notes !== undefined || body.delivery_time !== undefined) &&
+      hasFieldUpdate &&
       actorRole &&
-      !ORDER_FIELD_STAFF_ROLES.includes(actorRole)
+      !ORDER_FIELD_STAFF_ROLES.includes(normalizedRole) &&
+      normalizedRole !== 'super_admin'
     ) {
       return errorResponse('Insufficient permissions to update order fields', 403);
     }
+    const isShipperActor = normalizedRole === 'shipper' || normalizedRole === 'rider';
+    if (isShipperActor && hasFieldUpdate) {
+      const orderType = String((results[0] as { order_type?: unknown }).order_type ?? '').trim().toLowerCase();
+      if (orderType && orderType !== 'delivery') {
+        return errorResponse('Shippers may only update delivery orders', 403);
+      }
+      const orderRow = results[0] as { assigned_shipper_id?: unknown; shipper_id?: unknown };
+      const persistedShipperId = String(orderRow.assigned_shipper_id ?? orderRow.shipper_id ?? '').trim();
+      const cleanActorId = String(actorId ?? '').trim();
+      if (!persistedShipperId || !cleanActorId || persistedShipperId !== cleanActorId) {
+        return errorResponse('Shippers may only update orders assigned to them', 403);
+      }
+      if (body.payment_method !== undefined || body.assigned_shipper_id !== undefined || body.shipper_name !== undefined) {
+        return errorResponse('Shippers cannot modify payment_method or reassign shipper', 403);
+      }
+    }
+    if (
+      ['kitchen', 'barista', 'chef', 'bep'].includes(normalizedRole) &&
+      (body.payment_method !== undefined || body.assigned_shipper_id !== undefined || body.shipper_name !== undefined)
+    ) {
+      return errorResponse('Kitchen roles cannot modify payment_method or shipper assignment', 403);
+    }
+    if (body.payment_method !== undefined) {
+      const allowedMethods = ['payos', 'cod', 'cash', 'vietqr', 'bank_transfer', 'qr'];
+      const nextMethod = String(body.payment_method).trim().toLowerCase();
+      if (!allowedMethods.includes(nextMethod)) {
+        return errorResponse('Invalid payment_method', 400);
+      }
+      if (['paid', 'completed', 'refunded', 'partially_refunded'].includes(currentPaymentStatus)) {
+        return errorResponse('Cannot change payment method on a settled or refunded order', 409);
+      }
+      body.payment_method = nextMethod;
+    }
 
     if (body.status !== undefined) {
-      const canCompensatePaid =
-        String(body.status) === 'cancelled' &&
-        ['owner', 'admin', 'manager', 'supervisor'].includes(normalizedRole);
+      const isManagerVoid = ['owner', 'admin', 'manager', 'supervisor'].includes(normalizedRole);
+      const isDispatchFail =
+        String(body.status).trim().toLowerCase() === 'failed' &&
+        currentStatus === 'delivering' &&
+        typeof body.failure_reason === 'string' &&
+        body.failure_reason.trim().length > 0 &&
+        ['staff', 'cashier', 'waiter', 'phuc_vu'].includes(normalizedRole);
+      const canCompensatePaid = isVoidStatus(body.status) && (isManagerVoid || isDispatchFail);
       const transition = await transitionOrderStatus(db, id, String(body.status), actorRole, {
         tenantId,
+        actorId,
         currentOrder: results[0] as { id: string; status: string; payment_status?: string | null },
         paymentStatus: String((results[0] as { payment_status?: unknown }).payment_status ?? 'unpaid'),
         allowPaidCompensation: canCompensatePaid,
-        fields: { notes: body.notes, delivery_time: body.delivery_time },
+        fields: {
+          notes: body.notes,
+          delivery_time: body.delivery_time,
+          payment_method: body.payment_method,
+          ...(body.assigned_shipper_id !== undefined ? { assigned_shipper_id: body.assigned_shipper_id } : {}),
+          ...(body.shipper_name !== undefined ? { shipper_name: body.shipper_name } : {}),
+          ...(body.failure_reason !== undefined ? { failure_reason: body.failure_reason } : {}),
+        },
       });
       if (!transition.success) return errorResponse(transition.error!, transition.statusCode || 400);
       if (transition.idempotent) return jsonResponse({ success: true, idempotent: true });
     } else {
-      const fields = ['notes', 'delivery_time'].filter(field => body[field] !== undefined);
+      const fields = ['notes', 'delivery_time', 'payment_method', 'assigned_shipper_id', 'shipper_name', 'failure_reason'].filter(field => body[field] !== undefined);
       if (!fields.length) return errorResponse('No valid fields to update', 400);
       const rawLoadedTenant = (results[0] as Record<string, unknown> | undefined)?.tenant_id;
       const loadedOrderTenant =
@@ -113,8 +197,12 @@ export async function updateOrder(
           ? " AND (tenant_id = ? OR tenant_id IS NULL OR tenant_id = '')"
           : ' AND tenant_id = ?';
       const updateTenantBinds = loadedOrderTenant === '*' ? [] : [loadedOrderTenant];
+      const paymentStatusGuard =
+        body.payment_method !== undefined
+          ? " AND LOWER(TRIM(COALESCE(payment_status, ''))) NOT IN ('paid', 'completed', 'refunded', 'partially_refunded')"
+          : '';
       const result = await db.prepare(
-        `UPDATE orders SET ${fields.map(field => `${field} = ?`).join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = ?${updateTenantClause}`,
+        `UPDATE orders SET ${fields.map(field => `${field} = ?`).join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = ?${updateTenantClause}${paymentStatusGuard}`,
       ).bind(...fields.map(field => body[field]), id, results[0].status, ...updateTenantBinds).run();
       if (changedRows(result) < 1) return errorResponse('Order changed concurrently; refresh and retry', 409);
     }
@@ -151,55 +239,47 @@ export async function updateOrder(
     // Mirror create-order.ts: publish post-update state so KDS dashboards
     // and any DO WebSocket subscribers see status or field changes live.
     if (
-      (body.status !== undefined || body.notes !== undefined || body.delivery_time !== undefined) &&
+      (body.status !== undefined ||
+        body.notes !== undefined ||
+        body.delivery_time !== undefined ||
+        body.payment_method !== undefined) &&
       (env as Record<string, unknown>).ORDER_BROADCASTER
     ) {
-      const ns = (env as Record<string, unknown>).ORDER_BROADCASTER as import('@cloudflare/workers-types').DurableObjectNamespace;
       const row = results[0];
       const doTenant = effectiveEventTenant;
-      const doChannel = doTenant !== 'default' ? `${doTenant}:${id}` : id;
-      const stub = ns.get(ns.idFromName(doChannel));
-      let items: unknown = [];
-      if (typeof row.items === 'string') {
-        try {
-          items = JSON.parse(row.items);
-        } catch {
-          items = [];
-        }
-      } else {
-        items = row.items ?? [];
-      }
+      const effectiveMethod = body.payment_method !== undefined
+        ? String(body.payment_method)
+        : row.payment_method !== undefined
+          ? String(row.payment_method)
+          : undefined;
       const eventPayload = {
         orderId: id,
         status: String(body.status ?? currentStatus),
         payment_status: String(row.payment_status ?? 'unpaid'),
-        items,
-        total: Number(row.total ?? 0),
+        ...(effectiveMethod ? { payment_method: effectiveMethod } : {}),
+        items: parseBroadcastItems(row.items),
+        total: normalizeBroadcastTotal(row.total),
         customer_name: String(row.customer_name ?? ''),
         customer_phone: String(row.customer_phone ?? ''),
         table_id: row.table_id ? String(row.table_id) : null,
         ...(body.notes !== undefined ? { notes: body.notes } : row.notes !== undefined ? { notes: row.notes } : {}),
-        ...(body.delivery_time !== undefined ? { delivery_time: body.delivery_time } : {}),
+        ...(body.delivery_time !== undefined
+          ? { delivery_time: body.delivery_time }
+          : row.delivery_time !== undefined
+            ? { delivery_time: row.delivery_time }
+            : {}),
         ...(doTenant !== 'default' ? { tenant_id: doTenant } : {}),
-        createdAt: row.created_at ? new Date(row.created_at as string).getTime() : Date.now(),
+        createdAt: parseBroadcastTimestamp(row.created_at),
         updatedAt: Date.now(),
       };
-      const doTask = (async () => {
-        try {
-          const rpcStub = stub as unknown as { broadcast?: (msg: unknown) => Promise<void>; fetch?: (input: RequestInfo, init?: RequestInit) => Promise<Response> };
-          if (typeof rpcStub.broadcast === 'function') {
-            await rpcStub.broadcast(eventPayload);
-          } else if (typeof rpcStub.fetch === 'function') {
-            await rpcStub.fetch('https://do/broadcast', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(eventPayload),
-            });
-          }
-        } catch (e) {
-          log.warn('DO broadcast error (non-blocking):', { message: (e as Error).message, orderId: id });
-        }
-      })();
+      const doTask = fanOutOrderBroadcast(
+        (env as Record<string, unknown>).ORDER_BROADCASTER,
+        id,
+        doTenant,
+        eventPayload,
+      ).catch((e) => {
+        log.warn('DO broadcast error (non-blocking):', { message: (e as Error).message, orderId: id });
+      });
       const execCtx = env.executionCtx as { waitUntil?: (p: Promise<unknown>) => void } | undefined;
       try {
         if (execCtx?.waitUntil) execCtx.waitUntil(doTask);
@@ -209,7 +289,7 @@ export async function updateOrder(
       }
     }
 
-    if (body.status === 'cancelled') {
+    if (isVoidStatus(body.status)) {
       const rawOrderTenantForCancel = (results[0] as Record<string, unknown> | undefined)?.tenant_id;
       const orderTenantForCancel =
         typeof rawOrderTenantForCancel === 'string' && rawOrderTenantForCancel.trim()
@@ -219,7 +299,14 @@ export async function updateOrder(
       // Restore inventory (idempotent — no-op if no reserves exist; spoils stock if already preparing/ready)
       try {
         const { restoreInventoryForOrder } = await import('@aura/domain-inventory');
-        if (currentStatus === 'preparing' || currentStatus === 'ready' || currentStatus === 'served' || currentStatus === 'completed') {
+        if (
+          currentStatus === 'preparing' ||
+          currentStatus === 'ready' ||
+          currentStatus === 'delivering' ||
+          currentStatus === 'delivered' ||
+          currentStatus === 'served' ||
+          currentStatus === 'completed'
+        ) {
           await restoreInventoryForOrder(env as any, id, orderTenantForCancel, { preCancelStatus: currentStatus });
         } else {
           await restoreInventoryForOrder(env as any, id, orderTenantForCancel);
@@ -229,465 +316,26 @@ export async function updateOrder(
       }
 
       const effectiveCancelTenant = orderTenantForCancel || 'default';
+      const voidReasonText =
+        typeof body.failure_reason === 'string' && body.failure_reason.trim()
+          ? body.failure_reason.trim()
+          : typeof body.reason === 'string' && body.reason.trim()
+            ? body.reason.trim()
+            : 'order_cancelled';
+      // Delegates cash/online payment, loyalty accrual/redemption, cashback, voucher,
+      // referral, promotion_redemptions, and promotion_usages rollback to compensateVoidedOrder.
+      await compensateVoidedOrder({
+        db,
+        env,
+        kv: (env.AUTH_KV as import('@cloudflare/workers-types').KVNamespace | undefined) ?? null,
+        orderId: id,
+        tenantId: effectiveCancelTenant,
+        reason: voidReasonText,
+        preCancelStatus: currentStatus,
+        skipInventoryRestore: true,
+        skipTableRelease: true,
+      }).catch(() => {});
 
-      // Reverse loyalty accrual if order had already earned points/cashback
-      try {
-        let earnRow = await db.prepare(
-          "SELECT customer_id FROM cashback_transactions WHERE order_id = ? AND type = 'earn' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
-        ).bind(id, effectiveCancelTenant).first<{ customer_id: string; amount?: number }>().catch(() => null);
-        if (!earnRow && effectiveCancelTenant === 'default') {
-          const fallbackEarn = await db.prepare(
-            "SELECT customer_id FROM cashback_transactions WHERE order_id = ? AND type = 'earn' LIMIT 1"
-          ).bind(id).first<{ customer_id: string; amount?: number; tenant_id?: string | null }>().catch(() => null);
-          if (
-            fallbackEarn &&
-            (!('tenant_id' in fallbackEarn) ||
-              fallbackEarn.tenant_id === undefined ||
-              (String(fallbackEarn.tenant_id ?? '').trim() || 'default') === effectiveCancelTenant)
-          ) {
-            earnRow = fallbackEarn;
-          }
-        }
-        if (earnRow?.customer_id) {
-          const { loadPolicy, reverseAccrual } = await import('@aura/domain-crm');
-          const policy = await loadPolicy(
-            db,
-            env.AUTH_KV as import('@cloudflare/workers-types').KVNamespace | undefined,
-            new Date(),
-            orderTenantForCancel
-          ).catch(() => null);
-          if (policy) {
-            await reverseAccrual(db, policy, {
-              orderId: id,
-              customerId: earnRow.customer_id,
-              refundAmountVnd: Number(results[0]?.total ?? 0),
-              reason: 'order_cancelled',
-              ...(orderTenantForCancel ? { tenantId: orderTenantForCancel } : {}),
-            });
-          }
-        }
-        const cancelPaymentStatus = String(results[0]?.payment_status ?? '')
-          .trim()
-          .toLowerCase();
-        let cancelCustomerId =
-          (results[0]?.customer_id ? String(results[0].customer_id).trim() : '') ||
-          (earnRow?.customer_id ? String(earnRow.customer_id).trim() : '');
-        if (!cancelCustomerId) {
-          const ordCustRow = await db
-            .prepare('SELECT customer_id FROM orders WHERE id = ? LIMIT 1')
-            .bind(id)
-            .first<{ customer_id?: string | null }>()
-            .catch(() => null);
-          if (ordCustRow?.customer_id) {
-            cancelCustomerId = String(ordCustRow.customer_id).trim();
-          }
-        }
-        const cancelTotalVnd = Number(results[0]?.total ?? results[0]?.total_amount ?? 0);
-        if (
-          cancelCustomerId &&
-          cancelTotalVnd > 0 &&
-          (cancelPaymentStatus === 'paid' || cancelPaymentStatus === 'completed' || Boolean(earnRow?.customer_id))
-        ) {
-          await db
-            .prepare(
-              "UPDATE customers SET total_spent = MAX(0, COALESCE(total_spent, 0) - ?) WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-            )
-            .bind(cancelTotalVnd, cancelCustomerId, effectiveCancelTenant)
-            .run()
-            .catch(() => {
-              if (effectiveCancelTenant === 'default') {
-                return db
-                  .prepare('UPDATE customers SET total_spent = MAX(0, COALESCE(total_spent, 0) - ?) WHERE id = ?')
-                  .bind(cancelTotalVnd, cancelCustomerId)
-                  .run()
-                  .catch(() => {});
-              }
-            });
-        }
-      } catch (revAccErr) {
-        log.warn('Loyalty accrual reversal error (non-blocking):', { message: (revAccErr as Error).message, orderId: id });
-      }
-
-      // Refund redeemed loyalty points on order cancellation if not already refunded
-      try {
-        let redeemedPts = Math.max(0, Math.floor(Number((results[0] as Record<string, unknown> | undefined)?.loyalty_points_redeemed ?? 0)));
-        let redeemCustId = results[0]?.customer_id ? String(results[0].customer_id).trim() : '';
-        if (!redeemedPts || !redeemCustId) {
-          const ordLoyaltyRow = await db
-            .prepare('SELECT customer_id, loyalty_points_redeemed FROM orders WHERE id = ? LIMIT 1')
-            .bind(id)
-            .first<{ customer_id?: string | null; loyalty_points_redeemed?: number | null }>()
-            .catch(() => null);
-          if (ordLoyaltyRow?.loyalty_points_redeemed && !redeemedPts) {
-            redeemedPts = Math.max(0, Math.floor(Number(ordLoyaltyRow.loyalty_points_redeemed)));
-          }
-          if (ordLoyaltyRow?.customer_id && !redeemCustId) {
-            redeemCustId = String(ordLoyaltyRow.customer_id).trim();
-          }
-        }
-        if (!redeemedPts || !redeemCustId) {
-          const redeemTx = await db
-            .prepare(
-              "SELECT customer_id, ABS(points) AS pts FROM loyalty_transactions WHERE order_id = ? AND type = 'redeem' LIMIT 1"
-            )
-            .bind(id)
-            .first<{ customer_id?: string; pts?: number }>()
-            .catch(() => null);
-          if (redeemTx?.pts && !redeemedPts) redeemedPts = Number(redeemTx.pts);
-          if (redeemTx?.customer_id && !redeemCustId) redeemCustId = String(redeemTx.customer_id);
-        }
-        if (redeemedPts > 0 && redeemCustId) {
-          const alreadyRefunded = await db
-            .prepare(
-              "SELECT id FROM loyalty_transactions WHERE order_id = ? AND type = 'refund_redeem' LIMIT 1"
-            )
-            .bind(id)
-            .first<{ id: string }>()
-            .catch(() => null);
-          if (!alreadyRefunded) {
-            const refundNowIso = new Date().toISOString();
-            const refundDesc = `Hoàn trả ${redeemedPts} điểm do hủy đơn ${id}`;
-            let txClaimed = false;
-            try {
-              const txRes = await db
-                .prepare(
-                  `INSERT INTO loyalty_transactions (id, customer_id, order_id, points, type, description, idempotency_key, tenant_id, created_at)
-                   VALUES (?, ?, ?, ?, 'refund_redeem', ?, ?, ?, ?)`
-                )
-                .bind(
-                  `LTX_REF_${id}`,
-                  redeemCustId,
-                  id,
-                  redeemedPts,
-                  refundDesc,
-                  `refund_redeem:${id}`,
-                  effectiveCancelTenant,
-                  refundNowIso
-                )
-                .run();
-              txClaimed = (txRes?.meta?.changes ?? 1) > 0;
-            } catch (err1) {
-              const msg1 = String((err1 as Error)?.message || '').toLowerCase();
-              if (!msg1.includes('unique') && !msg1.includes('constraint')) {
-                try {
-                  const txRes2 = await db
-                    .prepare(
-                      `INSERT INTO loyalty_transactions (id, customer_id, order_id, points, type, description, tenant_id, created_at)
-                       VALUES (?, ?, ?, ?, 'refund_redeem', ?, ?, ?)`
-                    )
-                    .bind(`LTX_REF_${id}`, redeemCustId, id, redeemedPts, refundDesc, effectiveCancelTenant, refundNowIso)
-                    .run();
-                  txClaimed = (txRes2?.meta?.changes ?? 1) > 0;
-                } catch (err2) {
-                  const msg2 = String((err2 as Error)?.message || '').toLowerCase();
-                  if (!msg2.includes('unique') && !msg2.includes('constraint')) {
-                    const txRes3 = await db
-                      .prepare(
-                        `INSERT INTO loyalty_transactions (id, customer_id, order_id, points, type, description, created_at)
-                         VALUES (?, ?, ?, ?, 'refund_redeem', ?, ?)`
-                      )
-                      .bind(`LTX_REF_${id}`, redeemCustId, id, redeemedPts, refundDesc, refundNowIso)
-                      .run()
-                      .catch(() => null);
-                    txClaimed = Boolean(txRes3 && (txRes3.meta?.changes ?? 1) > 0);
-                  }
-                }
-              }
-            }
-            if (txClaimed) {
-              await db
-                .prepare(
-                  "UPDATE customers SET loyalty_points = COALESCE(loyalty_points, 0) + ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-                )
-                .bind(redeemedPts, redeemCustId, effectiveCancelTenant)
-                .run()
-                .catch(async () => {
-                  if (effectiveCancelTenant === 'default') {
-                    await db
-                      .prepare('UPDATE customers SET loyalty_points = COALESCE(loyalty_points, 0) + ? WHERE id = ?')
-                      .bind(redeemedPts, redeemCustId)
-                      .run()
-                      .catch(() => {});
-                  }
-                });
-            }
-          }
-        }
-      } catch (refundPtsErr) {
-        log.warn('Loyalty point redemption refund error (non-blocking):', {
-          message: (refundPtsErr as Error).message,
-          orderId: id,
-        });
-      }
-
-      // Refund spent cashback on cancellation if not already refunded
-      try {
-        const existingRefund = await db.prepare(
-          "SELECT id FROM cashback_transactions WHERE order_id = ? AND type = 'refund' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
-        ).bind(id, effectiveCancelTenant).first<{ id?: string }>().catch(() =>
-          effectiveCancelTenant === 'default'
-            ? db.prepare(
-                "SELECT id FROM cashback_transactions WHERE order_id = ? AND type = 'refund' LIMIT 1"
-              ).bind(id).first<{ id?: string }>().catch(() => null)
-            : null
-        );
-        if (!existingRefund?.id) {
-          const spendRow = await db.prepare(
-            "SELECT id, customer_id, amount FROM cashback_transactions WHERE order_id = ? AND type IN ('spend', 'redeem') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
-          ).bind(id, effectiveCancelTenant).first<{ id?: string; customer_id?: string; amount?: number }>().catch(() =>
-            effectiveCancelTenant === 'default'
-              ? db.prepare(
-                  "SELECT id, customer_id, amount FROM cashback_transactions WHERE order_id = ? AND type = 'spend' LIMIT 1"
-                ).bind(id).first<{ id?: string; customer_id?: string; amount?: number }>().catch(() => null)
-              : null
-          );
-          let refundCustomerId = spendRow?.customer_id ? String(spendRow.customer_id).trim() : '';
-          let refundAmount = Number(spendRow?.amount ?? 0);
-          if (!refundCustomerId || !(refundAmount > 0)) {
-            const ordSpend = await db.prepare(
-              "SELECT customer_id, cashback_used FROM orders WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-            ).bind(id, effectiveCancelTenant).first<{ customer_id?: string | null; cashback_used?: number | null }>().catch(() =>
-              effectiveCancelTenant === 'default'
-                ? db.prepare(
-                    'SELECT customer_id, cashback_used FROM orders WHERE id = ?'
-                  ).bind(id).first<{ customer_id?: string | null; cashback_used?: number | null }>().catch(() => null)
-                : null
-            );
-            if (!refundCustomerId && ordSpend?.customer_id) {
-              refundCustomerId = String(ordSpend.customer_id).trim();
-            }
-            if (!(refundAmount > 0) && Number(ordSpend?.cashback_used ?? 0) > 0) {
-              refundAmount = Number(ordSpend?.cashback_used ?? 0);
-            }
-          }
-          if (refundCustomerId && refundAmount > 0) {
-            const wRow = await db.prepare(
-              "SELECT id FROM cashback_wallets WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
-            ).bind(refundCustomerId, effectiveCancelTenant).first<{ id?: string }>().catch(() =>
-              effectiveCancelTenant === 'default'
-                ? db.prepare(
-                    'SELECT id FROM cashback_wallets WHERE customer_id = ? LIMIT 1'
-                  ).bind(refundCustomerId).first<{ id?: string }>().catch(() => null)
-                : null
-            );
-            const walletId = wRow?.id || `wal_${refundCustomerId}`;
-            const refundTxId = `cb_ref_${id}`;
-            let insertedRefund = true;
-            try {
-              const insRes = await db.prepare(
-                `INSERT INTO cashback_transactions (id, wallet_id, customer_id, order_id, type, amount, tenant_id, created_at)
-                 SELECT ?, ?, ?, ?, 'refund', ?, ?, datetime('now')
-                 WHERE NOT EXISTS (SELECT 1 FROM cashback_transactions WHERE order_id = ? AND type = 'refund' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)`
-              ).bind(refundTxId, walletId, refundCustomerId, id, refundAmount, effectiveCancelTenant, id, effectiveCancelTenant).run();
-              const changes = (insRes as unknown as { meta?: { changes?: number }; changes?: number })?.meta?.changes
-                ?? (insRes as unknown as { changes?: number })?.changes;
-              if (changes !== undefined && Number(changes) === 0) insertedRefund = false;
-            } catch {
-              if (effectiveCancelTenant === 'default') {
-                try {
-                  const insRes = await db.prepare(
-                    `INSERT INTO cashback_transactions (id, wallet_id, customer_id, order_id, type, amount, created_at)
-                     SELECT ?, ?, ?, ?, 'refund', ?, datetime('now')
-                     WHERE NOT EXISTS (SELECT 1 FROM cashback_transactions WHERE order_id = ? AND type = 'refund')`
-                  ).bind(refundTxId, walletId, refundCustomerId, id, refundAmount, id).run();
-                  const changes = (insRes as unknown as { meta?: { changes?: number }; changes?: number })?.meta?.changes
-                    ?? (insRes as unknown as { changes?: number })?.changes;
-                  if (changes !== undefined && Number(changes) === 0) insertedRefund = false;
-                } catch {
-                  try {
-                    await db.prepare(
-                      "INSERT INTO cashback_transactions (id, customer_id, order_id, type, amount, created_at) VALUES (?, ?, ?, 'refund', ?, datetime('now'))"
-                    ).bind(refundTxId, refundCustomerId, id, refundAmount).run();
-                  } catch {
-                    // Optional cashback_transactions schema differences
-                  }
-                }
-              } else {
-                insertedRefund = false;
-              }
-            }
-            if (insertedRefund) {
-              await db.prepare(
-                "UPDATE cashback_wallets SET balance = balance + ?, total_spent = MAX(0, COALESCE(total_spent, 0) - ?), updated_at = datetime('now') WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-              ).bind(refundAmount, refundAmount, refundCustomerId, effectiveCancelTenant).run().catch(() =>
-                db.prepare(
-                  "UPDATE cashback_wallets SET balance = balance + ?, updated_at = datetime('now') WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-                ).bind(refundAmount, refundCustomerId, effectiveCancelTenant).run()
-              ).catch(() => {
-                if (effectiveCancelTenant === 'default') {
-                  return db.prepare(
-                    "UPDATE cashback_wallets SET balance = balance + ?, total_spent = MAX(0, COALESCE(total_spent, 0) - ?), updated_at = datetime('now') WHERE customer_id = ?"
-                  ).bind(refundAmount, refundAmount, refundCustomerId).run().catch(() =>
-                    db.prepare(
-                      "UPDATE cashback_wallets SET balance = balance + ?, updated_at = datetime('now') WHERE customer_id = ?"
-                    ).bind(refundAmount, refundCustomerId).run().catch(() => {})
-                  );
-                }
-              });
-              await db.prepare(
-                "UPDATE orders SET cashback_used = 0 WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-              ).bind(id, effectiveCancelTenant).run().catch(() => {
-                if (effectiveCancelTenant === 'default') {
-                  return db.prepare(
-                    'UPDATE orders SET cashback_used = 0 WHERE id = ?'
-                  ).bind(id).run().catch(() => {});
-                }
-              });
-            }
-          }
-        }
-      } catch (refSpendErr) {
-        log.warn('Cashback spend refund error (non-blocking):', { message: (refSpendErr as Error).message, orderId: id });
-      }
-
-      // Release promotion redemption usage count if redeemed on this order
-      const decrementedPromoIds = new Set<string>();
-      try {
-        const redRow = await db.prepare(
-          "SELECT promotion_id, code FROM promotion_redemptions WHERE order_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
-        ).bind(id, effectiveCancelTenant).first<{ promotion_id?: string; code?: string }>().catch(() =>
-          effectiveCancelTenant === 'default'
-            ? db.prepare(
-                'SELECT promotion_id, code FROM promotion_redemptions WHERE order_id = ? LIMIT 1'
-              ).bind(id).first<{ promotion_id?: string; code?: string }>().catch(() => null)
-            : null
-        );
-        if (redRow && (redRow.promotion_id || redRow.code)) {
-          if (redRow.promotion_id) decrementedPromoIds.add(String(redRow.promotion_id).trim());
-          const promoTenantForCancel = effectiveCancelTenant;
-          try {
-            await db.prepare(
-              `UPDATE promotions
-               SET current_uses = CASE WHEN COALESCE(current_uses, 0) > 0 THEN current_uses - 1 ELSE 0 END,
-                   used_count = CASE WHEN COALESCE(used_count, 0) > 0 THEN used_count - 1 ELSE 0 END,
-                   usage_count = CASE WHEN COALESCE(usage_count, 0) > 0 THEN usage_count - 1 ELSE 0 END
-               WHERE (id = ? OR UPPER(code) = UPPER(?)) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
-            ).bind(redRow.promotion_id ?? '', redRow.code ?? '', promoTenantForCancel).run();
-          } catch {
-            try {
-              await db.prepare(
-                "UPDATE promotions SET usage_count = CASE WHEN usage_count > 0 THEN usage_count - 1 ELSE 0 END WHERE (id = ? OR code = ?) AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-              ).bind(redRow.promotion_id ?? '', redRow.code ?? '', promoTenantForCancel).run();
-            } catch {
-              if (promoTenantForCancel === 'default') {
-                await db.prepare(
-                  'UPDATE promotions SET usage_count = CASE WHEN usage_count > 0 THEN usage_count - 1 ELSE 0 END WHERE id = ? OR code = ?'
-                ).bind(redRow.promotion_id ?? '', redRow.code ?? '').run().catch(() => {});
-              }
-            }
-          }
-          await db.prepare(
-            "DELETE FROM promotion_redemptions WHERE order_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-          ).bind(id, effectiveCancelTenant).run().catch(() => {
-            if (effectiveCancelTenant === 'default') {
-              return db.prepare('DELETE FROM promotion_redemptions WHERE order_id = ?').bind(id).run().catch(() => {});
-            }
-          });
-        }
-      } catch {
-        // Optional promotion_redemptions table in partial schemas
-      }
-
-      try {
-        const usageRes = await db.prepare(
-          "SELECT id, promotion_id FROM promotion_usages WHERE order_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-        ).bind(id, effectiveCancelTenant).all<{ id?: string; promotion_id?: string }>().catch(async () => {
-          if (effectiveCancelTenant !== 'default') {
-            const singleTenant = await db.prepare(
-              "SELECT id, promotion_id FROM promotion_usages WHERE order_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
-            ).bind(id, effectiveCancelTenant).first<{ id?: string; promotion_id?: string }>().catch(() => null);
-            return { results: singleTenant ? [singleTenant] : [] };
-          }
-          const fallbackAll = await db.prepare(
-            'SELECT id, promotion_id FROM promotion_usages WHERE order_id = ?'
-          ).bind(id).all<{ id?: string; promotion_id?: string }>().catch(() => null);
-          if (fallbackAll?.results) return fallbackAll;
-          const single = await db.prepare(
-            'SELECT id, promotion_id FROM promotion_usages WHERE order_id = ? LIMIT 1'
-          ).bind(id).first<{ id?: string; promotion_id?: string }>().catch(() => null);
-          return { results: single ? [single] : [] };
-        });
-        const usageRows = usageRes?.results ?? [];
-        for (const usageRow of usageRows) {
-          const promoId = usageRow.promotion_id ? String(usageRow.promotion_id).trim() : '';
-          if (promoId && !decrementedPromoIds.has(promoId)) {
-            decrementedPromoIds.add(promoId);
-            await db.prepare(
-              `UPDATE promotions
-               SET current_uses = MAX(0, COALESCE(current_uses, 0) - 1),
-                   used_count = MAX(0, COALESCE(used_count, 0) - 1),
-                   usage_count = MAX(0, COALESCE(usage_count, 0) - 1)
-               WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
-            ).bind(promoId, effectiveCancelTenant).run().catch(async () => {
-              try {
-                await db.prepare(
-                  "UPDATE promotions SET usage_count = MAX(0, COALESCE(usage_count, 0) - 1) WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-                ).bind(promoId, effectiveCancelTenant).run();
-              } catch {
-                if (effectiveCancelTenant === 'default') {
-                  await db.prepare(
-                    'UPDATE promotions SET usage_count = MAX(0, COALESCE(usage_count, 0) - 1) WHERE id = ?'
-                  ).bind(promoId).run().catch(() => {});
-                }
-              }
-            });
-          }
-        }
-        if (usageRows.length > 0) {
-          await db.prepare(
-            "DELETE FROM promotion_usages WHERE order_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-          ).bind(id, effectiveCancelTenant).run().catch(() => {
-            if (effectiveCancelTenant === 'default') {
-              return db.prepare('DELETE FROM promotion_usages WHERE order_id = ?').bind(id).run().catch(() => {});
-            }
-          });
-        }
-      } catch {
-        // Optional promotion_usages table in partial schemas
-      }
-
-      let refRow: { id: string } | null = null;
-      try {
-        refRow = await db.prepare(
-          "SELECT id FROM referrals WHERE first_order_id = ? AND status = 'completed' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
-        ).bind(id, effectiveCancelTenant).first<{ id: string }>().catch(() =>
-          effectiveCancelTenant === 'default'
-            ? db.prepare(
-                "SELECT id FROM referrals WHERE first_order_id = ? AND status = 'completed'"
-              ).bind(id).first<{ id: string }>().catch(() => null)
-            : null
-        );
-      } catch {
-        // Ignore if referrals table does not include first_order_id column
-      }
-      if (refRow) {
-        try {
-          const { reverseReferralCashback } = await import('@aura/domain-crm');
-          await reverseReferralCashback(db, refRow.id, orderTenantForCancel);
-        } catch (revErr) {
-          log.error('Reverse cashback error (non-blocking):', { message: (revErr as Error).message });
-        }
-      }
-      try {
-        const { cancelOpenPayOSAttemptForOrder } = await import('@aura/domain-payment');
-        await cancelOpenPayOSAttemptForOrder(db, env, id, effectiveCancelTenant).catch(() => {});
-      } catch {
-        // Optional PayOS payment table/module in partial schemas
-      }
-      try {
-        const cancelPayNow = new Date().toISOString();
-        await db.prepare(
-          "UPDATE payments SET status = 'cancelled', updated_at = ? WHERE order_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND status = 'pending'"
-        ).bind(cancelPayNow, id, effectiveCancelTenant).run().catch(() => {
-          if (effectiveCancelTenant === 'default') {
-            return db.prepare(
-              "UPDATE payments SET status = 'cancelled', updated_at = ? WHERE order_id = ? AND status = 'pending'"
-            ).bind(cancelPayNow, id).run().catch(() => {});
-          }
-        });
-      } catch {
-        // Optional payments table in partial schemas
-      }
       try {
         let cancelSessionId = results[0]?.session_id ? String(results[0].session_id).trim() : '';
         if (!cancelSessionId) {
@@ -740,6 +388,13 @@ export async function updateOrder(
       if (results[0]?.table_id) {
         await releaseTableIfNoActiveOrders(db, String(results[0].table_id), effectiveCancelTenant).catch(() => false);
       }
+    } else if (body.payment_method !== undefined && body.payment_method !== 'payos') {
+      try {
+        const { cancelOpenPayOSAttemptForOrder } = await import('@aura/domain-payment');
+        await cancelOpenPayOSAttemptForOrder(db, env, id, effectiveEventTenant).catch(() => {});
+      } catch {
+        // Optional PayOS payment table/module in partial schemas
+      }
     }
 
     if (env.AUTH_KV) {
@@ -772,16 +427,18 @@ export async function updateOrder(
       // one visit row + VisitRecorded event per completed order.
       try {
         const order = await db.prepare(
-          `SELECT total, order_type, table_id, customer_email, customer_phone, tenant_id FROM orders WHERE id = ?${tenantClause}`
-        ).bind(id, ...tenantBinds).first<{ total: number; order_type: string | null; table_id: string | null; customer_email: string | null; customer_phone: string | null; tenant_id?: string | null }>().catch(() =>
+          `SELECT total, payment_status, order_type, table_id, customer_email, customer_phone, tenant_id FROM orders WHERE id = ?${tenantClause}`
+        ).bind(id, ...tenantBinds).first<{ total: number; payment_status?: string | null; order_type: string | null; table_id: string | null; customer_email: string | null; customer_phone: string | null; tenant_id?: string | null }>().catch(() =>
           (tenantId === 'default' || tenantId === '*')
             ? db.prepare(
-                'SELECT total, order_type, table_id, customer_email, customer_phone FROM orders WHERE id = ?'
-              ).bind(id).first<{ total: number; order_type: string | null; table_id: string | null; customer_email: string | null; customer_phone: string | null; tenant_id?: string | null }>()
+                'SELECT total, payment_status, order_type, table_id, customer_email, customer_phone FROM orders WHERE id = ?'
+              ).bind(id).first<{ total: number; payment_status?: string | null; order_type: string | null; table_id: string | null; customer_email: string | null; customer_phone: string | null; tenant_id?: string | null }>()
             : null
         );
 
-        if (order) {
+        const orderPayStatus = String(order?.payment_status ?? '').trim().toLowerCase();
+        const isSettledForVisit = ['paid', 'completed', 'partially_refunded'].includes(orderPayStatus);
+        if (order && isSettledForVisit) {
           const { sanitizeCustomerIdentity } = await import('../policies/loyalty-trigger');
           const { normalizedPhone, email: sanitizedEmail } = sanitizeCustomerIdentity(
             order.customer_phone,
@@ -912,13 +569,45 @@ export async function updateOrder(
             }
 
             const orderRow = await db.prepare(
-              'SELECT id, items, customer_phone, customer_email, customer_name, customer_address, total, shipping_fee, discount, created_at, notes FROM orders WHERE id = ?'
-            ).bind(id).first<Record<string, unknown>>();
+              'SELECT id, items, customer_phone, customer_email, customer_name, customer_address, total, shipping_fee, discount, discount_amount, payment_status, created_at, notes FROM orders WHERE id = ?'
+            ).bind(id).first<Record<string, unknown>>().catch(() =>
+              db.prepare(
+                'SELECT id, items, customer_phone, customer_email, customer_name, customer_address, total, shipping_fee, discount, payment_status, created_at, notes FROM orders WHERE id = ?'
+              ).bind(id).first<Record<string, unknown>>().catch(() =>
+                db.prepare(
+                  'SELECT id, items, customer_phone, customer_email, customer_name, customer_address, total, shipping_fee, discount, created_at, notes FROM orders WHERE id = ?'
+                ).bind(id).first<Record<string, unknown>>()
+              )
+            );
 
             if (!orderRow) {
               log.warn('Order not found for ERPNext invoice', { order_id: id });
               return;
             }
+
+            const erpPaymentStatus = String(
+              orderRow.payment_status ?? (results[0] as Record<string, unknown> | undefined)?.payment_status ?? ''
+            )
+              .trim()
+              .toLowerCase();
+            if (erpPaymentStatus && !['paid', 'completed', 'partially_refunded'].includes(erpPaymentStatus)) {
+              log.info('Skipping ERPNext e-invoice for unpaid order', { order_id: id, payment_status: erpPaymentStatus });
+              return;
+            }
+
+            const rawDiscountAmount = Number(orderRow.discount_amount);
+            const rawDiscount = Number(orderRow.discount);
+            const resolvedDiscount =
+              Number.isFinite(rawDiscountAmount) && rawDiscountAmount > 0
+                ? rawDiscountAmount
+                : Number.isFinite(rawDiscount) && rawDiscount > 0
+                  ? rawDiscount
+                  : Number.isFinite(rawDiscountAmount) && orderRow.discount_amount !== null && orderRow.discount_amount !== undefined
+                    ? rawDiscountAmount
+                    : Number.isFinite(rawDiscount) && orderRow.discount !== null && orderRow.discount !== undefined
+                      ? rawDiscount
+                      : undefined;
+            const resolvedTotal = Number(orderRow.total);
 
             const { createErpnextClientWithKv } = await import('worker/src/clients/erpnext-client');
             const { ErpnextAccountingClient } = await import('worker/src/clients/erpnext-accounting-client');
@@ -937,6 +626,8 @@ export async function updateOrder(
             await accountingClient.processOrderToInvoice({
               id: orderRow.id as string,
               items: orderRow.items as string | Array<Record<string, unknown>> | undefined,
+              ...(Number.isFinite(resolvedTotal) ? { total: resolvedTotal } : {}),
+              ...(resolvedDiscount !== undefined ? { discount_amount: resolvedDiscount } : {}),
               customer_phone: orderRow.customer_phone as string | undefined,
               customer_email: orderRow.customer_email as string | undefined,
               customer_name: orderRow.customer_name as string | undefined,

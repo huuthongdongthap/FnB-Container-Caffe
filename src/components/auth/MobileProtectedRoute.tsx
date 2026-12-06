@@ -1,15 +1,31 @@
-import { Navigate, Outlet } from 'react-router-dom';
-import { useMobileAuth } from '@/hooks/use-mobile-auth';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import { isMobileStaffRole, useMobileAuth } from '@/hooks/use-mobile-auth';
 
 /* ═══════════════════════════════════════════════════════════════════
    MobileProtectedRoute — guards staff mobile/tablet routes.
-   Redirects to /mobile/login if no valid mobile token/session.
+   Redirects to /mobile/login if no valid staff mobile token/session.
    ═══════════════════════════════════════════════════════════════════ */
 
-export function MobileProtectedRoute() {
-  const { isAuthenticated } = useMobileAuth();
+interface MobileProtectedRouteProps {
+  allowedRoles?: readonly string[];
+}
 
-  if (!isAuthenticated) {
+export function MobileProtectedRoute({ allowedRoles }: MobileProtectedRouteProps = {}) {
+  const { isAuthenticated, user } = useMobileAuth();
+  const location = useLocation();
+  const role = String(user?.role || '').trim().toLowerCase();
+
+  if (!isAuthenticated || !isMobileStaffRole(role)) {
+    return (
+      <Navigate
+        to="/mobile/login"
+        replace
+        state={{ from: `${location.pathname}${location.search}` }}
+      />
+    );
+  }
+
+  if (allowedRoles && !allowedRoles.map((r) => r.toLowerCase()).includes(role)) {
     return <Navigate to="/mobile/login" replace />;
   }
 

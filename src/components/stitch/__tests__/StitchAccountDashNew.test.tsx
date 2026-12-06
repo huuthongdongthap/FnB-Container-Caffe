@@ -44,23 +44,26 @@ describe('StitchAccountDashNew', () => {
     expect(container.querySelector('header')).toBeNull();
   });
 
-  it('renders profile name', () => {
+  it('renders mock-free default profile name', () => {
     renderWithProviders(<StitchAccountDashNew />);
-    // Default profile name is 'Julian Vane'
-    expect(screen.getByText('Julian Vane')).toBeTruthy();
+    expect(screen.getByText('Khách hàng')).toBeTruthy();
+    expect(screen.queryByText('Julian Vane')).toBeNull();
   });
 
-  it('renders nav items via i18n fallback defaults', () => {
-    renderWithProviders(<StitchAccountDashNew />);
-    // t() returns fallback default strings for nav labels
-    expect(screen.getByText('Reserve')).toBeTruthy();
-    expect(screen.getByText('Orders')).toBeTruthy();
-    expect(screen.getByText('Loyalty')).toBeTruthy();
-    expect(screen.getByText('Account')).toBeTruthy();
+  it('does not render duplicate mobile bottom nav and exposes direct CTA to /loyalty', () => {
+    const { container } = renderWithProviders(<StitchAccountDashNew />);
+    expect(container.querySelector('nav')).toBeNull();
+    const loyaltyLink = screen.getByTestId('dash-loyalty-cta');
+    expect(loyaltyLink).toBeTruthy();
+    expect(loyaltyLink.getAttribute('href')).toBe('/loyalty');
   });
 
   it('renders loyalty progress text', () => {
-    renderWithProviders(<StitchAccountDashNew />);
+    renderWithProviders(
+      <StitchAccountDashNew
+        loyalty={{ points: 1250, nextTier: 'Platinum', pointsToNext: 250, progressPercent: 83 }}
+      />,
+    );
     // pointsToNext (250) + pts + to go
     expect(screen.getByText(/250.*pts.*to go/)).toBeTruthy();
   });

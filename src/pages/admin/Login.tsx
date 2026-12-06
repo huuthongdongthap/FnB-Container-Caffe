@@ -40,9 +40,14 @@ export default function AdminLogin({ onSubmit, onSuccess, error: externalError }
         }
       }
       const loggedInUser = useAuthStore.getState().user;
-      const defaultTarget = loggedInUser && ['kitchen', 'barista', 'chef', 'bep'].includes(loggedInUser.role)
+      const role = loggedInUser?.role?.toLowerCase() ?? '';
+      const defaultTarget = ['kitchen', 'barista', 'chef', 'bep'].includes(role)
         ? '/kds'
-        : '/admin';
+        : role === 'cashier'
+          ? '/admin/pos'
+          : ['shipper', 'rider', 'staff', 'waiter'].includes(role)
+            ? '/mobile/orders'
+            : '/admin';
       onSuccess ? onSuccess() : navigate(defaultTarget);
       setStatus('success');
     } catch (err) {
@@ -51,6 +56,8 @@ export default function AdminLogin({ onSubmit, onSuccess, error: externalError }
       setStatus('error');
     }
   }, [onSubmit, onSuccess, navigate, t]);
+
+  const isDemoGuestEnabled = import.meta.env.VITE_ENABLE_DEMO_GUEST === 'true';
 
   const handleGuestLogin = useCallback(async () => {
     if (!demoLoginEnabled) return;

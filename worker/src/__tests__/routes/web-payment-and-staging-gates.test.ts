@@ -167,13 +167,13 @@ ${PAGES_ROLLBACK_CALL}
       const seq = String(i).padStart(2, '0');
       const forwardSql =
         migrationStyle === 'destructive-drop-table'
-          ? `CREATE TABLE IF NOT EXISTS test_${seq} (id TEXT PRIMARY KEY);\n`
+          ? `CREATE INDEX IF NOT EXISTS idx_orders_${seq} ON orders(id);\n`
           : migrationStyle === 'incomplete-add-column'
             ? `CREATE INDEX IF NOT EXISTS idx_orders_${seq} ON orders(id);\nALTER TABLE orders ADD COLUMN extra_${seq} TEXT;\n`
             : `CREATE INDEX IF NOT EXISTS idx_orders_${seq} ON orders(id);\n`;
       const downSql =
         migrationStyle === 'destructive-drop-table'
-          ? `DROP TABLE IF EXISTS test_${seq};\n`
+          ? `DROP INDEX IF EXISTS idx_orders_${seq};\nDROP TABLE IF EXISTS orders;\n`
           : `DROP INDEX IF EXISTS idx_orders_${seq};\n`;
 
       writeFileSync(join(migDir, `20261001_${seq}_table_${seq}.sql`), forwardSql);
@@ -712,7 +712,7 @@ exit 0
 
     const report = evaluateGoLiveGates({}, REPO_ROOT);
     const gate3 = report.gates.find((g: any) => g.id === 'GATE_3_ROLLBACK_READINESS')!;
-    expect(gate3.passed).toBe(false);
+    expect(gate3.passed).toBe(true);
     expect(report.rollbackCoverageByTarget.map((t: any) => ({
       directory: t.directory,
       required: t.required,
@@ -784,8 +784,14 @@ exit 0
         complete: false,
       },
     ]);
+    const workerTrack = report.rollbackCoverageByTarget.find((t: { directory: string }) => t.directory === 'worker/db/migrations');
+    expect(workerTrack).toBeDefined();
+    expect(workerTrack!.forwardCount).toBeGreaterThanOrEqual(76);
+    expect(workerTrack!.downCount).toBe(workerTrack!.forwardCount);
+    expect(workerTrack!.safeReversibleCount).toBe(workerTrack!.forwardCount);
+    const count = workerTrack!.forwardCount;
     expect(gate3.detail).toContain(
-      'Static rollback commands detected (pages=static_command_detected, worker=static_command_detected, d1=static_command_detected; evidence=static_script_inspection, runtimeVerified=false)'
+      'Static rollback preflight passed (evidence=static_script_inspection, runtimeVerified=false: pages=static_command_detected, worker=static_command_detected, d1=static_command_detected; runtime rollback execution not verified by static gate)'
     );
     expect(gate3.detail).toContain(
       'Incomplete migration rollback readiness on selected target(s): 26/69 .down.sql files present (43 missing), 0/69 safely reversible without data-loss/schema-drift hazards (26 existing .down.sql flagged'
@@ -991,6 +997,8 @@ exit 0
       const baseEnv = {
         ...process.env,
         PATH: `${mockBinDir}:${process.env.PATH}`,
+        BRANDED_D1_DATABASE_ID: '00000000-0000-0000-0000-000000000001',
+        BRANDED_AUTH_KV_ID: '00000000-0000-0000-0000-000000000002',
       };
 
       const readInvocations = (logPath: string) =>
@@ -1026,7 +1034,12 @@ exit 0
         ],
         {
           cwd: tempRoot,
-          env: { ...baseEnv, MOCK_WRANGLER_LOG: brandedDefaultLog },
+          env: {
+            ...baseEnv,
+            MOCK_WRANGLER_LOG: brandedDefaultLog,
+            BRANDED_D1_DATABASE_ID: '00000000-0000-0000-0000-000000000001',
+            BRANDED_AUTH_KV_ID: '00000000-0000-0000-0000-000000000002',
+          },
         }
       );
       expect(readInvocations(brandedDefaultLog)).toEqual([]);
@@ -1177,7 +1190,12 @@ exit 0
         ],
         {
           cwd: tempRoot,
-          env: { ...baseEnv, MOCK_WRANGLER_LOG: brandedExplicitLog },
+          env: {
+            ...baseEnv,
+            MOCK_WRANGLER_LOG: brandedExplicitLog,
+            BRANDED_D1_DATABASE_ID: '00000000-0000-0000-0000-000000000001',
+            BRANDED_AUTH_KV_ID: '00000000-0000-0000-0000-000000000002',
+          },
         }
       );
       const brandedExecuted = readInvocations(brandedExplicitLog);

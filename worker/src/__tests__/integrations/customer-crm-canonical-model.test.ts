@@ -67,15 +67,22 @@ describe('Customer / CRM Canonical Model Contract', () => {
               const c = customers.find(x => x.id === binds[3]);
               if (c) { c.loyalty_points += (binds[0] as number); c.lifetime_points += (binds[1] as number); }
             }
-            if (sql.includes("UPDATE customers SET loyalty_points = 0, name = name || ' [MERGED]'")) {
+            if (sql.includes('UPDATE customers SET loyalty_points = 0,') && sql.includes('[MERGED]')) {
               const c = customers.find(x => x.id === binds[1]);
-              if (c) { c.loyalty_points = 0; c.name = `${c.name} [MERGED]`; }
+              if (c) { c.loyalty_points = 0; c.name = c.name ? `${c.name} [MERGED]` : '[MERGED]'; }
             }
-            if (sql.includes('INSERT INTO customer_events')) events.push({ id: binds[0], customer_id: binds[1], event_type: binds[2], payload: binds[3], recorded_at: binds[4] });
-            return { success: true };
+            if (sql.includes('INSERT INTO customer_events')) events.push({ id: binds[0], customer_id: binds[1], event_type: binds[2], payload: binds[3], recorded_at: binds[4], tenant_id: binds[5] });
+            return { success: true, meta: { changes: 1 } };
           },
         };
         return stmt as any;
+      },
+      batch: async (stmts: Array<{ run: () => Promise<any> }>) => {
+        const results = [];
+        for (const s of stmts) {
+          results.push(await s.run());
+        }
+        return results;
       },
     };
     return db;

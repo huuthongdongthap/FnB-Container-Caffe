@@ -9,18 +9,14 @@ import {
 
 interface D1Database {
   prepare: (sql: string) => {
-    bind: (...args: any[]) => {
-      all: <T = any>() => Promise<{ results: T[] }>;
-      first: <T = any>() => Promise<T | null>;
-      run: () => Promise<{ meta: { changes: number } }>;
-    };
+    bind: (...args: unknown[]) => D1StatementResult;
   };
-  batch: (ops: any[]) => Promise<any[]>;
+  batch: (ops: unknown[]) => Promise<unknown[]>;
 }
 
 interface AppEnv {
   AURA_DB: D1Database;
-  executionCtx?: { waitUntil: (p: Promise<any>) => void };
+  executionCtx?: { waitUntil: (p: Promise<unknown>) => void };
 }
 
 type AppContext = { Bindings: AppEnv };
@@ -32,9 +28,11 @@ const SNAPSHOT_READ_ROLES = [
   'supervisor',
   'staff',
   'cashier',
+  'waiter',
   'barista',
   'kitchen',
   'chef',
+  'bep',
   'warehouse',
 ];
 const SNAPSHOT_GENERATE_ROLES = ['owner', 'admin', 'manager', 'supervisor', 'staff', 'warehouse'];
@@ -127,7 +125,7 @@ function verifySnapshotTenant(
 }
 
 export function inventorySnapshots(app: Hono<AppContext>) {
-  const handleListAllSnapshots = async (c: any) => {
+  const handleListAllSnapshots = async (c: import('hono').Context<AppContext>) => {
     const tenantCheck = verifySnapshotTenant(c as never, 'read');
     if (!tenantCheck.ok) {
       return c.json({ error: 'Cross-tenant snapshot access denied' }, 403);
@@ -159,7 +157,7 @@ export function inventorySnapshots(app: Hono<AppContext>) {
 
   app.get('/snapshots', handleListAllSnapshots);
 
-  const handleGenerateSnapshots = async (c: any) => {
+  const handleGenerateSnapshots = async (c: import('hono').Context<AppContext>) => {
     const userRole = String((c as unknown as { get?: (k: string) => { role?: string } | undefined }).get?.('user')?.role || '')
       .trim()
       .toLowerCase();

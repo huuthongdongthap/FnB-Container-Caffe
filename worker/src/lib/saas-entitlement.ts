@@ -75,7 +75,7 @@ export function resolveTenantLifecycle(
   const tenantId = sub?.tenant_id || 'default';
 
   // Flagship tenant ('default') is never locked out by SaaS subscription expiry.
-  if (tenantId === 'default' || tenantId === 'hq' || tenantId === '*') {
+  if (tenantId === 'default' || tenantId.toLowerCase() === 'hq' || tenantId === '*') {
     const chain = SAAS_PLANS.chain;
     return {
       tenantId,
@@ -100,8 +100,8 @@ export function resolveTenantLifecycle(
   const billingCycle = normalizeBillingCycle(sub?.billing_cycle);
   const rawStatus = String(sub?.status || 'trial').trim().toLowerCase();
 
-  // Explicit administrative suspension or read-only lock
-  if (rawStatus === 'suspended' || rawStatus === 'readonly' || rawStatus === 'expired') {
+  // Explicit administrative suspension, cancellation, or read-only lock
+  if (rawStatus === 'suspended' || rawStatus === 'readonly' || rawStatus === 'expired' || rawStatus === 'cancelled') {
     return {
       tenantId,
       planId,
@@ -120,12 +120,11 @@ export function resolveTenantLifecycle(
     };
   }
 
-  // Paid active subscription
+  // Paid active subscription (fail-closed if current_period_end is NULL/unparseable)
   if (rawStatus === 'active') {
     const periodEndMs = parseIsoMs(sub?.current_period_end);
-    if (periodEndMs === null || nowMs <= periodEndMs) {
-      const daysRemaining =
-        periodEndMs === null ? 30 : Math.max(0, Math.ceil((periodEndMs - nowMs) / MS_PER_DAY));
+    if (periodEndMs !== null && nowMs <= periodEndMs) {
+      const daysRemaining = Math.max(0, Math.ceil((periodEndMs - nowMs) / MS_PER_DAY));
       return {
         tenantId,
         planId,
@@ -144,7 +143,9 @@ export function resolveTenantLifecycle(
       };
     }
 
-    const graceEndMs = parseIsoMs(sub?.grace_ends_at) ?? periodEndMs + GRACE_DAYS * MS_PER_DAY;
+    const graceEndMs =
+      parseIsoMs(sub?.grace_ends_at) ??
+      (periodEndMs !== null ? periodEndMs + GRACE_DAYS * MS_PER_DAY : 0);
     if (nowMs <= graceEndMs) {
       return {
         tenantId,
@@ -182,9 +183,14 @@ export function resolveTenantLifecycle(
     };
   }
 
-  // Trial lifecycle: 14-day full trial -> 3-day grace -> readonly
-  const trialEndMs = parseIsoMs(sub?.trial_ends_at) ?? nowMs + TRIAL_DAYS * MS_PER_DAY;
-  const graceEndMs = parseIsoMs(sub?.grace_ends_at) ?? trialEndMs + GRACE_DAYS * MS_PER_DAY;
+  // Trial lifecycle: 14-day full trial -> 3-day grace -> readonly.
+  // If a subscription row exists with NULL/unparseable trial_ends_at, fail-closed (expired);
+  // if no subscription row exists at all (legacy/un-enrolled store), default to a fresh trial window.
+  const trialEndMs = sub
+    ? (parseIsoMs(sub.trial_ends_at) ?? 0)
+    : nowMs + TRIAL_DAYS * MS_PER_DAY;
+  const graceEndMs =
+    parseIsoMs(sub?.grace_ends_at) ?? (trialEndMs > 0 ? trialEndMs + GRACE_DAYS * MS_PER_DAY : 0);
 
   if (nowMs <= trialEndMs) {
     return {
@@ -242,41 +248,113 @@ export function resolveTenantLifecycle(
   };
 }
 
+const AUTHORITATIVE_LOCK_STATUSES = new Set(['suspended', 'readonly', 'expired', 'cancelled']);
+
+function isMissingSchemaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /no such table|no such column/i.test(msg);
+}
+
 export async function getTenantEntitlement(
   db: D1Database,
   tenantId: string,
   now: Date = new Date()
 ): Promise<TenantEntitlement> {
   const cleanId = String(tenantId || 'default').trim();
-  if (!cleanId || cleanId === 'default' || cleanId === 'hq' || cleanId === '*') {
-    return resolveTenantLifecycle({ tenant_id: cleanId || 'default', tier: 'chain', status: 'active' }, now);
+  const defaultPeriodEnd = new Date(now.getTime() + 30 * MS_PER_DAY).toISOString();
+  if (!cleanId || cleanId === 'default' || cleanId.toLowerCase() === 'hq' || cleanId === '*') {
+    return resolveTenantLifecycle(
+      { tenant_id: cleanId || 'default', tier: 'chain', status: 'active', current_period_end: defaultPeriodEnd },
+      now
+    );
   }
 
-  const subRow = await db
-    .prepare(
-      `SELECT id, tenant_id, tier, billing_cycle, status, trial_ends_at, grace_ends_at, current_period_start, current_period_end, price_vnd
-       FROM tenant_subscriptions
-       WHERE tenant_id = ?
-       LIMIT 1`
-    )
-    .bind(cleanId)
-    .first<SubscriptionRow>()
-    .catch(() => null);
+  const isSubscriptionLike = (row: SubscriptionRow | null): row is SubscriptionRow =>
+    Boolean(row && ('tier' in row || 'trial_ends_at' in row || 'current_period_end' in row || 'billing_cycle' in row || 'grace_ends_at' in row));
+
+  let dbFailed = false;
+  let subRow: SubscriptionRow | null = null;
+  try {
+    const rawSub = await db
+      .prepare(
+        `SELECT id, tenant_id, tier, billing_cycle, status, trial_ends_at, grace_ends_at, current_period_start, current_period_end, price_vnd
+         FROM tenant_subscriptions
+         WHERE tenant_id = ?
+         LIMIT 1`
+      )
+      .bind(cleanId)
+      .first<SubscriptionRow>();
+    subRow = isSubscriptionLike(rawSub) ? rawSub : null;
+  } catch (err) {
+    if (!isMissingSchemaError(err)) {
+      dbFailed = true;
+    }
+  }
+
+  let tenantRow: SubscriptionRow | null = null;
+  try {
+    const rawTenant = await db
+      .prepare(
+        `SELECT id AS tenant_id, tier, status, trial_ends_at, current_period_end
+         FROM saas_tenants
+         WHERE id = ? OR slug = ?
+         LIMIT 1`
+      )
+      .bind(cleanId, cleanId)
+      .first<SubscriptionRow>();
+    tenantRow = isSubscriptionLike(rawTenant) ? rawTenant : null;
+  } catch (err) {
+    if (!isMissingSchemaError(err)) {
+      dbFailed = true;
+    }
+  }
+
+  if (!subRow && tenantRow?.tenant_id && tenantRow.tenant_id !== cleanId) {
+    try {
+      subRow = await db
+        .prepare(
+          `SELECT id, tenant_id, tier, billing_cycle, status, trial_ends_at, grace_ends_at, current_period_start, current_period_end, price_vnd
+           FROM tenant_subscriptions
+           WHERE tenant_id = ?
+           LIMIT 1`
+        )
+        .bind(tenantRow.tenant_id)
+        .first<SubscriptionRow>();
+    } catch (err) {
+      if (!isMissingSchemaError(err)) {
+        dbFailed = true;
+      }
+    }
+  }
+
+  const tenantStatus = String(tenantRow?.status || '').trim().toLowerCase();
+  if (tenantRow && AUTHORITATIVE_LOCK_STATUSES.has(tenantStatus)) {
+    return resolveTenantLifecycle(
+      {
+        ...(subRow ?? {}),
+        ...tenantRow,
+        tenant_id: tenantRow.tenant_id || subRow?.tenant_id || cleanId,
+        tier: subRow?.tier || tenantRow.tier,
+        status: tenantRow.status,
+      },
+      now
+    );
+  }
+
+  if (dbFailed) {
+    return resolveTenantLifecycle(
+      {
+        tenant_id: cleanId,
+        tier: subRow?.tier || tenantRow?.tier || 'starter',
+        status: 'readonly',
+      },
+      now
+    );
+  }
 
   if (subRow) {
     return resolveTenantLifecycle(subRow, now);
   }
-
-  const tenantRow = await db
-    .prepare(
-      `SELECT id AS tenant_id, tier, status, trial_ends_at, current_period_end
-       FROM saas_tenants
-       WHERE id = ? OR slug = ?
-       LIMIT 1`
-    )
-    .bind(cleanId, cleanId)
-    .first<SubscriptionRow>()
-    .catch(() => null);
 
   if (tenantRow) {
     return resolveTenantLifecycle(tenantRow, now);
@@ -286,7 +364,7 @@ export async function getTenantEntitlement(
   // treat as an active internal store so existing franchise/branch tests and pre-SaaS stores
   // continue working seamlessly, while any enrolled SaaS tenant is strictly governed by its row.
   return resolveTenantLifecycle(
-    { tenant_id: cleanId, tier: 'chain', status: 'active' },
+    { tenant_id: cleanId, tier: 'chain', status: 'active', current_period_end: defaultPeriodEnd },
     now
   );
 }
