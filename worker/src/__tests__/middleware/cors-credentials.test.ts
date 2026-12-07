@@ -77,9 +77,10 @@ describe('CORS — Credential Reflection & Error Handling', () => {
       expect(res.headers.get('Access-Control-Allow-Credentials')).toBe('true');
     });
 
-    it('includes Idempotency-Key in allowed headers', () => {
+    it('includes mutation headers in allowed headers', () => {
       const res = errorResponse('Internal Error', 500);
       expect(res.headers.get('Access-Control-Allow-Headers')).toContain('Idempotency-Key');
+      expect(res.headers.get('Access-Control-Allow-Headers')).toContain('If-Match');
     });
   });
 });

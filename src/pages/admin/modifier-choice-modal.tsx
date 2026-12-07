@@ -42,11 +42,11 @@ export function ModifierChoiceModal({
     <Modal open={open} onClose={onClose} title={`${t('adminMenu.manageChoices')} — ${groupName}`}>
       <div className="space-y-4">
         {errors._form && (
-          <div className="rounded-lg bg-red-500/10 border border-red-500/30 p-3 text-sm text-red-300">{errors._form}</div>
+          <div className="rounded-lg bg-[var(--aura-error,#ffb4ab)]/10 border border-[var(--aura-error,#ffb4ab)]/30 p-3 text-sm text-[var(--aura-error,#ffb4ab)]">{errors._form}</div>
         )}
 
         {choices.length > 0 && (
-          <ul className="divide-y divide-border rounded-lg border border-border">
+          <ul className="divide-y divide-[var(--aura-outline-variant,#44474d)] rounded-lg border border-[var(--aura-outline-variant,#44474d)]">
             {choices.map((choice) => (
               <li
                 key={choice.id}
@@ -56,7 +56,7 @@ export function ModifierChoiceModal({
               >
                 <span className="truncate">{choice.name}</span>
                 <span className="flex shrink-0 items-center gap-2">
-                  <span className={choice.price_delta > 0 ? 'text-primary' : 'text-muted'}>
+                  <span className={choice.price_delta > 0 ? 'text-[var(--aura-secondary,#c6c6c7)]' : 'text-[var(--aura-text-muted,#8a8e96)]'}>
                     {formatVndDelta(choice.price_delta)}
                   </span>
                   <Button

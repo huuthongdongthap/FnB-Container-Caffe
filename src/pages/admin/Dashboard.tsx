@@ -57,7 +57,7 @@ export default function AdminDashboardPage() {
       <div className="min-h-screen bg-background p-6">
         <HelmetHead {...DASHBOARD_HELMET} />
         <div className="mx-auto max-w-7xl">
-          <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-300">
+          <div className="rounded-xl border border-[var(--aura-error,#ffb4ab)]/30 bg-[var(--aura-error,#ffb4ab)]/10 p-4 text-sm text-[var(--aura-error,#ffb4ab)]">
             {statsError}
             <button onClick={() => fetchDashboard()} className="ml-3 underline hover:no-underline">
               {t('common:retry')}
@@ -102,7 +102,7 @@ export default function AdminDashboardPage() {
         </div>
 
         {exportError && (
-          <div className="mb-4 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-300">
+          <div className="mb-4 rounded-xl border border-[var(--aura-error,#ffb4ab)]/30 bg-[var(--aura-error,#ffb4ab)]/10 p-3 text-sm text-[var(--aura-error,#ffb4ab)]">
             {exportError}
           </div>
         )}

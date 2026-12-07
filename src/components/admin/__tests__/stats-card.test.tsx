@@ -130,9 +130,9 @@ describe('OrderTable', () => {
   it('shows status badges with correct variant', () => {
     render(<OrderTable orders={mockOrders} />);
     const pendingBadge = screen.getByText('pending').closest('span');
-    expect(pendingBadge?.className).toContain('bg-yellow');
+    expect(pendingBadge?.className).toContain('bg-[var(--aura-tertiary,#efbd8a)]/15');
     const deliveredBadge = screen.getByText('delivered').closest('span');
-    expect(deliveredBadge?.className).toContain('bg-green');
+    expect(deliveredBadge?.className).toContain('bg-[var(--aura-primary,#b8c7e2)]/15');
   });
 
   it('shows empty state when no matching orders', () => {

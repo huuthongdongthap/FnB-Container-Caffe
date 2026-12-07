@@ -144,7 +144,8 @@ app.use('/*', cors({
     'X-Tenant-Slug',
     'X-Order-Token',
     'X-Local-ID',
-    'X-Edge-Telemetry-Secret'
+    'X-Edge-Telemetry-Secret',
+    'If-Match'
   ],
   exposeHeaders: ['X-Request-ID'],
   credentials: true,

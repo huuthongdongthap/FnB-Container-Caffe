@@ -10,11 +10,11 @@ export interface BadgeAdapterProps extends HTMLAttributes<HTMLSpanElement> {
 }
 
 const variantClasses: Record<NonNullable<BadgeAdapterProps['variant']>, string> = {
-  default: 'bg-md-surface-container-low text-md-on-surface border border-md-outline-variant',
-  success: 'bg-green-500/15 text-green-400',
-  warning: 'bg-yellow-500/15 text-yellow-400',
-  destructive: 'bg-red-500/15 text-red-400',
-  info: 'bg-blue-500/15 text-blue-400',
+  default: 'bg-[var(--aura-secondary,#c6c6c7)]/15 text-[var(--aura-secondary,#c6c6c7)] border border-[var(--aura-outline-variant,#44474d)]',
+  success: 'bg-[var(--aura-primary,#b8c7e2)]/15 text-[var(--aura-primary,#b8c7e2)] border border-[var(--aura-outline-variant,#44474d)]',
+  warning: 'bg-[var(--aura-tertiary,#efbd8a)]/15 text-[var(--aura-tertiary,#efbd8a)] border border-[var(--aura-outline-variant,#44474d)]',
+  destructive: 'bg-[var(--aura-error,#ffb4ab)]/15 text-[var(--aura-error,#ffb4ab)] border border-[var(--aura-outline-variant,#44474d)]',
+  info: 'bg-[var(--aura-primary,#b8c7e2)]/15 text-[var(--aura-primary,#b8c7e2)] border border-[var(--aura-outline-variant,#44474d)]',
   outline: 'border border-current bg-transparent',
 };
 

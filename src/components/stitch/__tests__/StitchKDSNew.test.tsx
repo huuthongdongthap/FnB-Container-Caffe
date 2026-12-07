@@ -111,4 +111,26 @@ describe('StitchKDSNew', () => {
     renderWithProviders(<StitchKDSNew />);
     expect(screen.getByText('#9842')).toBeTruthy();
   });
+
+  it('shows loading state beside action button while ticket is pending', () => {
+    renderWithProviders(<StitchKDSNew onStartPrep={vi.fn()} pendingOrders={{ '#9843': true }} />);
+    const startBtns = screen.getAllByRole('button', { name: 'START PREP' });
+    expect(startBtns.length).toBeGreaterThan(0);
+    expect(startBtns[0]).toBeDisabled();
+  });
+
+  it('blocks duplicate submission while ticket action is in flight', () => {
+    const onStartPrep = vi.fn();
+    renderWithProviders(<StitchKDSNew onStartPrep={onStartPrep} pendingOrders={{ '#9843': true }} />);
+    const startBtns = screen.getAllByRole('button', { name: 'START PREP' });
+    expect(startBtns.length).toBeGreaterThan(0);
+    expect(startBtns[0]).toBeDisabled();
+    _fireEvent.click(startBtns[0]!);
+    expect(onStartPrep).not.toHaveBeenCalled();
+  });
+
+  it('shows role="alert" error next to failed ticket action', () => {
+    renderWithProviders(<StitchKDSNew mutationErrors={{ '#9843': '409 conflict' }} pendingOrders={{ '#9843': true }} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('409 conflict');
+  });
 });

@@ -29,7 +29,7 @@ export function ModifierGroupModal({
     <Modal open={open} onClose={onClose} title={t('adminMenu.addModifierGroup')}>
       <div className="space-y-4">
         {errors._form && (
-          <div className="rounded-lg bg-red-500/10 border border-red-500/30 p-3 text-sm text-red-300">{errors._form}</div>
+          <div className="rounded-lg bg-[var(--aura-error,#ffb4ab)]/10 border border-[var(--aura-error,#ffb4ab)]/30 p-3 text-sm text-[var(--aura-error,#ffb4ab)]">{errors._form}</div>
         )}
 
         <Input
@@ -43,14 +43,14 @@ export function ModifierGroupModal({
         <div>
           <label className="mb-1.5 block text-sm font-medium">{t('adminMenu.colType')}</label>
           <select
-            className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm"
+            className="w-full rounded-lg border border-[var(--aura-outline-variant,#44474d)] bg-[var(--aura-bg-surface,#0b203a)] px-3 py-2 text-sm"
             value={form.type}
             onChange={(e) => onChange('type', e.target.value)}
           >
             <option value="single">{t('adminMenu.modifierTypeSingle')}</option>
             <option value="multiple">{t('adminMenu.modifierTypeMultiple')}</option>
           </select>
-          <p className="mt-1 text-xs text-muted">{t('adminMenu.modifierTypeHelper')}</p>
+          <p className="mt-1 text-xs text-[var(--aura-text-muted,#8a8e96)]">{t('adminMenu.modifierTypeHelper')}</p>
         </div>
 
         <Input

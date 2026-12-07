@@ -24,9 +24,9 @@ import { StatusBadge, OrderActionButton } from './StitchOrderMgmtNew-status-badg
 /* ─── Channel Badge Styles ───────────────────────────────────────────── */
 
 const CHANNEL_BADGE_CLASSES: Record<string, string> = {
-  dine_in: 'bg-sky-500/15 text-sky-300 border-sky-400/40',
-  takeaway: 'bg-amber-500/15 text-amber-300 border-amber-400/40',
-  delivery: 'bg-purple-500/15 text-purple-300 border-purple-400/40',
+  dine_in: 'bg-[var(--aura-primary,#b8c7e2)]/15 text-[var(--aura-primary,#b8c7e2)] border-[var(--aura-primary,#b8c7e2)]/40',
+  takeaway: 'bg-[var(--aura-tertiary,#efbd8a)]/15 text-[var(--aura-tertiary,#efbd8a)] border-[var(--aura-tertiary,#efbd8a)]/40',
+  delivery: 'bg-[var(--aura-secondary,#c6c6c7)]/15 text-[var(--aura-secondary,#c6c6c7)] border-[var(--aura-secondary,#c6c6c7)]/40',
 };
 
 function formatVnd(amount: number): string {
@@ -148,10 +148,10 @@ export function OrderCard({
                     order.paymentStatus === 'paid' ||
                       order.paymentStatus === 'completed' ||
                       order.paymentStatus === 'partially_refunded'
-                      ? 'bg-emerald-500/15 text-emerald-300'
+                      ? 'bg-[var(--aura-secondary,#c6c6c7)]/15 text-[var(--aura-secondary,#c6c6c7)]'
                       : order.paymentStatus === 'refunded'
-                        ? 'bg-slate-500/20 text-slate-300'
-                        : 'bg-amber-500/15 text-amber-300',
+                        ? 'bg-[var(--aura-outline-variant,#44474d)]/20 text-[var(--aura-outline-variant,#44474d)]'
+                        : 'bg-[var(--aura-tertiary,#efbd8a)]/15 text-[var(--aura-tertiary,#efbd8a)]',
                   )}
                 >
                   {paymentStatusLabel}
@@ -160,13 +160,13 @@ export function OrderCard({
             </div>
           )}
           {order.isHeldOutOfKds && (
-            <div className="inline-flex items-center gap-1.5 rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-200">
+            <div className="inline-flex items-center gap-1.5 rounded-md border border-[var(--aura-tertiary,#efbd8a)]/40 bg-[var(--aura-tertiary,#efbd8a)]/15 px-2 py-0.5 text-[11px] font-semibold text-[var(--aura-tertiary,#efbd8a)]">
               <AlertTriangle size={12} className="shrink-0" />
               <span>{t('orderMgmt.heldOutOfKds', { defaultValue: 'Đang giữ khỏi KDS (chờ thanh toán)' })}</span>
             </div>
           )}
           {order.deliveryTime && order.deliveryTime !== 'now' && (
-            <div className="flex items-center gap-2 text-amber-200/90">
+            <div className="flex items-center gap-2 text-[var(--aura-tertiary,#efbd8a)]/90">
               <Clock size={14} className="shrink-0" />
               <span>{t('orderMgmt.deliveryTimeLabel', { defaultValue: 'Giờ giao' })}: {order.deliveryTime}</span>
             </div>
@@ -181,7 +181,7 @@ export function OrderCard({
             </div>
           )}
           {order.notes && (
-            <p className="rounded bg-white/5 px-2 py-1 text-xs italic text-amber-200/90">
+            <p className="rounded bg-white/5 px-2 py-1 text-xs italic text-[var(--aura-tertiary,#efbd8a)]/80">
               {order.notes}
             </p>
           )}
@@ -195,7 +195,7 @@ export function OrderCard({
 
         {/* Unpaid online/delivery warning */}
         {order.unpaidWarning && (
-          <div className="mb-3 flex items-start gap-2 rounded-lg border border-amber-400/30 bg-amber-500/10 px-2.5 py-2 text-xs text-amber-200">
+          <div className="mb-3 flex items-start gap-2 rounded-lg border border-[var(--aura-tertiary,#efbd8a)]/30 bg-[var(--aura-tertiary,#efbd8a)]/10 px-2.5 py-2 text-xs text-[var(--aura-tertiary,#efbd8a)]">
             <AlertTriangle size={14} className="mt-0.5 shrink-0" />
             <span>{order.unpaidWarning}</span>
           </div>
@@ -212,7 +212,7 @@ export function OrderCard({
                 <li key={`${item.name}-${idx}`} className="flex flex-col">
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="font-medium">
-                      <span className="mr-1.5 text-amber-300">x{item.quantity}</span>
+                      <span className="mr-1.5 text-[var(--aura-tertiary,#efbd8a)]">x{item.quantity}</span>
                       {item.name}
                     </span>
                     {typeof item.price === 'number' && Number.isFinite(item.price) && (
@@ -227,7 +227,7 @@ export function OrderCard({
                     </span>
                   )}
                   {item.notes && (
-                    <span className="pl-5 text-xs italic text-amber-200/80">
+                    <span className="pl-5 text-xs italic text-[var(--aura-tertiary,#efbd8a)]/80">
                       {item.notes}
                     </span>
                   )}
@@ -259,7 +259,7 @@ export function OrderCard({
                 </div>
               )}
               {(order.discount ?? 0) > 0 && (
-                <div className="flex items-center justify-between text-emerald-300">
+                <div className="flex items-center justify-between text-[var(--aura-secondary,#c6c6c7)]">
                   <span>{t('orderMgmt.discount', { defaultValue: 'Giảm giá' })}</span>
                   <span className="font-mono">-{formatVnd(order.discount!)}</span>
                 </div>
@@ -290,7 +290,7 @@ export function OrderCard({
               <button
                 type="button"
                 onClick={() => onAction('confirmed')}
-                className="inline-flex items-center gap-1 rounded-md border border-sky-400/40 bg-sky-500/15 px-2.5 py-1 text-xs font-semibold text-sky-200 hover:bg-sky-500/25"
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--aura-primary,#b8c7e2)]/40 bg-[var(--aura-primary,#b8c7e2)]/15 px-2.5 py-1 text-xs font-semibold text-[var(--aura-primary,#b8c7e2)] hover:bg-[var(--aura-primary,#b8c7e2)]/25"
               >
                 <CheckCircle2 size={13} />
                 {tTerminal('confirm')}
@@ -322,7 +322,7 @@ export function OrderCard({
               <button
                 type="button"
                 onClick={onCancel}
-                className="inline-flex items-center gap-1 rounded-md border border-red-400/30 bg-red-500/10 px-2.5 py-1 text-xs text-red-300 hover:bg-red-500/20"
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--aura-error,#ffb4ab)]/30 bg-[var(--aura-error,#ffb4ab)]/10 px-2.5 py-1 text-xs text-[var(--aura-error,#ffb4ab)] hover:bg-[var(--aura-error,#ffb4ab)]/20"
                 aria-label={tTerminal('cancel')}
               >
                 <XCircle size={13} />

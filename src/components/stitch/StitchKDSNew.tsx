@@ -42,8 +42,8 @@ function KdsStyles() {
   return (
     <style>{`
       @keyframes pulse-glow {
-        0%, 100% { text-shadow: 0 0 10px color-mix(in srgb, var(--aura-error, #ffb4ab) 20%, transparent); opacity: 1; }
-        50% { text-shadow: 0 0 25px color-mix(in srgb, var(--aura-error, #ffb4ab) 80%, transparent); opacity: 0.8; }
+        0%, 100% { text-shadow: 0 0 10px color-mix(in srgb, var(--kds-error, #ffb4ab) 20%, transparent); opacity: 1; }
+        50% { text-shadow: 0 0 25px color-mix(in srgb, var(--kds-error, #ffb4ab) 80%, transparent); opacity: 0.8; }
       }
       .btn-chrome {
         transition: all 0.1s ease;
@@ -57,7 +57,7 @@ function KdsStyles() {
       }
       ::-webkit-scrollbar { width: 4px; height: 4px; }
       ::-webkit-scrollbar-track { background: transparent; }
-      ::-webkit-scrollbar-thumb { background: var(--aura-chrome-dim); border-radius: 10px; }
+      ::-webkit-scrollbar-thumb { background: var(--kds-outline-variant,#44474d); border-radius: 10px; }
     `}</style>
   );
 }
@@ -202,8 +202,8 @@ export function StitchKDSNew({
 
   return (
     <div
-      className="flex min-h-screen flex-col bg-[var(--aura-noir-void,#051424)] text-[var(--aura-chrome-bright,#d4e4fa)]"
-      style={{ fontFamily: "var(--aura-font-body)" }}
+      className="flex min-h-screen flex-col bg-[var(--kds-bg-page,#00142c)] text-[var(--kds-on-surface,#d4e3ff)]"
+      style={{ fontFamily: "var(--kds-font-body)" }}
     >
       <Header
         sidebarOpen={sidebarOpen}
@@ -237,12 +237,12 @@ export function StitchKDSNew({
         aria-label={t('kds.mainContent', 'Main order grid')}
       >
         {cancelledBanner && <div className="mb-4">{cancelledBanner}</div>}
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--aura-chrome-dim)]/10 pb-3">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--kds-outline-variant,#44474d)]/10 pb-3">
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setShowAllDayPanel((prev) => !prev)}
-              className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--aura-chrome-bright)] transition-colors hover:bg-white/10"
+              className="rounded-lg border border-[var(--kds-outline-variant,#44474d)]/15 bg-[var(--kds-surface-container-low,#061c35)] px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-[var(--kds-primary,#b8c7e2)] transition-colors hover:bg-[var(--kds-surface-container,#0b203a)]"
             >
               {t('kds.allDaySummary', 'Tổng hợp món')} ({allDayBatches.reduce((s, b) => s + b.quantity, 0)})
             </button>
@@ -261,8 +261,8 @@ export function StitchKDSNew({
             )}
           </div>
           <span
-            className="text-[12px] leading-none tracking-[0.1em] font-bold uppercase text-[var(--aura-chrome-soft)]"
-            style={{ fontFamily: "var(--aura-font-body)" }}
+            className="text-[12px] leading-none tracking-[0.1em] font-bold uppercase text-[var(--kds-on-surface-variant,#c5c6cd)]"
+            style={{ fontFamily: "var(--kds-font-body)" }}
           >
             {resolvedStoreName} &bull; {stationLocation}
           </span>
@@ -271,13 +271,13 @@ export function StitchKDSNew({
         {showAllDayPanel && (
           <section
             aria-label={t('kds.allDaySummary', 'All-day item batch summary')}
-            className="mb-5 rounded-xl border border-amber-400/30 bg-amber-500/10 p-4"
+            className="mb-5 rounded-xl border border-[var(--kds-tertiary,#efbd8a)]/30 bg-[var(--kds-tertiary,#efbd8a)]/10 p-4"
           >
-            <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-amber-200">
+            <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-[var(--kds-on-tertiary,#472a03)]">
               {t('kds.allDaySummary', 'Tổng hợp món đang chờ pha')}
             </h3>
             {allDayBatches.length === 0 ? (
-              <p className="text-xs text-[var(--aura-chrome-soft)]">
+              <p className="text-xs text-[var(--kds-on-surface-variant,#c5c6cd)]">
                 {t('kds.mobileNoOrders', 'Không có món nào đang chờ')}
               </p>
             ) : (
@@ -285,9 +285,9 @@ export function StitchKDSNew({
                 {allDayBatches.map((batch) => (
                   <span
                     key={batch.name}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/40 bg-[#0A1A2E]/80 px-3 py-1 text-xs font-semibold text-white"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--kds-tertiary,#efbd8a)]/30 bg-[var(--kds-bg-page,#00142c)]/80 px-3 py-1 text-xs font-semibold text-[var(--kds-on-surface,#d4e3ff)]"
                   >
-                    <strong className="font-mono text-amber-300">{batch.quantity}×</strong>
+                    <strong className="font-mono text-[var(--kds-on-tertiary,#472a03)]">{batch.quantity}×</strong>
                     <span>{batch.name}</span>
                   </span>
                 ))}
@@ -314,7 +314,7 @@ export function StitchKDSNew({
               </button>
             </div>
             {recentTickets.length === 0 ? (
-              <p className="text-xs text-[var(--aura-chrome-soft)]">
+              <p className="text-xs text-[var(--kds-on-surface-variant,#c5c6cd)]">
                 {t('kds.noRecentTickets', 'Chưa có phiếu vừa hoàn tất gần đây')}
               </p>
             ) : (
@@ -322,13 +322,13 @@ export function StitchKDSNew({
                 {recentTickets.map((rt) => (
                   <div
                     key={rt.id}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#0A1A2E]/80 px-3 py-2 text-xs"
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[var(--kds-outline-variant,#44474d)]/10 bg-[var(--kds-bg-page,#00142c)]/80 px-3 py-2 text-xs"
                   >
                     <div className="min-w-0">
                       <div className="font-mono font-bold text-sky-200">
                         {rt.displayId} {rt.table ? `· ${rt.table}` : ''} ({rt.status})
                       </div>
-                      <div className="truncate text-[var(--aura-chrome-soft)]">{rt.itemsSummary}</div>
+                      <div className="truncate text-[var(--kds-on-surface-variant,#c5c6cd)]">{rt.itemsSummary}</div>
                     </div>
                     <button
                       type="button"
@@ -356,8 +356,8 @@ export function StitchKDSNew({
             {pendingLaneTickets.length > 0 && (
               <section aria-label={t('kds.lanePending', 'Pending queue')}>
                 <div className="mb-3 flex items-center gap-2">
-                  <span className="h-2.5 w-2.5 rounded-full bg-amber-400" />
-                  <h2 className="text-sm font-bold uppercase tracking-wider text-amber-200">
+                  <span className="h-2.5 w-2.5 rounded-full bg-[var(--kds-tertiary,#efbd8a)]" />
+                  <h2 className="text-sm font-bold uppercase tracking-wider text-[var(--kds-on-tertiary,#472a03)]">
                     {t('kds.lanePending', 'Làn 1 — Chờ làm')} ({pendingLaneTickets.length})
                   </h2>
                 </div>
@@ -382,8 +382,8 @@ export function StitchKDSNew({
             {preparingLaneTickets.length > 0 && (
               <section aria-label={t('kds.lanePreparing', 'In preparation')}>
                 <div className="mb-3 flex items-center gap-2">
-                  <span className="h-2.5 w-2.5 rounded-full bg-sky-400" />
-                  <h2 className="text-sm font-bold uppercase tracking-wider text-sky-200">
+                  <span className="h-2.5 w-2.5 rounded-full bg-[var(--kds-primary,#b8c7e2)]" />
+                  <h2 className="text-sm font-bold uppercase tracking-wider text-[var(--kds-on-primary,#223146)]">
                     {t('kds.lanePreparing', 'Làn 2 — Đang chế biến')} ({preparingLaneTickets.length})
                   </h2>
                 </div>
@@ -408,8 +408,8 @@ export function StitchKDSNew({
             {readyLaneTickets.length > 0 && (
               <section aria-label={t('kds.laneExpoReady', 'Expo ready for pickup')}>
                 <div className="mb-3 flex items-center gap-2">
-                  <span className="h-2.5 w-2.5 rounded-full bg-emerald-400" />
-                  <h2 className="text-sm font-bold uppercase tracking-wider text-emerald-300">
+                  <span className="h-2.5 w-2.5 rounded-full bg-[var(--kds-tertiary,#efbd8a)]" />
+                  <h2 className="text-sm font-bold uppercase tracking-wider text-[var(--kds-on-tertiary,#472a03)]">
                     {t('kds.laneExpoReady', 'Khu Expo — Sẵn sàng chờ lấy')} ({readyLaneTickets.length})
                   </h2>
                 </div>
@@ -451,11 +451,11 @@ export function StitchKDSNew({
         )}
 
         {staleTickets.length > 0 && (
-          <section className="mt-8 border-t border-white/10 pt-4" aria-label={t('kds.staleSection', 'Stale tickets')}>
+          <section className="mt-8 border-t border-[var(--kds-outline-variant,#44474d)]/10 pt-4" aria-label={t('kds.staleSection', 'Stale tickets')}>
             <button
               type="button"
               onClick={() => setShowStaleSection((prev) => !prev)}
-              className="flex w-full items-center justify-between rounded-lg border border-amber-400/30 bg-amber-500/10 px-4 py-2.5 text-left text-xs font-bold uppercase tracking-wider text-amber-200 hover:bg-amber-500/15"
+              className="flex w-full items-center justify-between rounded-lg border border-[var(--kds-tertiary,#efbd8a)]/30 bg-[var(--kds-tertiary,#efbd8a)]/10 px-4 py-2.5 text-left text-xs font-bold uppercase tracking-wider text-[var(--kds-on-tertiary,#472a03)] hover:bg-[var(--kds-tertiary,#efbd8a)]/20"
             >
               <span>
                 {t('kds.staleSectionTitle', {

@@ -33,8 +33,8 @@ export function ActionButton({
         'btn-chrome',
         'transition-all duration-100',
         'disabled:cursor-not-allowed disabled:opacity-50',
-        'text-[var(--aura-noir-void,#2c1700)]',
-        'bg-gradient-to-br from-[var(--aura-chrome-bright,#E2E8F0)] via-[var(--aura-text-secondary,#94A3B8)] to-[var(--aura-text-muted,#475569)]',
+        'text-[var(--kds-on-tertiary,#472a03)]',
+        'bg-gradient-to-br from-[var(--kds-tertiary,#efbd8a)] via-[var(--kds-secondary,#c6c6c7)] to-[var(--kds-on-surface-variant,#c5c6cd)]',
         className,
       )}
       style={{ boxShadow: '0 4px 0 rgba(0,0,0,0.3)' }}

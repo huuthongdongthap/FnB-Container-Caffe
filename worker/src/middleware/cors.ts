@@ -66,7 +66,7 @@ export function getCorsOrigin(originHeader?: string | null, environment?: string
 export function corsHeaders(origin: string | false, withCredentials = false): Record<string, string> {
   const headers: Record<string, string> = {
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Session-ID, X-Reset-Key, X-Request-ID, Idempotency-Key, X-Tenant-ID, X-Edge-Telemetry-Secret',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Session-ID, X-Reset-Key, X-Request-ID, Idempotency-Key, X-Tenant-ID, X-Edge-Telemetry-Secret, If-Match',
     'Access-Control-Max-Age': '86400',
   };
   // `false` (rejected) and `*` under credentials have no valid ACAO value: the CORS spec

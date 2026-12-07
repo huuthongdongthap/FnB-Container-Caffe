@@ -867,7 +867,7 @@ export default function AdminOrdersPage() {
                 {needsPendingRefund && (
                   <span
                     data-testid="pending-refund-badge"
-                    className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/20 px-2.5 py-0.5 text-xs font-semibold text-amber-200"
+                    className="inline-flex items-center gap-1 rounded-full border border-[var(--aura-tertiary,#efbd8a)]/50 bg-[var(--aura-tertiary,#efbd8a)]/20 px-2.5 py-0.5 text-xs font-semibold text-[var(--aura-tertiary,#efbd8a)]"
                   >
                     {t('orderMgmt.pendingRefundBadge', { defaultValue: 'Chờ hoàn tiền' })}
                   </span>
@@ -875,7 +875,7 @@ export default function AdminOrdersPage() {
                 {order.shipperName && (
                   <span
                     data-testid={`shipper-badge-${order.id}`}
-                    className="rounded bg-indigo-500/20 border border-indigo-400/30 px-2 py-0.5 text-[11px] font-medium text-indigo-200"
+                    className="rounded bg-[var(--aura-secondary,#c6c6c7)]/20 border border-[var(--aura-secondary,#c6c6c7)]/30 px-2 py-0.5 text-[11px] font-medium text-[var(--aura-secondary,#c6c6c7)]"
                   >
                     Shipper: {order.shipperName}
                   </span>
@@ -883,7 +883,7 @@ export default function AdminOrdersPage() {
                 {order.status === 'failed' && order.failureReason && (
                   <span
                     data-testid={`failure-reason-badge-${order.id}`}
-                    className="rounded bg-red-500/20 border border-red-400/30 px-2 py-0.5 text-[11px] font-medium text-red-200"
+                    className="rounded bg-[var(--aura-error,#ffb4ab)]/20 border border-[var(--aura-error,#ffb4ab)]/30 px-2 py-0.5 text-[11px] font-medium text-[var(--aura-error,#ffb4ab)]"
                   >
                     Thất bại: {order.failureReason}
                   </span>
@@ -897,7 +897,7 @@ export default function AdminOrdersPage() {
                       setSelectedShipperId(order.assignedShipperId || '');
                       setCustomShipperName(order.shipperName || '');
                     }}
-                    className="rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700 cursor-pointer"
+                    className="rounded-md bg-[var(--aura-secondary,#c6c6c7)] px-2.5 py-1 text-xs font-semibold text-[var(--aura-on-secondary,#2f3132)] hover:bg-[var(--aura-secondary,#c6c6c7)]/90 cursor-pointer"
                   >
                     {order.shipperName ? 'Đổi Shipper' : 'Gán Shipper'}
                   </button>
@@ -910,7 +910,7 @@ export default function AdminOrdersPage() {
                       setFailTarget(order);
                       setFailureReasonInput('');
                     }}
-                    className="rounded-md bg-rose-600/85 px-2.5 py-1 text-xs font-semibold text-white hover:bg-rose-700 cursor-pointer"
+                    className="rounded-md bg-[var(--aura-error,#ffb4ab)]/85 px-2.5 py-1 text-xs font-semibold text-[var(--aura-on-error,#690005)] hover:bg-[var(--aura-error,#ffb4ab)]/75 cursor-pointer"
                   >
                     Giao thất bại
                   </button>
@@ -920,7 +920,7 @@ export default function AdminOrdersPage() {
                     type="button"
                     data-testid={`show-payos-qr-${order.id}`}
                     onClick={() => { void handleOpenOrderQr(order, false); }}
-                    className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-700 cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-md bg-[var(--aura-primary,#b8c7e2)] px-2.5 py-1 text-xs font-semibold text-[var(--aura-on-primary,#223146)] hover:bg-[var(--aura-primary,#b8c7e2)]/90 cursor-pointer"
                   >
                     <QrCode className="w-3.5 h-3.5" />
                     Hiện mã QR
@@ -932,7 +932,7 @@ export default function AdminOrdersPage() {
                     data-testid={`mark-cod-paid-${order.id}`}
                     disabled={codCollectingId === order.id}
                     onClick={() => { void handleMarkCodPaid(order.id); }}
-                    className="rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                    className="rounded-md bg-[var(--aura-secondary,#c6c6c7)] px-2.5 py-1 text-xs font-semibold text-[var(--aura-on-secondary,#2f3132)] hover:bg-[var(--aura-secondary,#c6c6c7)]/90 disabled:opacity-50"
                   >
                     {codCollectingId === order.id
                       ? t('orderMgmt.codCollecting', { defaultValue: 'Đang thu...' })
@@ -1118,13 +1118,13 @@ export default function AdminOrdersPage() {
         <div
           role="alert"
           data-testid="orders-action-error"
-          className="mb-3 flex items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-sm text-amber-200"
+          className="mb-3 flex items-center justify-between gap-3 rounded-lg border border-[var(--aura-tertiary,#efbd8a)]/40 bg-[var(--aura-tertiary,#efbd8a)]/10 px-4 py-2.5 text-sm text-[var(--aura-tertiary,#efbd8a)]"
         >
           <span>{actionError}</span>
           <button
             type="button"
             onClick={() => setActionError(null)}
-            className="rounded px-2 py-0.5 text-xs font-semibold hover:bg-amber-500/20 cursor-pointer"
+            className="rounded px-2 py-0.5 text-xs font-semibold hover:bg-[var(--aura-tertiary,#efbd8a)]/20 cursor-pointer"
           >
             {t('orderMgmt.close', { defaultValue: 'Đóng' })}
           </button>
@@ -1168,7 +1168,7 @@ export default function AdminOrdersPage() {
           aria-label={t('orderMgmt.detailsModalTitle')}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
         >
-          <div className="w-full max-w-lg rounded-2xl border border-white/15 bg-[#0A1A2E] p-6 text-white shadow-2xl">
+          <div className="w-full max-w-lg rounded-2xl border border-white/15 bg-[var(--aura-bg-page,#00142c)] p-6 text-white shadow-2xl">
             <div className="mb-4 flex items-center justify-between">
               <h2 className="text-lg font-semibold">
                 {t('orderMgmt.detailsModalTitle')} — {detailsOrder.orderNumber ? `#${detailsOrder.orderNumber.replace(/^#/, '')} (${detailsOrder.id})` : detailsOrder.id}
@@ -1212,7 +1212,7 @@ export default function AdminOrdersPage() {
                 </p>
               )}
               {(detailsOrder.cancelledReason || detailsOrder.failureReason) && (
-                <p className="text-red-300">
+                <p className="text-[var(--aura-error,#ffb4ab)]">
                   <strong>{t('orderMgmt.cancelReasonLabel')}:</strong> {detailsOrder.cancelledReason || detailsOrder.failureReason}
                 </p>
               )}
@@ -1262,7 +1262,7 @@ export default function AdminOrdersPage() {
                         <div className="pl-4 text-xs text-white/60">+ {item.modifiers.join(', ')}</div>
                       )}
                       {item.notes && (
-                        <div className="pl-4 text-xs italic text-amber-200/80">{item.notes}</div>
+                        <div className="pl-4 text-xs italic text-[var(--aura-tertiary,#efbd8a)]/80">{item.notes}</div>
                       )}
                     </li>
                   ))}
@@ -1283,14 +1283,14 @@ export default function AdminOrdersPage() {
                     </div>
                   )}
                   {(detailsOrder.discount ?? 0) > 0 && (
-                    <div className="flex justify-between text-emerald-300">
+                    <div className="flex justify-between text-[var(--aura-secondary,#c6c6c7)]">
                       <span>{t('orderMgmt.discount', { defaultValue: 'Giảm giá' })}</span>
                       <span className="font-mono">-{formatCurrency(detailsOrder.discount!)}</span>
                     </div>
                   )}
                 </div>
               )}
-              <p className="border-t border-white/10 pt-2 text-base font-bold text-amber-300">
+              <p className="border-t border-white/10 pt-2 text-base font-bold text-[var(--aura-tertiary,#efbd8a)]">
                 {t('terminal.total')}: {formatCurrency(detailsOrder.total)}
               </p>
             </div>
@@ -1315,7 +1315,7 @@ export default function AdminOrdersPage() {
           aria-label="Gán Shipper giao hàng"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
         >
-          <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#0A1A2E] p-6 text-white shadow-2xl space-y-3">
+          <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[var(--aura-bg-page,#00142c)] p-6 text-white shadow-2xl space-y-3">
             <h2 className="text-lg font-semibold">
               Gán Shipper — {assignShipperTarget.orderNumber || assignShipperTarget.id}
             </h2>
@@ -1334,7 +1334,7 @@ export default function AdminOrdersPage() {
                     const found = shipperOptions.find((s) => s.id === nextId);
                     if (found) setCustomShipperName(found.name);
                   }}
-                  className="w-full rounded-lg border border-white/15 bg-[#0c1c30] p-2.5 text-sm text-white outline-none focus:border-indigo-400"
+                  className="w-full rounded-lg border border-white/15 bg-[var(--aura-surface,#0b203a)] p-2.5 text-sm text-white outline-none focus:border-[var(--aura-primary,#b8c7e2)]"
                 >
                   <option value="">-- Chọn tài khoản shipper / nhân viên --</option>
                   {shipperOptions.map((opt) => (
@@ -1356,7 +1356,7 @@ export default function AdminOrdersPage() {
                 value={customShipperName}
                 onChange={(e) => setCustomShipperName(e.target.value)}
                 placeholder="Nhập tên shipper..."
-                className="w-full rounded-lg border border-white/15 bg-white/5 p-2.5 text-sm text-white outline-none focus:border-indigo-400"
+                className="w-full rounded-lg border border-white/15 bg-white/5 p-2.5 text-sm text-white outline-none focus:border-[var(--aura-primary,#b8c7e2)]"
               />
             </div>
             <div className="mt-4 flex justify-end gap-2">
@@ -1377,7 +1377,7 @@ export default function AdminOrdersPage() {
                 data-testid="confirm-assign-shipper-btn"
                 disabled={isSavingShipper || (!selectedShipperId.trim() && !customShipperName.trim())}
                 onClick={() => { void handleConfirmAssignShipper(); }}
-                className="rounded-lg bg-indigo-500 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-600 disabled:opacity-40"
+                className="rounded-lg bg-[var(--aura-primary,#b8c7e2)] px-4 py-2 text-xs font-semibold text-[var(--aura-on-primary,#223146)] hover:bg-[var(--aura-primary,#b8c7e2)]/90 disabled:opacity-40"
               >
                 {isSavingShipper ? 'Đang lưu...' : (assignShipperTarget.status === 'ready' ? 'Gán & Xuất giao' : 'Lưu Shipper')}
               </button>
@@ -1394,11 +1394,11 @@ export default function AdminOrdersPage() {
           aria-label="Báo giao hàng thất bại"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
         >
-          <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#0A1A2E] p-6 text-white shadow-2xl">
+          <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[var(--aura-bg-page,#00142c)] p-6 text-white shadow-2xl">
             <h2 className="mb-2 text-lg font-semibold">
               Báo giao thất bại — {failTarget.orderNumber || failTarget.id}
             </h2>
-            <p className="mb-3 text-xs text-amber-200/90">
+            <p className="mb-3 text-xs text-[var(--aura-tertiary,#efbd8a)]/90">
               {isPaidStatus(getPaymentStatus(failTarget))
                 ? 'Đơn đã thanh toán trước sẽ giữ trạng thái đã thu tiền kèm đánh dấu cần hoàn tiền để quản lý xử lý hoàn tiền.'
                 : 'Đơn COD chưa thu tiền sẽ được đóng ở trạng thái thất bại và ghi nhận hao hụt kho nếu đã pha chế.'}
@@ -1413,7 +1413,7 @@ export default function AdminOrdersPage() {
               onChange={(e) => setFailureReasonInput(e.target.value)}
               rows={3}
               placeholder="VD: Khách không nghe máy / từ chối nhận hàng..."
-              className="w-full rounded-lg border border-white/15 bg-white/5 p-2.5 text-sm text-white outline-none focus:border-rose-400"
+              className="w-full rounded-lg border border-white/15 bg-[var(--aura-surface,#0b203a)] p-2.5 text-sm text-white outline-none focus:border-[var(--aura-error,#ffb4ab)]"
             />
             <div className="mt-4 flex justify-end gap-2">
               <button
@@ -1432,7 +1432,7 @@ export default function AdminOrdersPage() {
                 data-testid="confirm-delivery-failed-btn"
                 disabled={isMarkingFailed || !failureReasonInput.trim()}
                 onClick={() => { void handleConfirmDeliveryFailed(); }}
-                className="rounded-lg bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-700 disabled:opacity-40"
+                className="rounded-lg bg-[var(--aura-error,#ffb4ab)] px-4 py-2 text-xs font-semibold text-[var(--aura-on-error,#690005)] hover:bg-[var(--aura-error,#ffb4ab)]/90 disabled:opacity-40"
               >
                 {isMarkingFailed ? 'Đang cập nhật...' : 'Xác nhận giao thất bại'}
               </button>
@@ -1449,7 +1449,7 @@ export default function AdminOrdersPage() {
           aria-label={t('orderMgmt.cancelModalTitle')}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
         >
-          <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#0A1A2E] p-6 text-white shadow-2xl">
+          <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[var(--aura-bg-page,#00142c)] p-6 text-white shadow-2xl">
             <h2 className="mb-3 text-lg font-semibold">
               {t('orderMgmt.cancelModalTitle')} — {cancelTarget.id}
             </h2>
@@ -1461,7 +1461,7 @@ export default function AdminOrdersPage() {
               onChange={(e) => setCancelReason(e.target.value)}
               rows={3}
               placeholder={t('orderMgmt.cancelReasonPlaceholder')}
-              className="w-full rounded-lg border border-white/15 bg-white/5 p-2.5 text-sm text-white outline-none focus:border-red-400"
+              className="w-full rounded-lg border border-white/15 bg-[var(--aura-surface,#0b203a)] p-2.5 text-sm text-white outline-none focus:border-[var(--aura-error,#ffb4ab)]"
             />
             <div className="mt-4 flex justify-end gap-2">
               <button
@@ -1475,7 +1475,7 @@ export default function AdminOrdersPage() {
                 type="button"
                 disabled={!cancelReason.trim()}
                 onClick={() => { void handleConfirmCancel(); }}
-                className="rounded-lg bg-red-500 px-4 py-2 text-xs font-semibold text-white hover:bg-red-600 disabled:opacity-40"
+                className="rounded-lg bg-[var(--aura-error,#ffb4ab)] px-4 py-2 text-xs font-semibold text-[var(--aura-on-error,#690005)] hover:bg-[var(--aura-error,#ffb4ab)]/90 disabled:opacity-40"
               >
                 {t('orderMgmt.confirmCancel')}
               </button>
@@ -1492,7 +1492,7 @@ export default function AdminOrdersPage() {
           aria-label={t('orderMgmt.editModalTitle')}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
         >
-          <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[#0A1A2E] p-6 text-white shadow-2xl">
+          <div className="w-full max-w-md rounded-2xl border border-white/15 bg-[var(--aura-bg-page,#00142c)] p-6 text-white shadow-2xl">
             <h2 className="mb-3 text-lg font-semibold">
               {t('orderMgmt.editModalTitle')} — {editTarget.id}
             </h2>
@@ -1505,7 +1505,7 @@ export default function AdminOrdersPage() {
                   value={editNotes}
                   onChange={(e) => setEditNotes(e.target.value)}
                   rows={3}
-                  className="w-full rounded-lg border border-white/15 bg-white/5 p-2.5 text-sm text-white outline-none focus:border-amber-400"
+                  className="w-full rounded-lg border border-white/15 bg-white/5 p-2.5 text-sm text-white outline-none focus:border-[var(--aura-tertiary,#efbd8a)]"
                 />
               </div>
               <div>
@@ -1517,7 +1517,7 @@ export default function AdminOrdersPage() {
                   value={editDeliveryTime}
                   onChange={(e) => setEditDeliveryTime(e.target.value)}
                   placeholder="14:30"
-                  className="w-full rounded-lg border border-white/15 bg-white/5 p-2.5 text-sm text-white outline-none focus:border-amber-400"
+                  className="w-full rounded-lg border border-white/15 bg-white/5 p-2.5 text-sm text-white outline-none focus:border-[var(--aura-tertiary,#efbd8a)]"
                 />
               </div>
             </div>
@@ -1532,7 +1532,7 @@ export default function AdminOrdersPage() {
               <button
                 type="button"
                 onClick={() => { void handleConfirmEdit(); }}
-                className="rounded-lg bg-amber-400 px-4 py-2 text-xs font-semibold text-[#0c1c30] hover:bg-amber-300"
+                className="rounded-lg bg-[var(--aura-tertiary,#efbd8a)] px-4 py-2 text-xs font-semibold text-[var(--aura-on-tertiary,#472a03)] hover:bg-[var(--aura-tertiary,#efbd8a)]/90"
               >
                 {t('orderMgmt.saveChanges')}
               </button>
@@ -1548,9 +1548,9 @@ export default function AdminOrdersPage() {
           aria-label="Mã QR thanh toán PayOS"
           className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4"
         >
-          <div className="flex flex-col items-center gap-3 w-full max-w-sm rounded-2xl border border-white/15 bg-[#0A1A2E] p-6 text-center text-white shadow-2xl">
+          <div className="flex flex-col items-center gap-3 w-full max-w-sm rounded-2xl border border-white/15 bg-[var(--aura-bg-page,#00142c)] p-6 text-center text-white shadow-2xl">
             <div className="w-full flex items-center justify-between">
-              <h2 className="text-sm font-semibold uppercase tracking-wider text-amber-300">
+              <h2 className="text-sm font-semibold uppercase tracking-wider text-[var(--aura-tertiary,#efbd8a)]">
                 Thanh toán PayOS #{qrOrder.id.slice(0, 8)}
               </h2>
               <button
@@ -1575,9 +1575,9 @@ export default function AdminOrdersPage() {
             {qrError && (
               <div
                 role="alert"
-                className="w-full flex items-start gap-2 rounded-lg bg-red-500/20 border border-red-400/40 px-3 py-2 text-left text-xs text-red-100"
+                className="w-full flex items-start gap-2 rounded-lg bg-[var(--aura-error,#ffb4ab)]/20 border border-[var(--aura-error,#ffb4ab)]/40 px-3 py-2 text-left text-xs text-[var(--aura-error,#ffb4ab)]"
               >
-                <AlertCircle className="w-4 h-4 shrink-0 text-red-300 mt-0.5" />
+                <AlertCircle className="w-4 h-4 shrink-0 text-[var(--aura-error,#ffb4ab)] mt-0.5" />
                 <span className="flex-1">{qrError}</span>
               </div>
             )}
@@ -1590,7 +1590,7 @@ export default function AdminOrdersPage() {
                   aria-selected={qrMode === 'vietqr'}
                   onClick={() => setQrMode('vietqr')}
                   className={`px-2 py-1.5 rounded-md text-[11px] font-semibold cursor-pointer ${
-                    qrMode === 'vietqr' ? 'bg-amber-400 text-[#0c1c30]' : 'text-slate-300 hover:text-white'
+                    qrMode === 'vietqr' ? 'bg-[var(--aura-tertiary,#efbd8a)] text-[var(--aura-on-tertiary,#472a03)]' : 'text-[var(--aura-on-surface-variant,#c5c6cd)] hover:text-white'
                   }`}
                 >
                   VietQR (App Ngân hàng)
@@ -1601,7 +1601,7 @@ export default function AdminOrdersPage() {
                   aria-selected={qrMode === 'web'}
                   onClick={() => setQrMode('web')}
                   className={`px-2 py-1.5 rounded-md text-[11px] font-semibold cursor-pointer ${
-                    qrMode === 'web' ? 'bg-amber-400 text-[#0c1c30]' : 'text-slate-300 hover:text-white'
+                    qrMode === 'web' ? 'bg-[var(--aura-tertiary,#efbd8a)] text-[var(--aura-on-tertiary,#472a03)]' : 'text-[var(--aura-on-surface-variant,#c5c6cd)] hover:text-white'
                   }`}
                 >
                   Link thanh toán (iPhone)
@@ -1611,7 +1611,7 @@ export default function AdminOrdersPage() {
 
             <div className="rounded-lg bg-white p-3 min-h-[216px] min-w-[216px] flex items-center justify-center">
               {qrLoading ? (
-                <span className="text-xs text-slate-600">Đang tạo mã QR...</span>
+                <span className="text-xs text-[var(--aura-text-secondary,#a0a8b0)]">Đang tạo mã QR...</span>
               ) : qrDataUrl ? (
                 <img
                   src={qrDataUrl}
@@ -1619,7 +1619,7 @@ export default function AdminOrdersPage() {
                   className="h-48 w-48 object-contain"
                 />
               ) : (
-                <span className="text-xs text-slate-600">Chưa có mã QR</span>
+                <span className="text-xs text-[var(--aura-text-secondary,#a0a8b0)]">Chưa có mã QR</span>
               )}
             </div>
 
@@ -1628,7 +1628,7 @@ export default function AdminOrdersPage() {
                 href={qrCheckoutUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-sky-600 text-white text-xs font-semibold hover:bg-sky-700"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-[var(--aura-primary,#b8c7e2)] text-[var(--aura-on-primary,#223146)] text-xs font-semibold hover:bg-[var(--aura-primary,#b8c7e2)]/90"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 Mở trang thanh toán
@@ -1653,7 +1653,7 @@ export default function AdminOrdersPage() {
                   setQrEmvcoPayload(null);
                   setQrError(null);
                 }}
-                className="px-3 py-1.5 rounded-full border border-white/15 text-xs text-slate-300 hover:text-white cursor-pointer"
+                className="px-3 py-1.5 rounded-full border border-white/15 text-xs text-[var(--aura-on-surface-variant,#c5c6cd)] hover:text-white cursor-pointer"
               >
                 Đóng
               </button>

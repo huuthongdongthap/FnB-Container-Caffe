@@ -79,15 +79,18 @@ export function useHappyHourManager() {
         active: formData.active,
       };
 
+      const headers: Record<string, string> = { 'If-Match': '*' };
       if (editing) {
         return apiFetch(`/api/menu-modifiers/happy-hour/${editing.id}`, {
           method: 'PATCH',
           body: JSON.stringify(body),
+          headers,
         });
       }
       return apiFetch('/api/menu-modifiers/happy-hour', {
         method: 'POST',
         body: JSON.stringify(body),
+        headers,
       });
     },
     onSuccess: () => {
@@ -105,6 +108,7 @@ export function useHappyHourManager() {
       apiFetch(`/api/menu-modifiers/happy-hour/${win.id}`, {
         method: 'PATCH',
         body: JSON.stringify({ active: win.active !== 1 }),
+        headers: { 'If-Match': '*' },
       }),
     onSuccess: () => {
       setActionError(null);
@@ -117,7 +121,7 @@ export function useHappyHourManager() {
 
   const deleteMutation = useMutation({
     mutationFn: (id: string) =>
-      apiFetch(`/api/menu-modifiers/happy-hour/${id}`, { method: 'DELETE' }),
+      apiFetch(`/api/menu-modifiers/happy-hour/${id}`, { method: 'DELETE', headers: { 'If-Match': '*' } }),
     onSuccess: () => {
       setActionError(null);
       invalidateAll();

@@ -79,10 +79,10 @@ export function InventoryMovementModal({
   };
 
   const types = [
-    { id: 'in' as const, label: 'Nhập kho (+)', icon: ArrowDownRight, color: 'text-emerald-400 border-emerald-500/30' },
-    { id: 'out' as const, label: 'Xuất kho (-)', icon: ArrowUpRight, color: 'text-sky-400 border-sky-500/30' },
-    { id: 'adjustment' as const, label: 'Kiểm kê (+/-)', icon: RefreshCw, color: 'text-amber-400 border-amber-500/30' },
-    { id: 'waste' as const, label: 'Hao hụt (-)', icon: Trash2, color: 'text-rose-400 border-rose-500/30' },
+    { id: 'in' as const, label: 'Nhập kho (+)', icon: ArrowDownRight, color: 'text-[var(--aura-secondary,#c6c6c7)] border-[var(--aura-secondary,#c6c6c7)]/30' },
+    { id: 'out' as const, label: 'Xuất kho (-)', icon: ArrowUpRight, color: 'text-[var(--aura-primary,#b8c7e2)] border-[var(--aura-primary,#b8c7e2)]/30' },
+    { id: 'adjustment' as const, label: 'Kiểm kê (+/-)', icon: RefreshCw, color: 'text-[var(--aura-tertiary,#efbd8a)] border-[var(--aura-tertiary,#efbd8a)]/30' },
+    { id: 'waste' as const, label: 'Hao hụt (-)', icon: Trash2, color: 'text-[var(--aura-error,#ffb4ab)] border-[var(--aura-error,#ffb4ab)]/30' },
   ];
 
   return (
@@ -134,7 +134,7 @@ export function InventoryMovementModal({
               value={qty}
               onChange={(e) => setQty(e.target.value)}
               required
-              className="w-full px-3 py-2 rounded-xl bg-white/5 border border-[var(--glass-border)] text-sm focus:outline-none focus:border-[var(--aura-accent,#c9d6df)]"
+              className="w-full px-3 py-2 rounded-xl bg-white/5 border border-[var(--glass-border)] text-sm focus:outline-none focus:border-[var(--aura-primary,#b8c7e2)]"
             />
           </div>
 
@@ -148,11 +148,11 @@ export function InventoryMovementModal({
               placeholder="VD: Nhập thêm từ kho tổng, kiểm kê cuối ca..."
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-white/5 border border-[var(--glass-border)] text-sm focus:outline-none focus:border-[var(--aura-accent,#c9d6df)]"
+              className="w-full px-3 py-2 rounded-xl bg-white/5 border border-[var(--glass-border)] text-sm focus:outline-none focus:border-[var(--aura-primary,#b8c7e2)]"
             />
           </div>
 
-          {error && <p className="text-xs text-rose-400 bg-rose-500/10 p-2 rounded-lg">{error}</p>}
+          {error && <p className="text-xs text-[var(--aura-error,#ffb4ab)] bg-[var(--aura-error,#ffb4ab)]/10 p-2 rounded-lg">{error}</p>}
 
           <div className="flex items-center justify-end gap-2 pt-2">
             <button
