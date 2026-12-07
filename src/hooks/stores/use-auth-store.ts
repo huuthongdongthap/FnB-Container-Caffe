@@ -65,7 +65,7 @@ interface AuthState {
   error: string | null;
 
   login: (loginId: string, password: string) => Promise<void>;
-  register: (name: string, email: string, phone: string, password: string) => Promise<void>;
+  register: (name: string, email: string, phone: string, password: string) => Promise<RegisterOutcome>;
   logout: () => Promise<void>;
   fetchMe: () => Promise<void>;
   clearError: () => void;

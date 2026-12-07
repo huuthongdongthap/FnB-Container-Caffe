@@ -21,6 +21,7 @@ export interface BroadcastPayload {
   promo_code?: string;
   discount?: string;
   expires_at?: string;
+  idempotency_key?: string;
 }
 
 export interface BroadcastResult {

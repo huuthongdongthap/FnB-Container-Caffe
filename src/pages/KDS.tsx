@@ -70,6 +70,7 @@ export default function KDSPage() {
   const sessionVersion = useAuthStore((s) => s.sessionVersion);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const cancelledBanner = undefined;
   const [selectedStation, setSelectedStation] = useState<string>('all');
   const [viewFilter, setViewFilter] = useState<KdsFilterKey>('all');
   const [recentTickets, setRecentTickets] = useState<KdsRecentTicket[]>([]);
@@ -152,6 +153,56 @@ export default function KDSPage() {
 
   // When attendance state is unknown (loading), or attendance error, or user not clocked in, treat all mutations as blocked.
   const attendanceBlocked = attendanceLoading || Boolean(attendanceError || attendanceErrorObj) || !isClockedIn;
+
+  const dynamicStoreName = brandConfig.brand.name || 'Kitchen';
+  const selectedStationName = selectedStation === 'all'
+    ? t('kds.allStations', 'All Stations')
+    : stationList.find((s) => s.id === selectedStation)?.name ?? t('kds.allStations', 'All Stations');
+  const sidebarStationLabel = selectedStationName;
+
+  const handleToggleItemReady = useCallback(
+    (ticketId: string, itemIndex: number) => {
+      if (attendanceBlocked) return;
+      markItemReady(ticketId, itemIndex);
+    },
+    [attendanceBlocked, markItemReady],
+  );
+
+  const handleRecallTicket = useCallback(
+    async (orderId: string, targetStatus?: 'preparing' | 'ready') => {
+      if (attendanceBlocked) return false;
+      return recallOrder(orderId, targetStatus);
+    },
+    [attendanceBlocked, recallOrder],
+  );
+
+  const loadRecentBumpedTickets = useCallback(() => {
+    setRecentTickets([]);
+  }, []);
+
+  const handleOpenShiftModal = useCallback(() => {
+    setShowShiftModal(true);
+  }, []);
+
+  const handleClockShift = useCallback(
+    async (mode: 'in' | 'out') => {
+      if (shiftBusy) return;
+      setShiftBusy(true);
+      try {
+        const res = await apiFetch<{ activeShiftId?: string | null }>(
+          `/api/kds/attendance/${mode}`,
+          { method: 'POST' },
+        );
+        setActiveShiftId(res?.activeShiftId ?? null);
+        setShiftMsg(mode === 'in' ? t('kds.clockedIn', 'Đã vào ca') : t('kds.clockedOut', 'Đã kết ca'));
+      } catch (err) {
+        setShiftMsg(err instanceof Error ? err.message : 'Lỗi cập nhật trạng thái ca');
+      } finally {
+        setShiftBusy(false);
+      }
+    },
+    [shiftBusy, t],
+  );
 
   // A new order beeps through WebAudio: no static asset to 404, and no
   // <audio> element whose failed load looks like a silent feature.

@@ -109,10 +109,15 @@ async function logProductAudit(
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
             ).bind(userId, userId, userId, action, 'product', entityId, 'product', entityId, enrichedMeta, enrichedMeta, now).run();
           } catch {
-            await db.prepare(
-              `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
-            ).bind(userId, userId, action, 'product', entityId, enrichedMeta, now).run().catch(() => {});
-          }
+            try {
+              await db.prepare(
+                `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+              ).bind(userId, userId, action, 'product', entityId, enrichedMeta, now).run();
+            } catch {
+              await db.prepare(
+                `UPDATE audit_logs SET tenant_id = ? WHERE entity_id = ? AND action = ? AND created_at = ?`
+              ).bind(writeTenant, entityId, action, now).run().catch(() => {});
+            }
         }
       }
     }

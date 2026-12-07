@@ -200,6 +200,25 @@ export default function KitchenDisplay() {
     }
   }, [t]);
 
+  const fetchStations = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      const body = await apiFetch<{ success: boolean; stations?: ApiStationDto[] }>(
+        '/mobile/kds/stations',
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted || !body.success) return;
+      setApiStations(body.stations ?? []);
+    } catch (err) {
+      if (controller.signal.aborted || err instanceof Error && err.name === 'AbortError') {
+        return;
+      }
+      // Stations are optional; swallow failures so order polling continues.
+    }
+  }, []);
+
   useEffect(() => {
     void fetchOrders();
     void fetchStations();

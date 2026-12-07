@@ -136,7 +136,7 @@ export default function FranchiseReportsPage() {
         </div>
       </div>
 
-      {failedLocations.length > 0 && (
+      {partialFailure && (
         <div
           role="alert"
           className="flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200"
@@ -144,9 +144,9 @@ export default function FranchiseReportsPage() {
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
           <div>
             <p className="font-semibold">
-              Không thể tải dữ liệu cho {failedLocations.length} chi nhánh:
+              Không thể tải dữ liệu cho {(metricsQuery.data?.failedCount ?? 0)} chi nhánh:
             </p>
-            <p className="text-xs text-amber-200/80">{failedLocations.join(', ')}</p>
+            <p className="text-xs text-amber-200/80">Vui lòng thử lại sau / Failed locations unavailable</p>
           </div>
         </div>
       )}

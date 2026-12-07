@@ -20,6 +20,14 @@ export function formatPromotionDiscount(promo: Promotion): string {
   return base;
 }
 
+export function formatPromotionBaseDiscount(promo: Promotion): string {
+  return `${promo.percent}%`;
+}
+
+export function isFixedDiscountPromotion(promo: Promotion): boolean {
+  return (promo.discount_type || promo.type) === 'fixed';
+}
+
 export function formatPromotionExpiry(expiresAt: string | null): string {
   if (!expiresAt) return '';
   const d = new Date(expiresAt);
