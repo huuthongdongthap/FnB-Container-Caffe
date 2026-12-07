@@ -1,4 +1,6 @@
 import React from 'react';
+import { webcrypto } from 'node:crypto';
+import { useAuthStore } from '@/hooks/stores/use-auth-store';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderWithProviders, screen, fireEvent, waitFor } from '@/test-utils';
 
@@ -148,10 +150,13 @@ function setupMocks(overrides: {
 describe('AdminPOSPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    sessionStorage.clear(); localStorage.clear();
+    useAuthStore.setState({ user: null, sessionVersion: 0 });
+    vi.stubGlobal('crypto', webcrypto);
     setupMocks();
   });
 
-  afterEach(() => vi.restoreAllMocks());
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
   it('renders without crashing', () => {
     renderWithProviders(<AdminPOSPage />);

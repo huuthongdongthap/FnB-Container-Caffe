@@ -4,16 +4,15 @@ Tất cả các thay đổi đáng kể của dự án F&B Caffe Container đư�
 
 ## [Unreleased]
 
-### Durable Object broadcast parity, deploy hygiene & static-analysis cleanup (2026-11-23)
+### POS checkout recovery & migration integrity — local branch (2026-12-06)
 
-- **fix(realtime-broadcast)** — Added shared `dispatchOrderBroadcast` (`packages/domain/order/policies/order-broadcast.ts`) that invokes `stub.fetch('https://do/broadcast', ...)` before checking `stub.broadcast`, preventing Cloudflare `workerd` DurableObjectStub Proxy RPC failures on `OrderBroadcaster`. Refactored `update-order`, `split-orders`, `payos-reconcile`, `refunds-handlers/mutation-handlers`, and `webhooks-handlers/payos` to dispatch complete cold-DO-safe `OrderEvent` payloads (preserving minimal-schema query fallbacks), and accepted `'completed'` in `worker/src/do/order-broadcast-event.ts`.
-- **fix(deploy-script)** — Appended `${SCRIPT_DIR}/worker/node_modules/.bin` to `PATH` in `deploy-cloudflare.sh` when present so root `npx --no-install wrangler` resolves without requiring global `wrangler` while preserving earlier `PATH` overrides in CI/tests.
-- **fix(hygiene)** — Replaced `@ts-ignore` in `packages/domain/order/commands/create-order-side-effects.ts` with a typed `PushEnv` binding `AURA_DB: db`, and removed the `react-hooks/exhaustive-deps` suppression in `src/components/stitch/StitchPOSNew-customer-lookup.tsx` using `useCallback` and callback refs.
-
-### UAT 6-flow hardening & Playwright alignment — deployed to production (`27a04144`, 2026-11-23)
-
-- **fix(uat-hardening)** — Merged PRs `#108`–`#146` covering order cancellation refunds, voucher ownership and redemption guards, table release and occupancy checks, shift payout actor enforcement, HQ tenant normalization, shift reconciliation and customer spend query hardening, KDS local-flow alignment, and pre-existing Playwright spec alignment (`mobile-login`, `stitch-routes`).
-- **Production Deploy (`27a04144`, 0 D1 migrations):** Worker `aura-space-worker` deployed `97385200-3bd6-474d-83ee-9965ab819070` (rollback baseline `44babe91-1e5f-42fd-b3cb-a6590b0c74fb`); Pages `fnb-caffe-container` (`https://auraspace.cafe`) deployed `dc5dc3b5-9bb3-4deb-b709-be7dcd978d31` (rollback baseline `32a30b2e-f0f8-41f7-907e-1fe8f4b5608e`); post-deploy API/readiness/RBAC/SPA smoke passed.
+- **fix(pos, high)** — Separate accepted orders from payment-link creation. Consume the accepted cart once, persist only tenant/operator-scoped opaque order references and draft hashes, and reuse the order-create `Idempotency-Key` after uncertain network outcomes. Missing WebCrypto blocks submission instead of sending an unprotected order.
+- **fix(pos-payment)** — Restore and reconcile pending PayOS orders on mount, focus and polling even with the QR dialog minimized. Shared recovery publishes late acceptance and preserves submission locks across same-operator session refreshes even without browser storage. Link retry/cancellation share a synchronous lock; paid, terminal and missing orders clear recovery state without erasing the next cart or customer. Stale responses after settlement or a session change cannot reopen QR.
+- **fix(pos-validation)** — Repeated delivery validation refocuses the first invalid field; checkout locks prevent duplicate submissions. Receipt shipping, service fee and cashback use the same checkout calculation, including the PayOS minimum remainder.
+- **fix(migrations, high)** — Guard catalog/integration rebuilds and rollbacks against schema drift, unknown dependencies, incompatible legacy keys and row loss. Preserve populated child rows, exact rollback metadata and allocator high-water marks; generate text IDs for new ERPNext mappings. Runtime rollback retains append-only audit enforcement, inventory-owned schema and customer-facing table data. See `runbook-d1-backup-restore.md` for explicit rollback boundaries.
+- **fix(migration-tools)** — Mask SQL literals/comments when identifying executable DDL, reject ambiguous single-quoted schema identifiers, and validate checksum-pinned runtime trigger definitions before preparing residual resume SQL. ERPNext accounting accepts both legacy numeric and new text mapping IDs and keeps successful scoped misses tenant-scoped.
+- **fix(d1-tools, high)** — Require explicit mode/database and reject ambiguous CLI arguments before Wrangler. Local backups never call Time Travel; exports use unique private directories and remote bookmark JSON is validated. SQL imports require exact mode/target confirmation, pin config/state and preserve invocation failures. Offline CLI tests validate routing only; remote recovery remains unverified.
+- **Release boundary:** Local changes only. Remote D1 migrations, production deployment, commit, push and merge have not been performed. Cash-drawer hardware wiring remains outside this change.
 
 ### POS currency display consistency & safe explicit D1 migration resume (2026-11-22)
 

@@ -66,6 +66,9 @@ export interface SyncStatusInfo {
   status: 'synced' | 'pending' | 'error';
   pendingItems: number;
   errorMessage?: string;
+  configured?: boolean;
+  manualSyncSupported?: boolean;
+  logs?: Array<Record<string, unknown>>;
 }
 
 interface AdminResult {

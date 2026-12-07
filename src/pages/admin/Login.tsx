@@ -8,6 +8,10 @@ import { StitchAdminLoginNew } from '@/components/stitch';
 import type { LoginStatus } from '@/components/stitch/StitchAdminLoginNew';
 import { useAuthStore } from '@/hooks/stores/use-auth-store';
 
+function isDemoLoginEnabled(): boolean {
+  return import.meta.env.DEV || import.meta.env.VITE_ENABLE_DEMO_LOGIN === 'true';
+}
+
 interface AdminLoginProps {
   onSubmit?: (email: string, password: string) => Promise<void>;
   onSuccess?: () => void;
@@ -17,6 +21,7 @@ interface AdminLoginProps {
 export default function AdminLogin({ onSubmit, onSuccess, error: externalError }: Readonly<AdminLoginProps>) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const demoLoginEnabled = isDemoLoginEnabled();
   const [status, setStatus] = useState<LoginStatus>('idle');
   const [lastError, setLastError] = useState<string | undefined>();
 
@@ -55,40 +60,39 @@ export default function AdminLogin({ onSubmit, onSuccess, error: externalError }
   const isDemoGuestEnabled = import.meta.env.VITE_ENABLE_DEMO_GUEST === 'true';
 
   const handleGuestLogin = useCallback(async () => {
-    if (!isDemoGuestEnabled) return;
-    setStatus('loading');
-    setLastError(undefined);
-    const demoEmail = import.meta.env.VITE_DEMO_ADMIN_EMAIL;
-    const demoPassword = import.meta.env.VITE_DEMO_ADMIN_PASSWORD;
+    if (!demoLoginEnabled) return;
+    const demoEmail = String(import.meta.env.VITE_DEMO_ADMIN_EMAIL || '').trim();
+    const demoPassword = String(import.meta.env.VITE_DEMO_ADMIN_PASSWORD || '');
     if (!demoEmail || !demoPassword) {
       setLastError(t('adminLogin.loginFailed'));
       setStatus('error');
       return;
     }
+    setStatus('loading');
+    setLastError(undefined);
     try {
       await useAuthStore.getState().login(demoEmail, demoPassword);
-      const currentUser = useAuthStore.getState().user;
-      if (!currentUser) {
-        throw new Error(useAuthStore.getState().error || t('adminLogin.loginFailed'));
+      if (!useAuthStore.getState().user) {
+        const authError = useAuthStore.getState().error || t('adminLogin.loginFailed');
+        throw new Error(authError);
       }
-      setStatus('success');
       if (onSuccess) {
         onSuccess();
       } else {
         navigate('/admin');
       }
+      setStatus('success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : t('adminLogin.loginFailed');
       setLastError(msg);
       setStatus('error');
     }
-  }, [isDemoGuestEnabled, navigate, onSuccess, t]);
+  }, [navigate, onSuccess, t]);
 
   return (
     <StitchAdminLoginNew
       onLogin={handleLogin}
-      onGuestLogin={isDemoGuestEnabled ? handleGuestLogin : undefined}
-      forgotPasswordHref="/forgot-password"
+      onGuestLogin={demoLoginEnabled ? handleGuestLogin : undefined}
       status={status}
       errorMessage={lastError ?? externalError ?? undefined}
       brandName={brandConfig.brand.nameShort}

@@ -1042,21 +1042,35 @@ describe('Floor Plan, Cal.com Bookings, ERPNext & OpenAPI v1 Cutover (20261029_0
     expect(erpVendorBody.success).toBe(true);
     expect(erpVendorBody.data.length).toBeGreaterThanOrEqual(2);
 
-    const erpWhSecret = 'erp-pos-cutover-secret';
-    const erpWhBody = JSON.stringify({
+    const erpWebhookPayload = JSON.stringify({
       doctype: 'POS Invoice',
       docname: 'ACC-PSINV-2026-00001',
       action: 'on_submit',
     });
+    const erpWebhookUnsignedRes = await app.request(
+      'http://localhost/api/erpnext-pos/webhook',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: erpWebhookPayload,
+      },
+      env,
+    );
+    expect(erpWebhookUnsignedRes.status).toBe(401);
+
+    const { createHmac } = await import('node:crypto');
+    const erpWebhookSig = createHmac('sha256', erpWebhookSecret)
+      .update(erpWebhookPayload)
+      .digest('base64');
     const erpWebhookRes = await app.request(
       'http://localhost/api/erpnext-pos/webhook',
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-Frappe-Webhook-Signature': createHmac('sha256', erpWhSecret).update(erpWhBody).digest('hex'),
+          'X-Frappe-Webhook-Signature': erpWebhookSig,
         },
-        body: erpWhBody,
+        body: erpWebhookPayload,
       },
       { ...env, ERPNEXT_WEBHOOK_SECRET: erpWhSecret },
     );

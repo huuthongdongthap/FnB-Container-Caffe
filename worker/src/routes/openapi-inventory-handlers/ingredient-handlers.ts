@@ -187,17 +187,13 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
     let total = 0;
     let itemResults: any[] = [];
     let sqlTenantScoped = false;
-    let usedInventoryItemsFallback = false;
-    let invWhere = '';
-    const invParams: (string | number)[] = [];
-    let summary: {
-      lowStockCount: number;
-      outOfStockCount: number;
-      totalItems?: number;
-      totalValue?: number;
-      totalCount?: number;
-      totalValuationVnd?: number;
-    } | undefined;
+    let summary = {
+      totalCount: 0,
+      lowStockCount: 0,
+      outOfStockCount: 0,
+      totalValuationVnd: 0,
+    };
+
     try {
       if (tenantId !== '*') {
         try {
@@ -305,7 +301,7 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
         invParams.push(query.category);
       }
       if (query.isActive !== undefined) {
-        invWhere += invWhere ? `AND ${invActiveExpr} = ? ` : `WHERE ${invActiveExpr} = ? `;
+        invWhere += invWhere ? 'AND COALESCE(active, 1) = ? ' : 'WHERE COALESCE(active, 1) = ? ';
         invParams.push(query.isActive ? 1 : 0);
       }
       if (query.lowStock === true) {
@@ -321,7 +317,7 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
                COUNT(*) as total,
                SUM(CASE WHEN COALESCE(current_stock, 0) > 0 AND COALESCE(current_stock, 0) <= COALESCE(min_stock, 0) THEN 1 ELSE 0 END) as low_stock_count,
                SUM(CASE WHEN COALESCE(current_stock, 0) <= 0 THEN 1 ELSE 0 END) as out_of_stock_count,
-               COALESCE(SUM(MAX(0, COALESCE(current_stock, 0)) * ${invCostExpr}), 0) as total_valuation_vnd
+               COALESCE(SUM(MAX(0, COALESCE(current_stock, 0)) * COALESCE(cost_per_unit, 0)), 0) as total_valuation_vnd
              FROM inventory_items ${scopedInvWhere}`
           ).bind(...invParams, tenantId).first()) as {
             total?: number;
@@ -338,7 +334,7 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
           };
 
           const items = await db.prepare(
-            `SELECT *, ${invSkuExpr} as sku, ${invCostExpr} as cost_per_unit FROM inventory_items ${scopedInvWhere} ORDER BY name ASC LIMIT ? OFFSET ?`
+            `SELECT *, COALESCE(sku, id) as sku, COALESCE(cost_per_unit, 0) as cost_per_unit FROM inventory_items ${scopedInvWhere} ORDER BY name ASC LIMIT ? OFFSET ?`
           ).bind(...invParams, tenantId, limit, offset).all();
           itemResults = items.results || [];
           sqlTenantScoped = true;
@@ -356,7 +352,7 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
                COUNT(*) as total,
                SUM(CASE WHEN COALESCE(current_stock, 0) > 0 AND COALESCE(current_stock, 0) <= COALESCE(min_stock, 0) THEN 1 ELSE 0 END) as low_stock_count,
                SUM(CASE WHEN COALESCE(current_stock, 0) <= 0 THEN 1 ELSE 0 END) as out_of_stock_count,
-               COALESCE(SUM(MAX(0, COALESCE(current_stock, 0)) * ${invCostExpr}), 0) as total_valuation_vnd
+               COALESCE(SUM(MAX(0, COALESCE(current_stock, 0)) * COALESCE(cost_per_unit, 0)), 0) as total_valuation_vnd
              FROM inventory_items ${invWhere}`
           ).bind(...invParams).first()) as {
             total?: number;
@@ -373,7 +369,7 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
           };
 
           const items = await db.prepare(
-            `SELECT *, ${invSkuExpr} as sku, ${invCostExpr} as cost_per_unit FROM inventory_items ${invWhere} ORDER BY name ASC LIMIT ? OFFSET ?`
+            `SELECT *, COALESCE(sku, id) as sku, COALESCE(cost_per_unit, 0) as cost_per_unit FROM inventory_items ${invWhere} ORDER BY name ASC LIMIT ? OFFSET ?`
           ).bind(...invParams, fetchLimit, fetchOffset).all();
           itemResults = items.results || [];
         }
@@ -388,8 +384,7 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
           filtered.push(item);
         }
       }
-      tenantVerifiedRows = filtered;
-      if (!sqlTenantScoped || filtered.length !== itemResults.length || (offset === 0 && filtered.length < limit)) {
+      if (!sqlTenantScoped) {
         total = filtered.length;
         summary = {
           totalCount: filtered.length,
@@ -524,7 +519,7 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
       success: true,
       data: itemResults,
       meta: { page, limit, total, totalPages: Math.ceil(total / limit) },
-      ...(apiSummary ? { summary: apiSummary } : {}),
+      summary,
     });
   });
 
@@ -649,26 +644,24 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
 
       if (ingCols) {
         const batchStmts: CanonicalD1Statement[] = [];
-        if (ingCols.has('tenant_id') || tenantId === 'default') {
-          batchStmts.push(
-            buildDynamicInsert('ingredients', ingCols, [
-              ['id', id],
-              ['name', body.name],
-              ['sku', body.sku],
-              ['category', body.category || 'raw'],
-              ['unit', body.unit],
-              ['cost_per_unit', openingCost],
-              ['current_stock', openingStock],
-              ['min_stock', body.minStock || 0],
-              ['max_stock', body.maxStock || 0],
-              ['is_active', isActiveInt],
-              ['supplier_id', body.supplierId || null],
-              ['tenant_id', writeTenant],
-              ['created_at', now],
-              ['updated_at', now],
-            ])
-          );
-        }
+        batchStmts.push(
+          buildDynamicInsert('ingredients', ingCols, [
+            ['id', id],
+            ['name', body.name],
+            ['sku', body.sku],
+            ['category', body.category || 'raw'],
+            ['unit', body.unit],
+            ['cost_per_unit', openingCost],
+            ['current_stock', openingStock],
+            ['min_stock', body.minStock || 0],
+            ['max_stock', body.maxStock || 0],
+            ['is_active', isActiveInt],
+            ['supplier_id', body.supplierId || null],
+            ['tenant_id', writeTenant],
+            ['created_at', now],
+            ['updated_at', now],
+          ])
+        );
         if (invCols && (invCols.has('tenant_id') || tenantId === 'default')) {
           batchStmts.push(
             buildDynamicInsert(
@@ -695,12 +688,7 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
             )
           );
         }
-        if (
-          openingStock > 0 &&
-          smCols &&
-          (ingCols.has('tenant_id') || tenantId === 'default') &&
-          (smCols.has('tenant_id') || tenantId === 'default')
-        ) {
+        if (openingStock > 0 && smCols && (smCols.has('tenant_id') || tenantId === 'default')) {
           const openMovId = `mov_${crypto.randomUUID()}`;
           batchStmts.push(
             buildDynamicInsert('stock_movements', smCols, [
@@ -718,9 +706,7 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
           );
         }
         try {
-          if (batchStmts.length > 0) {
-            await runAtomicBatch(canonicalDb, batchStmts);
-          }
+          await runAtomicBatch(canonicalDb, batchStmts);
         } catch (err) {
           if (isUniqueConstraintError(err)) {
             return c.json({ success: false, error: 'SKU already exists' }, 409);
@@ -925,7 +911,7 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
                 isActiveInt,
                 now,
                 now
-              ) as unknown as CanonicalD1Statement
+              ) as unknown as CanonicalD1Statement,
             ]);
           } else {
             throw lastErr;
@@ -1010,18 +996,11 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
     let ingredient: any = null;
     if (!usingCanonical) {
       ingredient = await db.prepare('SELECT * FROM ingredients WHERE id = ?').bind(id).first();
-    }
-    if (!ingredient) {
-      // Non-default tenants with a tenant-less legacy `ingredients` table only get an
-      // `inventory_items` row, so the response must read the mirror when the legacy lookup misses.
+    } else {
       ingredient = await db
-        .prepare('SELECT *, COALESCE(sku, id) as sku, COALESCE(cost_per_unit, unit_cost, 0) as cost_per_unit FROM inventory_items WHERE id = ?')
+        .prepare('SELECT *, id as sku, COALESCE(cost_per_unit, unit_cost, 0) as cost_per_unit FROM inventory_items WHERE id = ?')
         .bind(id)
-        .first()
-        .catch(() => null);
-      if (!ingredient) {
-        ingredient = await db.prepare('SELECT * FROM inventory_items WHERE id = ?').bind(id).first().catch(() => null);
-      }
+        .first();
       if (ingredient) {
         ingredient = { ...ingredient, sku: body.sku };
       }
@@ -1054,7 +1033,7 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
       usingCanonical = true;
     }
     if (!existing) {
-      existing = await db.prepare('SELECT *, COALESCE(sku, id) as sku, COALESCE(cost_per_unit, unit_cost, 0) as cost_per_unit FROM inventory_items WHERE id = ?').bind(id).first().catch(() => null);
+      existing = await db.prepare('SELECT *, COALESCE(sku, id) as sku, COALESCE(cost_per_unit, 0) as cost_per_unit FROM inventory_items WHERE id = ?').bind(id).first().catch(() => null);
       if (existing) {
         usingCanonical = true;
       }
@@ -1069,51 +1048,6 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
     if (!existing || !hasVerifiedTenantOwnership) {
       return c.json({ success: false, error: 'Ingredient not found' }, 404);
     }
-
-    // Optimistic concurrency precondition checks to prevent stale form snapshots from overwriting live stock/cost
-    const hasPrecondition =
-      body.expectedUpdatedAt !== undefined ||
-      body.expectedCurrentStock !== undefined ||
-      body.expectedCostPerUnit !== undefined;
-    const concurrentModification = (message: string) =>
-      c.json(
-        { success: false, error: message, code: 'INGREDIENT_CONCURRENT_MODIFICATION' },
-        409
-      );
-    if (
-      body.expectedUpdatedAt !== undefined &&
-      existing.updated_at !== undefined &&
-      existing.updated_at !== null &&
-      String(existing.updated_at) !== String(body.expectedUpdatedAt)
-    ) {
-      return concurrentModification('Ingredient was modified concurrently. Please reload and try again.');
-    }
-    if (
-      body.expectedCurrentStock !== undefined &&
-      Number(existing.current_stock ?? 0) !== Number(body.expectedCurrentStock)
-    ) {
-      return concurrentModification('Ingredient stock changed concurrently. Please reload and try again.');
-    }
-    if (
-      body.expectedCostPerUnit !== undefined &&
-      Number(existing.cost_per_unit ?? existing.unit_cost ?? 0) !== Number(body.expectedCostPerUnit)
-    ) {
-      return concurrentModification('Ingredient cost changed concurrently. Please reload and try again.');
-    }
-    const buildPreconditionWhere = (): string => {
-      const clauses: string[] = [];
-      if (body.expectedUpdatedAt !== undefined) clauses.push('updated_at = ?');
-      if (body.expectedCurrentStock !== undefined) clauses.push('COALESCE(current_stock, 0) = ?');
-      if (body.expectedCostPerUnit !== undefined) clauses.push('COALESCE(cost_per_unit, 0) = ?');
-      return clauses.length ? ` AND ${clauses.join(' AND ')}` : '';
-    };
-    const preconditionParams = (): (string | number)[] => {
-      const values: (string | number)[] = [];
-      if (body.expectedUpdatedAt !== undefined) values.push(String(body.expectedUpdatedAt));
-      if (body.expectedCurrentStock !== undefined) values.push(Number(body.expectedCurrentStock));
-      if (body.expectedCostPerUnit !== undefined) values.push(Number(body.expectedCostPerUnit));
-      return values;
-    };
 
     // Reject direct stock balance overrides after tenant authorization check
     if (
@@ -1130,6 +1064,7 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
         400
       );
     }
+
     const isLegacyUnscopedRow =
       existing.tenant_id === undefined || existing.tenant_id === null;
     const rawExistingTenant = existing?.tenant_id && String(existing.tenant_id).trim() && String(existing.tenant_id).trim() !== '*'
@@ -1215,21 +1150,16 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
     const buildUpdateStmts = (opts: { scoped: boolean; withMirror: boolean }): CanonicalD1Statement[] => {
       const stmts: CanonicalD1Statement[] = [];
       const tenantWhere = opts.scoped ? " AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?" : '';
-      const preconditionWhere = buildPreconditionWhere();
       if (!usingCanonical) {
-        const ingBinds = opts.scoped
-          ? [...params, effectiveRowTenant, ...preconditionParams()]
-          : [...params, ...preconditionParams()];
+        const ingBinds = opts.scoped ? [...params, effectiveRowTenant] : [...params];
         stmts.push(
-          db.prepare(`UPDATE ingredients SET ${updates.join(', ')} WHERE id = ?${tenantWhere}${preconditionWhere}`).bind(...ingBinds) as unknown as CanonicalD1Statement
+          db.prepare(`UPDATE ingredients SET ${updates.join(', ')} WHERE id = ?${tenantWhere}`).bind(...ingBinds) as unknown as CanonicalD1Statement
         );
       }
       if (opts.withMirror || usingCanonical) {
-        const invBinds = opts.scoped
-          ? [...canonicalParams, effectiveRowTenant, ...preconditionParams()]
-          : [...canonicalParams, ...preconditionParams()];
+        const invBinds = opts.scoped ? [...canonicalParams, effectiveRowTenant] : [...canonicalParams];
         stmts.push(
-          db.prepare(`UPDATE inventory_items SET ${canonicalUpdates.join(', ')} WHERE id = ?${tenantWhere}${preconditionWhere}`).bind(...invBinds) as unknown as CanonicalD1Statement
+          db.prepare(`UPDATE inventory_items SET ${canonicalUpdates.join(', ')} WHERE id = ?${tenantWhere}`).bind(...invBinds) as unknown as CanonicalD1Statement
         );
       }
       return stmts;
@@ -1250,9 +1180,6 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
         const results = await runAtomicBatch(db as unknown as CanonicalD1Database, buildUpdateStmts(attempt));
         const primaryChanges = results[0]?.meta?.changes;
         if (typeof primaryChanges === 'number' && primaryChanges === 0) {
-          if (hasPrecondition) {
-            return concurrentModification('Ingredient was modified concurrently. Please reload and try again.');
-          }
           if (attempt.scoped && isLegacyUnscopedRow && hasVerifiedTenantOwnership) {
             continue;
           }
@@ -1282,7 +1209,7 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
       ingredient = await db.prepare('SELECT * FROM ingredients WHERE id = ?').bind(id).first();
     }
     if (!ingredient) {
-      ingredient = await db.prepare('SELECT *, COALESCE(sku, id) as sku, COALESCE(cost_per_unit, unit_cost, 0) as cost_per_unit FROM inventory_items WHERE id = ?').bind(id).first();
+      ingredient = await db.prepare('SELECT *, COALESCE(sku, id) as sku, COALESCE(cost_per_unit, 0) as cost_per_unit FROM inventory_items WHERE id = ?').bind(id).first();
     }
     return c.json({ success: true, data: ingredient });
   });

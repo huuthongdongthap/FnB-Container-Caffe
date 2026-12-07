@@ -3,6 +3,7 @@
 import { useTranslation } from 'react-i18next';
 import { cn } from '@/lib/cn';
 import { Search, Coffee } from 'lucide-react';
+import { useEffect, useRef } from 'react';
 import { MenuItemCard } from './StitchPOSNew-menu-item-card';
 import { AddOnChip } from './StitchPOSNew-add-on-chip';
 import type { POSNewMenuItem, POSNewAddOn, POSOrderType } from './StitchPOSNew-types';
@@ -30,6 +31,9 @@ interface MenuSectionProps {
   deliveryRecipientPhone?: string;
   onDeliveryRecipientPhoneChange?: (phone: string) => void;
   hasSelectedCustomer?: boolean;
+  deliveryErrors?: { address?: string; name?: string; phone?: string };
+  firstInvalidField?: 'address' | 'name' | 'phone' | null;
+  invalidFocusSeq?: number;
 }
 
 export function MenuSection({
@@ -54,8 +58,22 @@ export function MenuSection({
   deliveryRecipientPhone = '',
   onDeliveryRecipientPhoneChange,
   hasSelectedCustomer = false,
+  deliveryErrors,
+  firstInvalidField,
+  invalidFocusSeq,
 }: MenuSectionProps) {
   const { t } = useTranslation();
+  const addressRef = useRef<HTMLInputElement>(null);
+  const nameRef = useRef<HTMLInputElement>(null);
+  const phoneRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!firstInvalidField || orderType !== 'delivery') return;
+    if (firstInvalidField === 'address') addressRef.current?.focus();
+    if (firstInvalidField === 'name') nameRef.current?.focus();
+    if (firstInvalidField === 'phone') phoneRef.current?.focus();
+  }, [firstInvalidField, orderType, invalidFocusSeq]);
+
   return (
     <section
       className={cn(
@@ -112,51 +130,84 @@ export function MenuSection({
         </div>
         {orderType === 'delivery' && onDeliveryAddressChange && (
           <div className="flex flex-col gap-2 max-w-2xl">
-            <input
-              type="text"
-              data-testid="pos-delivery-address-input"
-              value={deliveryAddress}
-              onChange={(e) => onDeliveryAddressChange(e.target.value)}
-              placeholder={t('orderMgmt.searchField.address', { defaultValue: 'Địa chỉ giao hàng (bắt buộc)' })}
-              aria-label={t('orderMgmt.searchField.address', { defaultValue: 'Địa chỉ giao hàng' })}
-              className={cn(
-                'w-full rounded-lg border bg-[var(--aura-surface-container-low)]/75 px-3.5 py-2 text-xs text-[var(--aura-text-primary,#eae1db)] placeholder:text-[var(--aura-text-muted,#8A8E96)] outline-none focus:border-amber-400',
-                !deliveryAddress.trim() ? 'border-amber-400/50' : 'border-white/15'
+            <div className="flex flex-col gap-1">
+              <input
+                type="text"
+                ref={addressRef}
+                data-testid="pos-delivery-address-input"
+                value={deliveryAddress}
+                onChange={(e) => onDeliveryAddressChange(e.target.value)}
+                placeholder={t('orderMgmt.searchField.address', { defaultValue: 'Địa chỉ giao hàng (bắt buộc)' })}
+                aria-label={t('orderMgmt.searchField.address', { defaultValue: 'Địa chỉ giao hàng' })}
+                aria-invalid={!!deliveryErrors?.address}
+                aria-describedby={deliveryErrors?.address ? 'pos-delivery-address-error' : undefined}
+                className={cn(
+                  'w-full rounded-lg border bg-[var(--aura-surface-container-low)]/75 px-3.5 py-2 text-xs text-[var(--aura-text-primary,#eae1db)] placeholder:text-[var(--aura-text-muted,#8A8E96)] outline-none focus:border-amber-400',
+                  !deliveryAddress.trim() ? 'border-amber-400/50' : 'border-white/15',
+                  deliveryErrors?.address ? 'border-red-500/60 ring-1 ring-red-500' : ''
+                )}
+              />
+              {deliveryErrors?.address && (
+                <p id="pos-delivery-address-error" className="text-[11px] text-red-400 mt-1" role="alert">
+                  {deliveryErrors.address}
+                </p>
               )}
-            />
+            </div>
             {(onDeliveryRecipientNameChange || onDeliveryRecipientPhoneChange) && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {onDeliveryRecipientNameChange && (
-                  <input
-                    type="text"
-                    required={!hasSelectedCustomer}
-                    aria-required={!hasSelectedCustomer}
-                    data-testid="pos-delivery-recipient-name"
-                    value={deliveryRecipientName}
-                    onChange={(e) => onDeliveryRecipientNameChange(e.target.value)}
-                    placeholder="Tên người nhận (bắt buộc)"
-                    aria-label="Tên người nhận"
-                    className={cn(
-                      'w-full rounded-lg border bg-[var(--aura-surface-container-low)]/75 px-3.5 py-2 text-xs text-[var(--aura-text-primary,#eae1db)] placeholder:text-[var(--aura-text-muted,#8A8E96)] outline-none focus:border-amber-400',
-                      !hasSelectedCustomer && !deliveryRecipientName.trim() ? 'border-amber-400/50' : 'border-white/15',
+                  <div className="flex flex-col gap-1">
+                    <input
+                      type="text"
+                      ref={nameRef}
+                      required={!hasSelectedCustomer}
+                      aria-required={!hasSelectedCustomer}
+                      data-testid="pos-delivery-recipient-name"
+                      value={deliveryRecipientName}
+                      onChange={(e) => onDeliveryRecipientNameChange(e.target.value)}
+                      placeholder="Tên người nhận (bắt buộc)"
+                      aria-label="Tên người nhận"
+                      aria-invalid={!!deliveryErrors?.name}
+                      aria-describedby={deliveryErrors?.name ? 'pos-delivery-name-error' : undefined}
+                      className={cn(
+                        'w-full rounded-lg border bg-[var(--aura-surface-container-low)]/75 px-3.5 py-2 text-xs text-[var(--aura-text-primary,#eae1db)] placeholder:text-[var(--aura-text-muted,#8A8E96)] outline-none focus:border-amber-400',
+                        !hasSelectedCustomer && !deliveryRecipientName.trim() ? 'border-amber-400/50' : 'border-white/15',
+                        deliveryErrors?.name ? 'border-red-500/60 ring-1 ring-red-500' : ''
+                      )}
+                    />
+                    {deliveryErrors?.name && (
+                      <p id="pos-delivery-name-error" className="text-[11px] text-red-400 mt-1" role="alert">
+                        {deliveryErrors.name}
+                      </p>
                     )}
-                  />
+                  </div>
                 )}
                 {onDeliveryRecipientPhoneChange && (
-                  <input
-                    type="tel"
-                    required={!hasSelectedCustomer}
-                    aria-required={!hasSelectedCustomer}
-                    data-testid="pos-delivery-recipient-phone"
-                    value={deliveryRecipientPhone}
-                    onChange={(e) => onDeliveryRecipientPhoneChange(e.target.value)}
-                    placeholder="SĐT người nhận (bắt buộc)"
-                    aria-label="SĐT người nhận"
-                    className={cn(
-                      'w-full rounded-lg border bg-[var(--aura-surface-container-low)]/75 px-3.5 py-2 text-xs text-[var(--aura-text-primary,#eae1db)] placeholder:text-[var(--aura-text-muted,#8A8E96)] outline-none focus:border-amber-400',
-                      !hasSelectedCustomer && !deliveryRecipientPhone.trim() ? 'border-amber-400/50' : 'border-white/15',
+                  <div className="flex flex-col gap-1">
+                    <input
+                      type="tel"
+                      ref={phoneRef}
+                      required={!hasSelectedCustomer}
+                      aria-required={!hasSelectedCustomer}
+                      data-testid="pos-delivery-recipient-phone"
+                      value={deliveryRecipientPhone}
+                      onChange={(e) => onDeliveryRecipientPhoneChange(e.target.value)}
+                      placeholder="SĐT người nhận (bắt buộc)"
+                      aria-label="SĐT người nhận"
+                      aria-invalid={!!deliveryErrors?.phone}
+                      aria-describedby={deliveryErrors?.phone ? 'pos-delivery-phone-error' : undefined}
+                      className={cn(
+                        'w-full rounded-lg border bg-[var(--aura-surface-container-low)]/75 px-3.5 py-2 text-xs text-[var(--aura-text-primary,#eae1db)] placeholder:text-[var(--aura-text-muted,#8A8E96)] outline-none focus:border-amber-400',
+                        !hasSelectedCustomer && !deliveryRecipientPhone.trim() ? 'border-amber-400/50' : 'border-white/15',
+                        deliveryErrors?.phone ? 'border-red-500/60 ring-1 ring-red-500' : ''
+                      )}
+                    />
+                    {deliveryErrors?.phone && (
+                      <p id="pos-delivery-phone-error" className="text-[11px] text-red-400 mt-1" role="alert">
+                        {deliveryErrors.phone}
+                      </p>
                     )}
-                  />
+                  </div>
                 )}
               </div>
             )}

@@ -9,12 +9,8 @@ import { createLogger } from './middleware/logger';
 import type { Env } from './types/env';
 import {
   checkOverdueOrders,
-  expireUnpaidOnlineOrders,
   checkInventoryAlerts,
-  retryPendingRefundLoyaltyWork,
   processErpnextRetryQueue,
-  processErpnextProductSync,
-  sendCashbackExpiryWarnings,
   syncMauticContacts,
   detectWinbackCandidates,
   detectBirthdayCandidates,
@@ -54,16 +50,12 @@ export async function handleScheduled(
     );
   };
 
-  safeWait('checkOverdueOrders', checkOverdueOrders(primaryEnv as unknown as Record<string, unknown>, '*'));
-  safeWait('expireUnpaidOnlineOrders', expireUnpaidOnlineOrders(primaryEnv as unknown as Record<string, unknown>, '*'));
-  safeWait('checkInventoryAlerts', checkInventoryAlerts(primaryEnv as unknown as Record<string, unknown>, '*'));
-  safeWait('retryPendingRefundLoyaltyWork', retryPendingRefundLoyaltyWork(primaryEnv));
-  safeWait('runPaymentReconciliation', runPaymentReconciliation(primaryEnv as unknown as Record<string, unknown>, { tenantId: '*' }));
-  safeWait('pruneOldMetrics', pruneOldMetrics(primaryDb, 30));
-  safeWait('processErpnextRetryQueue', processErpnextRetryQueue(primaryEnv as unknown as Record<string, unknown>, '*'));
-  safeWait('processErpnextProductSync', processErpnextProductSync(primaryEnv as unknown as Record<string, unknown>, '*'));
-  safeWait('sendCashbackExpiryWarnings', sendCashbackExpiryWarnings(primaryEnv as unknown as Record<string, unknown>, '*'));
-  safeWait('mauticSyncAndRetention', (async () => {
+  safeWait(checkOverdueOrders(primaryEnv as unknown as Record<string, unknown>, '*'));
+  safeWait(checkInventoryAlerts(primaryEnv as unknown as Record<string, unknown>, '*'));
+  safeWait(runPaymentReconciliation(primaryEnv as unknown as Record<string, unknown>));
+  safeWait(pruneOldMetrics(primaryDb, 7));
+  safeWait(processErpnextRetryQueue(primaryEnv as unknown as Record<string, unknown>, '*'));
+  safeWait((async () => {
     try {
       await syncMauticContacts(primaryEnv as unknown as Record<string, unknown>);
     } catch (error: unknown) {

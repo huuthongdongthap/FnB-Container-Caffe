@@ -185,24 +185,7 @@ export function expenseRoutes(app: import('hono').Hono<{ Bindings: Env }>): void
         }
       }
 
-      if (c.env.ERPNEXT_MOCK === 'true') {
-        const mockErpId = existingErpnextId || `mock-expense-${Date.now()}`;
-        if (db) {
-          const targetId = existingExpenseId || `exp_${crypto.randomUUID()}`;
-          await db
-            .prepare(
-              `INSERT INTO expenses (id, amount, category, date, description, erpnext_id, sync_status, tenant_id)
-               VALUES (?, ?, ?, ?, ?, ?, 'synced', ?)
-               ON CONFLICT(id) DO UPDATE SET erpnext_id = excluded.erpnext_id, sync_status = 'synced'`
-            )
-            .bind(targetId, data.amount, data.category, data.date, data.description || '', mockErpId, effectiveTenant)
-            .run()
-            .catch(() => {});
-        }
-        return c.json({ success: true, data: { name: mockErpId, mock: true, ...data }, synced: true });
-      }
-
-      const client = await resolveTenantErpnextClient(c.env, effectiveTenant);
+      const client = await resolveTenantErpnextClient(c.env, tenantId);
       if (!client) {
         return c.json({ success: false, error: 'ERPNext not configured' }, 503);
       }

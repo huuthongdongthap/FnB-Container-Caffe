@@ -84,8 +84,8 @@ export const supplierRoutes = {
     security: [{ BearerAuth: [] }],
     request: {
       query: PaginationQuerySchema.extend({
-        isActive: QueryBooleanSchema.optional(),
-        is_active: QueryBooleanSchema.optional(),
+        isActive: z.coerce.boolean().optional(),
+        is_active: z.coerce.boolean().optional(),
         search: z.string().optional(),
       }),
     },

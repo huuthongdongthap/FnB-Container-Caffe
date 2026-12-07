@@ -8,6 +8,7 @@ import { OVERDUE_THRESHOLD_MIN, WARNING_THRESHOLD_MIN, MAX_METRIC_AGE_SECONDS, p
 import { isSameSessionSnapshot, readSessionSnapshot, subscribeSessionChange } from '@/lib/client-session';
 import { KitchenOrder, KitchenStation } from './kitchen-display-types';
 import KitchenOrderCard from './kitchen-display-order-card';
+import { useShiftAttendance } from '@/hooks/use-shift-attendance';
 import {
   wrap, header, title, empty, kdsGrid, countRow,
   countBadge, retryBtn,
@@ -150,36 +151,18 @@ export default function KitchenDisplay() {
   const requestSeqRef = useRef(0);
   const inFlightRef = useRef(new Set<string>());
 
-  const fetchStations = useCallback(async () => {
-    if (!readSessionSnapshot().token) return;
-    try {
-      const res = await apiFetch<{
-        stations?: ApiStationDto[];
-        data?: ApiStationDto[];
-        category_mappings?: Array<{ category_id?: string; station_id?: string }>;
-      }>('/api/kitchen-stations');
-      const list = Array.isArray(res?.stations)
-        ? res.stations
-        : Array.isArray(res?.data)
-          ? res.data
-          : [];
-      const activeList = list.filter((s) => Boolean(s?.id && s?.name) && s.active !== 0 && s.active !== false);
-      if (activeList.length > 0) {
-        setApiStations(activeList);
-      }
-      if (Array.isArray(res?.category_mappings)) {
-        const nextMap = new Map<string, string>();
-        for (const m of res.category_mappings) {
-          if (m?.category_id && m?.station_id) {
-            nextMap.set(String(m.category_id), String(m.station_id));
-          }
-        }
-        setCategoryStationMap(nextMap);
-      }
-    } catch {
-      // Fall back to built-in stations when unconfigured
-    }
-  }, []);
+  // Attendance status gate
+  const {
+    attendance: shiftAttendance,
+    isClockedIn,
+    isError: attendanceError,
+    error: attendanceErrorObj,
+    isLoading: attendanceLoading,
+  } = useShiftAttendance();
+
+  // When attendance state is known and user is not clocked in, or attendance fetch failed, treat mutations as blocked.
+  // Note: while loading, we allow mutations — the backend enforces authorization anyway.
+  const attendanceBlocked = (!attendanceLoading && !isClockedIn) || Boolean(attendanceError || attendanceErrorObj);
 
   const fetchOrders = useCallback(async () => {
     abortRef.current?.abort();
@@ -217,6 +200,25 @@ export default function KitchenDisplay() {
     }
   }, [t]);
 
+  const fetchStations = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    try {
+      const body = await apiFetch<{ success: boolean; stations?: ApiStationDto[] }>(
+        '/mobile/kds/stations',
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted || !body.success) return;
+      setApiStations(body.stations ?? []);
+    } catch (err) {
+      if (controller.signal.aborted || err instanceof Error && err.name === 'AbortError') {
+        return;
+      }
+      // Stations are optional; swallow failures so order polling continues.
+    }
+  }, []);
+
   useEffect(() => {
     void fetchOrders();
     void fetchStations();
@@ -244,6 +246,7 @@ export default function KitchenDisplay() {
   }, [fetchOrders, fetchStations]);
 
   const updateStatus = useCallback(async (orderId: string, status: KitchenOrder['status']) => {
+    if (attendanceBlocked) return;
     if (inFlightRef.current.has(orderId)) return;
     const snap = readSessionSnapshot();
     inFlightRef.current.add(orderId);
@@ -418,8 +421,28 @@ export default function KitchenDisplay() {
 
   return (
     <div style={wrap}>
+      {/* Attendance status indicator */}
+      {attendanceError && (
+        <div style={{
+          padding: '10px 16px',
+          background: 'rgba(239, 68, 68, 0.15)',
+          borderBottom: '1px solid rgba(239, 68, 68, 0.3)',
+          color: '#FCA5A5',
+          fontSize: 13,
+          fontWeight: 500,
+        }}>
+          Không thể xác định trạng thái điểm danh / Failed to load attendance status
+      </div>
+      )}
       <div style={header}>
-        <h1 style={title}>{t('kds.kdsScreen', 'KDS Bếp')}</h1>
+        <div>
+          <h1 style={title}>KDS / Bếp</h1>
+          {attendanceError && (
+            <div style={{ fontSize: 11, color: '#FCA5A5', marginTop: 2 }}>
+              Attendance status unavailable
+            </div>
+          )}
+        </div>
         <div style={countRow}>
           <span style={{ ...countBadge, background: 'rgba(245, 158, 11, 0.2)', color: '#FCD34D' }}>
             {pendingCount} {t('kds.pendingShort', 'chờ')}
@@ -441,6 +464,30 @@ export default function KitchenDisplay() {
             {t('kds.shiftAttendance', 'Ca trực')}
           </button>
         </div>
+      </div>
+
+      {/* Attendance status row */}
+      <div style={{
+        padding: '8px 16px',
+        background: '#0A1A2E',
+        borderBottom: '1px solid rgba(201, 214, 223, 0.15)',
+        color: '#C9D6DF',
+        fontSize: 13,
+        fontWeight: 600,
+      }}>
+        {shiftAttendance?.status === 'active' ? (
+          <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            🕒 ACTIVE · {shiftAttendance.checkIn ? new Date(shiftAttendance.checkIn).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'IN'}
+          </span>
+        ) : shiftAttendance?.status === 'scheduled' ? (
+          '🕕 Scheduled — cannot clock out'
+        ) : attendanceLoading ? (
+          '⏳ Loading attendance...'
+        ) : attendanceError ? (
+          '❌ Attendance unavailable'
+        ) : (
+          '⛔ Not clocked in — mutations blocked'
+        )}
       </div>
 
       {/* Station filter tabs */}

@@ -18,10 +18,7 @@ import {
   usePublishMixpostPost,
 } from '@/hooks/use-mixpost-social';
 import type { Promotion } from './types';
-import {
-  buildPromotionFacebookDraft,
-  formatPromotionBaseDiscount,
-} from './promotion-announcement-helpers';
+import { buildPromotionFacebookDraft } from './promotion-announcement-helpers';
 
 interface FacebookPromoPublishPanelProps {
   promotion?: Promotion | null;
@@ -42,7 +39,6 @@ export function FacebookPromoPublishPanel({
     initialContent || (promotion ? buildPromotionFacebookDraft(promotion) : ''),
   );
   const [scheduledLocal, setScheduledLocal] = useState<string>('');
-  const [scheduleError, setScheduleError] = useState<string>('');
   const [selectedAccounts, setSelectedAccounts] = useState<number[]>([]);
 
   const accountsQuery = useMixpostAccounts(enabled);
@@ -57,17 +53,7 @@ export function FacebookPromoPublishPanel({
       setContent(buildPromotionFacebookDraft(promotion));
       publishMutation.reset();
     }
-  }, [
-    promotion?.code,
-    promotion?.percent,
-    promotion?.discount_type,
-    promotion?.type,
-    promotion?.discount_value,
-    promotion?.value,
-    promotion?.max_discount,
-    promotion?.min_order,
-    promotion?.expires_at,
-  ]);
+  }, [promotion?.code]);
 
   useEffect(() => {
     const firstAccount = fbAccounts[0];
@@ -101,16 +87,7 @@ export function FacebookPromoPublishPanel({
 
   const handlePublish = () => {
     if (selectedAccounts.length === 0 || !content.trim()) return;
-    let scheduledAtIso: string | undefined;
-    if (scheduledLocal.trim()) {
-      const parsed = new Date(scheduledLocal);
-      if (Number.isNaN(parsed.getTime())) {
-        setScheduleError(t('broadcast.fbInvalidSchedule'));
-        return;
-      }
-      scheduledAtIso = parsed.toISOString();
-    }
-    setScheduleError('');
+    const scheduledAtIso = scheduledLocal ? new Date(scheduledLocal).toISOString() : undefined;
     publishMutation.mutate({
       content: content.trim(),
       accounts: selectedAccounts,
@@ -141,7 +118,7 @@ export function FacebookPromoPublishPanel({
           <div className="flex flex-wrap gap-2">
             {availablePromotions.slice(0, 8).map((promo) => (
               <button
-                key={`${promo.tenant_id || 'default'}:${promo.code}`}
+                key={promo.code}
                 type="button"
                 onClick={() => handleSelectPromo(promo)}
                 className={`rounded-md border px-2.5 py-1 text-xs font-mono transition-colors ${
@@ -150,7 +127,7 @@ export function FacebookPromoPublishPanel({
                     : 'border-border bg-surface text-foreground hover:bg-muted/10'
                 }`}
               >
-                {promo.code} (-{formatPromotionBaseDiscount(promo)})
+                {promo.code} (-{promo.percent}%)
               </button>
             ))}
           </div>
@@ -249,11 +226,7 @@ export function FacebookPromoPublishPanel({
         label={t('broadcast.fbScheduleLabel')}
         type="datetime-local"
         value={scheduledLocal}
-        error={scheduleError || undefined}
-        onChange={(e) => {
-          setScheduledLocal(e.target.value);
-          if (scheduleError) setScheduleError('');
-        }}
+        onChange={(e) => setScheduledLocal(e.target.value)}
       />
 
       {/* Publish error or success */}

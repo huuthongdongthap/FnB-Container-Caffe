@@ -1991,7 +1991,21 @@ CREATE TABLE IF NOT EXISTS notifications ( tenant_id TEXT NOT NULL DEFAULT 'defa
 CREATE TABLE IF NOT EXISTS order_item_stations (order_item_id TEXT NOT NULL, station_id TEXT NOT NULL, started_at TEXT, ready_at TEXT, PRIMARY KEY (order_item_id, station_id));
 CREATE TABLE IF NOT EXISTS saas_pricing ( id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name_vi TEXT NOT NULL, name_en TEXT NOT NULL, description_vi TEXT, description_en TEXT, price_vnd INTEGER NOT NULL, price_usd REAL, currency TEXT NOT NULL DEFAULT 'VND', billing_period TEXT NOT NULL DEFAULT 'monthly', sort_order INTEGER NOT NULL DEFAULT 0, is_recommended INTEGER NOT NULL DEFAULT 0, features_vi TEXT NOT NULL DEFAULT '[]', features_en TEXT NOT NULL DEFAULT '[]', cta_text_vi TEXT NOT NULL DEFAULT 'Bắt đầu', cta_text_en TEXT NOT NULL DEFAULT 'Get Started', cta_link TEXT NOT NULL DEFAULT '/register', active INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')) );
 CREATE TABLE IF NOT EXISTS saas_tenants ( template_id TEXT, subdomain TEXT, owner_email TEXT, owner_name TEXT, owner_phone TEXT, config_json TEXT DEFAULT '{}',  id TEXT PRIMARY KEY, slug TEXT UNIQUE NOT NULL, name TEXT, tier TEXT NOT NULL DEFAULT 'BASIC', status TEXT NOT NULL DEFAULT 'trial', owner_user_id TEXT, trial_ends_at TEXT, current_period_end TEXT, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')) );
-CREATE TABLE IF NOT EXISTS table_qr_codes ( tenant_id TEXT NOT NULL DEFAULT 'default',  id INTEGER PRIMARY KEY AUTOINCREMENT, table_id INTEGER NOT NULL, slug TEXT NOT NULL, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')), UNIQUE(tenant_id, table_id), UNIQUE(tenant_id, slug) );
+CREATE TABLE IF NOT EXISTS sessions ( tenant_id TEXT NOT NULL DEFAULT 'default',  id TEXT PRIMARY KEY, user_id TEXT NOT NULL, token_hash TEXT NOT NULL DEFAULT '', refresh_token_hash TEXT NOT NULL DEFAULT '', access_token TEXT, refresh_token TEXT, is_trusted_device INTEGER NOT NULL DEFAULT 0, device_fingerprint TEXT, device_name TEXT, device_info TEXT, ip_address TEXT, expires_at TEXT NOT NULL, last_used_at TEXT, last_active_at TEXT DEFAULT (datetime('now')), created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')) );
+CREATE TABLE IF NOT EXISTS shift_reconciliations ( tenant_id TEXT NOT NULL DEFAULT 'default',  id TEXT PRIMARY KEY, shift_id TEXT NOT NULL, staff_id TEXT NOT NULL DEFAULT '', opening_float REAL NOT NULL DEFAULT 0, opening_cash REAL NOT NULL DEFAULT 0, cash_sales REAL NOT NULL DEFAULT 0, cash_refunds REAL NOT NULL DEFAULT 0, paid_outs REAL NOT NULL DEFAULT 0, expected_cash REAL NOT NULL DEFAULT 0, actual_cash REAL NOT NULL DEFAULT 0, variance REAL NOT NULL DEFAULT 0, variance_amount REAL NOT NULL DEFAULT 0, variance_pct REAL NOT NULL DEFAULT 0, variance_status TEXT NOT NULL DEFAULT 'balanced', status TEXT NOT NULL DEFAULT 'balanced', denominations TEXT NOT NULL DEFAULT '{}', cash_payment_total REAL NOT NULL DEFAULT 0, cash_payout_total REAL NOT NULL DEFAULT 0, notes TEXT, reconciled_by TEXT DEFAULT '', approved_by TEXT, reconciled_at TEXT NOT NULL DEFAULT (datetime('now')), created_at TEXT NOT NULL DEFAULT (datetime('now')) );
+CREATE TABLE IF NOT EXISTS signup_bonus_log ( id TEXT PRIMARY KEY, customer_id TEXT NOT NULL, campaign_id TEXT NOT NULL, bonus_vnd INTEGER NOT NULL DEFAULT 0, amount_vnd INTEGER NOT NULL DEFAULT 0, wallet_tx_id TEXT, phone TEXT, ip_hint TEXT, tenant_id TEXT NOT NULL DEFAULT 'default', granted_at TEXT NOT NULL DEFAULT (datetime('now')), UNIQUE(customer_id, campaign_id) );
+CREATE TABLE IF NOT EXISTS sop_reminders ( id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL DEFAULT 'default', template_id TEXT NOT NULL, kind TEXT NOT NULL, day_key TEXT NOT NULL, run_id TEXT, staff_id TEXT, staff_name TEXT, sent_at TEXT NOT NULL, acknowledged_at TEXT, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')) );
+CREATE TABLE IF NOT EXISTS sop_run_items ( id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL DEFAULT 'default', run_id TEXT NOT NULL, template_item_id TEXT NOT NULL, is_checked INTEGER NOT NULL DEFAULT 0, checked_at TEXT, checked_by TEXT, note TEXT, value REAL, created_at TEXT DEFAULT (datetime('now')) );
+CREATE TABLE IF NOT EXISTS sop_runs ( id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL DEFAULT 'default', template_id TEXT NOT NULL, template_version INTEGER NOT NULL, shift_id TEXT, staff_id TEXT NOT NULL, staff_name TEXT, shift_type TEXT NOT NULL DEFAULT 'any', status TEXT NOT NULL DEFAULT 'in_progress', scheduled_date TEXT, started_at TEXT NOT NULL, completed_at TEXT, abandoned_reason TEXT, reminder_sent_at TEXT, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')) );
+CREATE TABLE IF NOT EXISTS sop_template_items ( id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL DEFAULT 'default', template_id TEXT NOT NULL, label TEXT NOT NULL, description TEXT, order_index INTEGER NOT NULL DEFAULT 0, is_critical INTEGER NOT NULL DEFAULT 0, requires_note INTEGER NOT NULL DEFAULT 0, requires_value INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT (datetime('now')) );
+CREATE TABLE IF NOT EXISTS sop_templates ( id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL DEFAULT 'default', code TEXT NOT NULL, title TEXT NOT NULL, description TEXT, source TEXT NOT NULL DEFAULT 'SOP01', shift_type TEXT NOT NULL DEFAULT 'any', applicable_roles TEXT NOT NULL DEFAULT 'owner,manager,staff', version INTEGER NOT NULL DEFAULT 1, is_active INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')) );
+CREATE TABLE IF NOT EXISTS sop_violations ( id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL DEFAULT 'default', staff_id TEXT NOT NULL, staff_name TEXT, category TEXT NOT NULL, is_serious INTEGER NOT NULL DEFAULT 0, description TEXT, occurred_at TEXT, recorded_by TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'recorded', discipline_step TEXT, confirmed_by TEXT, confirmed_at TEXT, applied_by TEXT, applied_at TEXT, appeal_explanation TEXT, audit_log_id TEXT, closed_at TEXT, sanction_note TEXT, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')) );
+CREATE TABLE IF NOT EXISTS stock_movements ( tenant_id TEXT NOT NULL DEFAULT 'default',  id TEXT PRIMARY KEY, ingredient_id TEXT NOT NULL, type TEXT NOT NULL, quantity REAL NOT NULL, reference_id TEXT, reference_type TEXT, notes TEXT, created_by TEXT, created_at TEXT DEFAULT (datetime('now')), unit_cost REAL DEFAULT 0, receipt_key TEXT, FOREIGN KEY (ingredient_id) REFERENCES ingredients(id) ON DELETE CASCADE );
+CREATE TABLE IF NOT EXISTS subscription_invoices ( tenant_id TEXT NOT NULL DEFAULT 'default',  id TEXT PRIMARY KEY, subscription_id TEXT NOT NULL REFERENCES subscriptions(id), amount_vnd INTEGER NOT NULL, currency TEXT NOT NULL DEFAULT 'VND', status TEXT NOT NULL DEFAULT 'pending', period_start TEXT NOT NULL, period_end TEXT NOT NULL, invoice_number TEXT UNIQUE, paid_at TEXT, payment_method TEXT, payment_ref TEXT, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')) );
+CREATE TABLE IF NOT EXISTS subscription_plans ( tenant_id TEXT NOT NULL DEFAULT 'default',  id TEXT PRIMARY KEY, name TEXT NOT NULL, slug TEXT UNIQUE NOT NULL, description TEXT DEFAULT '', container_size TEXT NOT NULL DEFAULT 'standard', monthly_price_vnd INTEGER NOT NULL, deposit_vnd INTEGER DEFAULT 0, features TEXT DEFAULT '[]', max_occupants INTEGER DEFAULT 1, is_popular INTEGER DEFAULT 0, is_active INTEGER DEFAULT 1, sort_order INTEGER NOT NULL DEFAULT 0, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')) );
+CREATE TABLE IF NOT EXISTS subscriptions ( tenant_id TEXT NOT NULL DEFAULT 'default',  id TEXT PRIMARY KEY, plan_id TEXT NOT NULL REFERENCES subscription_plans(id), customer_id TEXT, customer_name TEXT NOT NULL, customer_email TEXT NOT NULL, customer_phone TEXT NOT NULL, container_number TEXT, zone TEXT NOT NULL DEFAULT 'indoor', status TEXT NOT NULL DEFAULT 'active', billing_cycle TEXT DEFAULT 'monthly', current_period_start TEXT NOT NULL, current_period_end TEXT NOT NULL, next_billing_date TEXT NOT NULL, amount_vnd INTEGER NOT NULL, deposit_paid INTEGER DEFAULT 0, deposit_vnd INTEGER DEFAULT 0, notes TEXT DEFAULT '', cancelled_at TEXT, cancellation_reason TEXT, paused_at TEXT, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')) );
+CREATE TABLE IF NOT EXISTS suppliers ( tenant_id TEXT NOT NULL DEFAULT 'default',  id TEXT PRIMARY KEY, name TEXT NOT NULL, contact_person TEXT, email TEXT, phone TEXT, address TEXT, tax_id TEXT, payment_terms TEXT, is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')) , notes TEXT);
+CREATE TABLE IF NOT EXISTS table_qr_codes ( tenant_id TEXT NOT NULL DEFAULT 'default',  id INTEGER PRIMARY KEY AUTOINCREMENT, table_id INTEGER NOT NULL UNIQUE, slug TEXT NOT NULL UNIQUE, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT DEFAULT (datetime('now')) );
 CREATE TABLE IF NOT EXISTS table_sessions ( tenant_id TEXT NOT NULL DEFAULT 'default', id TEXT PRIMARY KEY, table_id TEXT NOT NULL, customer_id TEXT, customer_name TEXT, customer_phone TEXT, status TEXT NOT NULL DEFAULT 'active', opened_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, closed_at DATETIME, order_count INTEGER NOT NULL DEFAULT 0, total_amount INTEGER NOT NULL DEFAULT 0, notes TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, order_id TEXT, current_order_id TEXT, started_at TEXT, ended_at TEXT);
 CREATE TABLE IF NOT EXISTS ti_menu_cache ( tenant_id TEXT NOT NULL DEFAULT 'default',  id TEXT NOT NULL, name TEXT NOT NULL, sku TEXT, price REAL DEFAULT 0, active INTEGER DEFAULT 1, cached_at TEXT DEFAULT (datetime('now')), PRIMARY KEY (tenant_id, id) );
 CREATE TABLE IF NOT EXISTS ti_order_bridge ( id TEXT PRIMARY KEY, local_order_id TEXT NOT NULL, ti_order_id TEXT, status TEXT NOT NULL, error TEXT, synced_at TEXT, tenant_id TEXT NOT NULL DEFAULT 'default', created_at TEXT DEFAULT (datetime('now')) );
@@ -2469,58 +2483,16 @@ CREATE INDEX IF NOT EXISTS idx_refund_transfers_payment ON payment_refund_transf
 -- VALUES ('<tenant>', datetime('now'), '<operator-id>', '<immutable evidence reference>');
 -- Never seed readiness from application startup, migration, audit logs, or fixture logic.
 
--- Multi-tenant newsletter and promotional leads capture
-CREATE TABLE IF NOT EXISTS leads (
-  id TEXT PRIMARY KEY,
-  tenant_id TEXT NOT NULL DEFAULT 'default',
-  email TEXT,
-  phone TEXT,
-  source TEXT NOT NULL DEFAULT 'promotions_newsletter',
-  created_at TEXT NOT NULL DEFAULT (datetime('now')),
-  updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-  UNIQUE (tenant_id, email),
-  UNIQUE (tenant_id, phone)
-);
-CREATE INDEX IF NOT EXISTS idx_leads_tenant_created_at
-  ON leads(tenant_id, created_at DESC);
-
--- Append-only immutability triggers for audit_logs and saas_audit_logs (SOC2 CC7.2 / ISO 27001 A.8.15)
-DROP TRIGGER IF EXISTS trg_audit_logs_sync;
-
-CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_update
-BEFORE UPDATE ON audit_logs
-BEGIN
-  SELECT RAISE(ABORT, 'audit_logs is append-only and cannot be updated');
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_delete
-BEFORE DELETE ON audit_logs
-BEGIN
-  SELECT RAISE(ABORT, 'audit_logs is append-only and cannot be deleted');
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_saas_audit_logs_no_update
-BEFORE UPDATE ON saas_audit_logs
-BEGIN
-  SELECT RAISE(ABORT, 'saas_audit_logs is append-only and cannot be updated');
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_saas_audit_logs_no_delete
-BEFORE DELETE ON saas_audit_logs
-BEGIN
-  SELECT RAISE(ABORT, 'saas_audit_logs is append-only and cannot be deleted');
-END;
-
 -- Inventory guards and tenant-scoped idempotency indexes
 CREATE TABLE IF NOT EXISTS inventory_mutation_guards (
   stock_ok INTEGER NOT NULL DEFAULT 1 CONSTRAINT inv_stock_cas_conflict CHECK (stock_ok = 1),
   po_state_ok INTEGER NOT NULL DEFAULT 1 CONSTRAINT inv_po_state_conflict CHECK (po_state_ok = 1)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_order_dedup
-  ON stock_movements(COALESCE(NULLIF(TRIM(tenant_id), ''), 'default'), reference_type, reference_id, ingredient_id, type)
-  WHERE reference_type = 'order' AND reference_id IS NOT NULL AND type = 'consumption';
+  ON stock_movements(tenant_id, reference_type, reference_id, ingredient_id, type)
+  WHERE reference_type = 'order' AND reference_id IS NOT NULL;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_receipt_key_uniq
-  ON stock_movements(COALESCE(NULLIF(TRIM(tenant_id), ''), 'default'), receipt_key)
+  ON stock_movements(tenant_id, receipt_key)
   WHERE receipt_key IS NOT NULL AND receipt_key != '';
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ingredients_tenant_sku
   ON ingredients(tenant_id, sku);

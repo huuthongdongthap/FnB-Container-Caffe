@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # D1 Restore Script for F&B Caffe Container
-# Usage: bash scripts/restore-d1.sh <backup-file.sql|backup-file.sql.enc> [--remote|--local] [--target-db name] [--yes]
+# Usage: bash scripts/restore-d1.sh <backup-file.sql|backup-file.sql.enc> --local|--remote --target-db name
+# Encrypted (.sql.enc) backups require D1_BACKUP_ENCRYPTION_KEY and a matching .hmac sidecar.
+# --yes/-y is internal-only after exact target-bound confirmation; never exposed as a bypass flag.
 
 set -euo pipefail
 umask 077
@@ -8,88 +10,61 @@ umask 077
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORKER_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 INVOKED_DIR="$(pwd)"
+CONFIG="$WORKER_DIR/wrangler.toml"
 
 if [[ -d "$WORKER_DIR/node_modules/.bin" ]]; then
   export PATH="${PATH}:${WORKER_DIR}/node_modules/.bin"
 fi
 
 BACKUP_FILE=""
-TARGET_DB="fnb-caffe-db"
-REMOTE_FLAG="--remote"
+TARGET_DB=""
+MODE=""
 AUTO_CONFIRM="false"
 
 usage() {
-  echo "Usage: bash scripts/restore-d1.sh <backup-file.sql|backup-file.sql.enc> [--remote|--local] [--target-db name] [--yes]"
+  echo "Usage: bash scripts/restore-d1.sh <backup-file.sql|backup-file.sql.enc> --local|--remote --target-db name"
   echo ""
   echo "Available backups:"
   ls -la "$WORKER_DIR"/backups/*.sql* "$INVOKED_DIR"/backups/*.sql* 2>/dev/null | head -10 || true
 }
 
+fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+
+if [[ $# -eq 1 && ( "$1" == "--help" || "$1" == "-h" ) ]]; then usage; exit 0; fi
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --remote)
-      REMOTE_FLAG="--remote"
-      shift
-      ;;
-    --local)
-      REMOTE_FLAG="--local"
-      shift
-      ;;
+    --local|--remote)
+      [[ -z "$MODE" ]] || fail "Choose exactly one mode: --local or --remote"
+      MODE="$1"; shift ;;
     --target-db)
-      if [[ $# -lt 2 || -z "${2:-}" || "${2:-}" == --* ]]; then
-        echo "Error: --target-db requires a database name argument." >&2
-        exit 1
-      fi
-      TARGET_DB="$2"
-      shift 2
-      ;;
+      [[ $# -ge 2 && -n "${2:-}" && "${2:-}" != --* ]] || fail "--target-db requires a database name"
+      [[ -z "$TARGET_DB" ]] || fail "--target-db must be specified once"
+      TARGET_DB="$2"; shift 2 ;;
     --target-db=*)
       TARGET_DB="${1#*=}"
-      if [[ -z "$TARGET_DB" ]]; then
-        echo "Error: --target-db requires a non-empty database name." >&2
-        exit 1
-      fi
-      shift
-      ;;
+      [[ -n "$TARGET_DB" ]] || fail "--target-db requires a non-empty database name"
+      shift ;;
     --yes|-y)
-      AUTO_CONFIRM="true"
-      shift
-      ;;
-    --help|-h)
-      usage
-      exit 0
-      ;;
-    --*)
-      echo "Error: Unknown option '$1'." >&2
-      usage >&2
-      exit 1
-      ;;
-    *)
-      if [[ -n "$BACKUP_FILE" ]]; then
-        echo "Error: Multiple backup files specified ('$BACKUP_FILE' and '$1')." >&2
-        exit 1
-      fi
-      BACKUP_FILE="$1"
-      shift
-      ;;
+      AUTO_CONFIRM="true"; shift ;;
+    *) fail "Unknown argument: $1" ;;
   esac
 done
+
+[[ -n "$MODE" ]] || fail "Explicit --local or --remote mode is required"
+[[ "$TARGET_DB" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]] || fail "An explicit valid --target-db is required"
+[[ -f "$CONFIG" ]] || fail "Worker configuration is missing"
 
 if [[ -z "$BACKUP_FILE" ]]; then
   usage >&2
   exit 1
 fi
 
-if [[ "$BACKUP_FILE" != /* ]]; then
-  if [[ -f "$INVOKED_DIR/$BACKUP_FILE" ]]; then
-    BACKUP_FILE="$INVOKED_DIR/$BACKUP_FILE"
-  elif [[ -f "$WORKER_DIR/$BACKUP_FILE" ]]; then
-    BACKUP_FILE="$WORKER_DIR/$BACKUP_FILE"
-  fi
-fi
+# Resolve before switching to the Worker directory to pin Wrangler state/config.
+BACKUP_FILE="$(cd "$(dirname "$BACKUP_FILE")" && pwd)/$(basename "$BACKUP_FILE")"
 
-if [[ ! -f "$BACKUP_FILE" || ! -s "$BACKUP_FILE" ]]; then
-  echo "Error: Backup file not found or empty: $BACKUP_FILE" >&2
+if [[ ! -f "$BACKUP_FILE" || ! -s "$BACKUP_FILE" || ! -r "$BACKUP_FILE" ]]; then
+  echo "Error: Backup file not found, empty, or unreadable: $BACKUP_FILE" >&2
   usage >&2
   exit 1
 fi
@@ -138,21 +113,21 @@ fi
 echo "=== D1 Restore ==="
 echo "Backup file: $BACKUP_FILE"
 echo "Target DB: $TARGET_DB"
-echo "Mode: $REMOTE_FLAG"
+echo "Mode: $MODE"
 echo ""
 
+# Bind approval to the displayed destination, not a single keystroke or default.
 if [[ "$AUTO_CONFIRM" != "true" ]]; then
-  read -r -p "This will OVERWRITE the target database. Continue? (y/N) " -n 1 REPLY
-  echo
-  if [[ ! "${REPLY:-}" =~ ^[Yy]$ ]]; then
-    echo "Aborted."
-    exit 1
-  fi
+  CONFIRMATION=""
+  IFS= read -r -p "SQL import may destroy data. Type '$MODE $TARGET_DB' to continue: " CONFIRMATION || fail "Restore cancelled (no confirmation)"
+  [[ "$CONFIRMATION" == "$MODE $TARGET_DB" ]] || fail "Restore cancelled (confirmation does not match)"
 fi
 
 cd "$WORKER_DIR"
-npx --no-install wrangler d1 execute "$TARGET_DB" "$REMOTE_FLAG" --file "$RESTORE_SQL_FILE" --config "$WORKER_DIR/wrangler.toml" --yes
+# Wrangler 4.80.0 supports --file and --yes; --yes is internal-only after approval.
+npx --no-install wrangler d1 execute "$TARGET_DB" "$MODE" --config "$CONFIG" --file "$RESTORE_SQL_FILE" --yes
 
 echo ""
-echo "=== Restore Complete ==="
-echo "Verify by running: npx wrangler d1 execute $TARGET_DB $REMOTE_FLAG --command \"SELECT COUNT(*) FROM orders\""
+echo "=== SQL Import Complete — Verify Integrity Before Use ==="
+printf 'Verify by running: npx --no-install wrangler d1 execute %q %q --config %q --command %q\n' \
+  "$TARGET_DB" "$MODE" "$CONFIG" 'SELECT COUNT(*) FROM orders'

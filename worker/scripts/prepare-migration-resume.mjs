@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const approved = new Map([
+  ['20261204_01_runtime_schema_prerequisites.sql', '4f7d9e5ffe1a0cbad6ca488c6cfde9b3a19cdb63291c79fc4b275b3ee779b286'],
   ['20261115_01_tenant_unique_constraints_and_indexes.sql', 'd516b03f7f9bee8717839ac8ac5bbb1d95f925fdad5d6dcfb54a81980c70e244'],
   ['20261118_01_orders_loyalty_points_redeemed.sql', '88c78d8c1b33b5d3b1e141b4365c34ea4ea915ffd10f92c27a6aa7a1105e0244'],
   ['20261127_01_reservations_customer_id_and_waitlist.sql', 'ecf7b5b9068c92fa7c92887f4b3206432e5d754d90b4ca6e291fd872cc4139b2'],
@@ -26,23 +27,22 @@ export function load(file) {
   requireMatch(createHash('sha256').update(bytes).digest('hex') === approved.get(name),
     `Unapproved SQL checksum: ${name}`);
   const source = bytes.toString('utf8');
-  // Only the pinned files reach this matcher; their DDL starts at the beginning of a line.
-  const statements = [...source.matchAll(STATEMENT_PATTERN)].map(match => {
+  // Only pinned source reaches this matcher. Trigger bodies contain semicolons;
+  // match their terminating END separately rather than emitting partial trigger SQL.
+  const ddl = /^CREATE TRIGGER\b[\s\S]*?^END;|^(?:CREATE|ALTER|DROP) [^;]+;/gm;
+  const statements = [...source.matchAll(ddl)].map(match => {
     const sql = match[0];
-    const dropTrigger = /^DROP\s+TRIGGER\s+IF\s+EXISTS\s+(\w+);$/i.exec(sql);
-    if (dropTrigger) {
-      return { sql, type: 'drop_trigger', name: dropTrigger[1].toLowerCase() };
-    }
-    const createTrigger = /^CREATE\s+(?:TEMP(?:ORARY)?\s+)?TRIGGER\s+IF\s+NOT\s+EXISTS\s+(\w+)\s+(?:BEFORE|AFTER|INSTEAD\s+OF)\s+(?:(?!\bBEGIN\b)[\s\S])*?\bON\s+(\w+)/i.exec(sql);
-    if (createTrigger) {
-      return { sql, type: 'trigger', name: createTrigger[1].toLowerCase(), table: createTrigger[2].toLowerCase() };
-    }
-    const create = /^(CREATE) (TABLE|(?:UNIQUE )?INDEX) IF NOT EXISTS (\w+)(?:\s+ON\s+(\w+))?/.exec(sql);
-    if (create) return { sql, type: create[2].endsWith('INDEX') ? 'index' : 'table', name: create[3], table: create[4] };
+    const trigger = /^CREATE TRIGGER IF NOT EXISTS (\w+)\s+(?:BEFORE|AFTER) \w+ ON (\w+)/.exec(sql);
+    if (trigger) return { sql, type: 'trigger', name: trigger[1], table: trigger[2] };
+    const drop = /^DROP TRIGGER IF EXISTS (\w+);$/.exec(sql);
+    if (drop) return { sql, type: 'dropTrigger', name: drop[1], table: 'audit_logs' };
+    const create = /^CREATE (TABLE|(?:UNIQUE )?INDEX) IF NOT EXISTS (\w+)(?:\s+ON (\w+))?/.exec(sql);
+    if (create) return { sql, type: create[1].endsWith('INDEX') ? 'index' : 'table', name: create[2], table: create[3] };
     const add = /^ALTER TABLE (\w+) ADD COLUMN ((\w+) .+);$/.exec(sql);
     requireMatch(add, `Unrecognized approved DDL: ${sql}`);
     return { sql, type: 'column', table: add[1], name: add[3], declaration: add[2] };
   });
+  requireMatch(source.replace(ddl, '').replace(/--[^\n]*/g, '').trim() === '', 'Unrecognized approved SQL');
   const createdTables = new Set(statements.filter(s => s.type === 'table').map(s => s.name));
   const bases = [...new Set(statements.map(s => s.table).filter(t => t && !createdTables.has(t)))];
   const names = [...new Set([...bases, ...statements.filter(s => s.type !== 'column').map(s => s.name)])];
@@ -124,7 +124,22 @@ export function prepare(migration, snapshot, destination) {
     }
     for (const statement of statements) {
       const { sql, type, name, table, declaration } = statement;
-      if (type === 'column') {
+      if (type === 'dropTrigger') {
+        const actual = objects.get(name);
+        if (actual) {
+          // Only remove the verified legacy self-update trigger. A same-name
+          // replacement is schema drift, not permission to delete arbitrary SQL.
+          const expected = `CREATE TRIGGER trg_audit_logs_sync AFTER INSERT ON audit_logs BEGIN
+            UPDATE audit_logs SET actor_id = COALESCE(actor_id, user_id, 'system'),
+            user_id = COALESCE(user_id, actor_id), resource_type = COALESCE(resource_type, entity_type, 'system'),
+            entity_type = COALESCE(entity_type, resource_type), resource_id = COALESCE(resource_id, entity_id),
+            entity_id = COALESCE(entity_id, resource_id), details = COALESCE(details, metadata, '{}'),
+            metadata = COALESCE(metadata, details, '{}') WHERE rowid = NEW.rowid; END`;
+          requireMatch(actual.type === 'trigger' && actual.tbl_name === table &&
+            sameTokens(tokens(actual.sql), tokens(expected)), `Schema drift: trigger ${name}`);
+          continue;
+        }
+      } else if (type === 'column') {
         const exists = local.prepare('SELECT name FROM pragma_table_xinfo(?) WHERE name = ? COLLATE NOCASE').get(table, name);
         if (!exists) {
           local.exec(sql);
@@ -163,7 +178,7 @@ export function prepare(migration, snapshot, destination) {
       completed.add(sql);
     }
     const residual = completed.size === statements.length ? '' :
-      source.replace(STATEMENT_PATTERN, sql => completed.has(sql) ? '' : sql);
+      source.replace(/^CREATE TRIGGER\b[\s\S]*?^END;|^(?:CREATE|ALTER|DROP) [^;]+;/gm, sql => completed.has(sql) ? '' : sql);
     writeFileSync(destination, residual, { mode: 0o600, flag: 'wx' });
   } finally {
     local.close();

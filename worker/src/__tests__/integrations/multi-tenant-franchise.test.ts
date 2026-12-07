@@ -7749,8 +7749,7 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                 return { success: true, meta: { changes: 1 } };
               }
               if (/UPDATE ingredients SET current_stock = (?:COALESCE\(current_stock,\s*0\)|current_stock)\s*\+\s*\?/i.test(sql)) {
-                const beforeWhere = sql.split(/\bWHERE\b/i)[0] || sql;
-                const idIdx = (beforeWhere.match(/\?/g) || []).length;
+                const idIdx = /cost_per_unit\s*=/i.test(sql) ? 3 : 2;
                 const ing = ingredients.find((i) => i.id === args[idIdx]);
                 if (ing) ing.current_stock = Number(ing.current_stock || 0) + Number(args[0]);
                 return { success: true, meta: { changes: 1 } };
@@ -16505,6 +16504,8 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
       const { registerRewardHandlers } = await import('../../routes/openapi-loyalty-handlers/reward-handlers');
       const { registerAccountHandlers } = await import('../../routes/openapi-loyalty-handlers/account-handlers');
 
+      const vietnamMonth = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Ho_Chi_Minh', month: '2-digit' }).format(new Date());
+      const birthdayThisMonth = `1995-${vietnamMonth}-15`;
       const loyaltyAuditInserts: Array<{ sql: string; args: unknown[] }> = [];
       const txDualWrites: Array<{ sql: string; args: unknown[] }> = [];
 
@@ -16536,7 +16537,6 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                       tier: 'bronze',
                       current_points: 500,
                       lifetime_points: 500,
-                      birthday: `1995-${String(new Date().getUTCMonth() + 1).padStart(2, '0')}-15`,
                       created_at: '2026-11-04T12:00:00.000Z',
                       updated_at: '2026-11-04T12:00:00.000Z',
                     };
@@ -16545,7 +16545,6 @@ describe('Multi-Tenant & Franchise Preparation Integration', () => {
                     return {
                       id: String(args[0]),
                       tenant_id: 'sadec',
-                      birthday: `1995-${String(new Date().getUTCMonth() + 1).padStart(2, '0')}-15`,
                     };
                   }
                   if (sql.includes('FROM loyalty_transactions')) {

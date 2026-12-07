@@ -216,19 +216,19 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
       }
     }
 
-    // 2b. BOM Ingredient Stock Movements COGS & Waste (consumption net of cancelled-order restock/reversal + waste)
+    // 2b. Canonical Ingredient Stock Movements COGS & Waste (historical unit_cost with fallback to ingredient cost_per_unit)
     let bomMovementRows: { date: string; cogs: number; waste_cost: number }[] = [];
     const smTf = buildTenantClause(tenantId, 'sm');
     const bomQueries = [
       `SELECT DATE(datetime(sm.created_at, '+7 hours')) as date,
-              COALESCE(SUM(CASE
+              MAX(0, COALESCE(SUM(CASE
                 WHEN sm.type IN ('consumption', 'order_consumption', 'order_deduction', 'deduction', 'usage', 'sale', 'out')
                   THEN ABS(sm.quantity) * COALESCE(NULLIF(sm.unit_cost, 0), ing.cost_per_unit, 0)
                 WHEN sm.type IN ('release', 'reversal', 'in_reversal')
                   OR (sm.type = 'adjustment' AND sm.reference_type = 'order' AND sm.quantity > 0)
                   OR (sm.type = 'waste' AND sm.reference_type = 'order')
                   THEN -ABS(sm.quantity) * COALESCE(NULLIF(sm.unit_cost, 0), ing.cost_per_unit, 0)
-                ELSE 0 END), 0) as cogs,
+                ELSE 0 END), 0)) as cogs,
               COALESCE(SUM(CASE
                 WHEN sm.type IN ('waste', 'spoilage', 'damage', 'expired')
                   THEN ABS(sm.quantity) * COALESCE(NULLIF(sm.unit_cost, 0), ing.cost_per_unit, 0)
@@ -242,14 +242,14 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
          )${smTf.and}
        GROUP BY DATE(datetime(sm.created_at, '+7 hours')) ORDER BY date`,
       `SELECT DATE(datetime(sm.created_at, '+7 hours')) as date,
-              COALESCE(SUM(CASE
+              MAX(0, COALESCE(SUM(CASE
                 WHEN sm.type IN ('consumption', 'order_consumption', 'order_deduction', 'deduction', 'usage', 'sale', 'out')
                   THEN ABS(sm.quantity) * COALESCE(ing.cost_per_unit, 0)
                 WHEN sm.type IN ('release', 'reversal', 'in_reversal')
                   OR (sm.type = 'adjustment' AND sm.reference_type = 'order' AND sm.quantity > 0)
                   OR (sm.type = 'waste' AND sm.reference_type = 'order')
                   THEN -ABS(sm.quantity) * COALESCE(ing.cost_per_unit, 0)
-                ELSE 0 END), 0) as cogs,
+                ELSE 0 END), 0)) as cogs,
               COALESCE(SUM(CASE
                 WHEN sm.type IN ('waste', 'spoilage', 'damage', 'expired')
                   THEN ABS(sm.quantity) * COALESCE(ing.cost_per_unit, 0)
@@ -456,14 +456,13 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
       const netRevenue = baseNetBeforeRefunds - refunds;
       const invCogs = Math.round(Number(inv?.cogs || 0));
       const bomCogs = Math.round(Number(bom?.cogs || 0));
-      const cogs = invCogs + bomCogs;
+      const cogs = bom ? bomCogs : invCogs;
       const invWaste = Math.round(Number(inv?.waste_cost || 0));
       const bomWaste = Math.round(Number(bom?.waste_cost || 0));
       const logWaste = Math.round(Number(wl?.waste_cost || 0));
-      const ledgerWaste = invWaste + bomWaste;
+      const ledgerWaste = bomWaste > 0 ? bomWaste : invWaste;
       const wasteCost = ledgerWaste > 0 ? ledgerWaste : logWaste;
-      const grossProfit = netRevenue - cogs - wasteCost;
-      const operatingProfit = grossProfit - cashPayouts;
+      const grossProfit = grossSales - discounts - refunds - cogs - wasteCost;
       const grossMarginPct =
         netRevenue > 0 ? Math.round((grossProfit / netRevenue) * 10000) / 100 : 0;
 

@@ -8,6 +8,9 @@ Checkout form validation matching backend API contract.
 export const PAYMENT_METHODS = ['cod', 'payos'] as const;
 export type PaymentMethod = (typeof PAYMENT_METHODS)[number];
 
+export const ORDER_TYPES = ['dine_in', 'takeaway', 'delivery'] as const;
+export type OrderType = (typeof ORDER_TYPES)[number];
+
 const VN_PHONE_REGEX = /^(0|\+84)[3|5|7|8|9][0-9]{8}$/;
 
 export const checkoutFormSchema = z.object({
@@ -62,11 +65,8 @@ export const orderApiPayloadSchema = z.object({
   discount: z.number().min(0).optional().default(0),
   tip: z.number().min(0).optional().default(0),
   table_id: z.string().optional(),
-  order_type: z.enum(['dine_in', 'takeaway', 'delivery']).optional(),
   /** Customer id from POS lookup — guest orders leave it unset */
   customer_id: z.string().optional(),
-  use_cashback: z.boolean().optional(),
-  cashback_amount: z.number().int().min(0).optional(),
 });
 
 export type OrderApiPayload = z.infer<typeof orderApiPayloadSchema>;

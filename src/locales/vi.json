@@ -249,10 +249,11 @@
     "justNow": "Vừa xong",
     "minutesAgo": "{{minutes}} phút trước",
     "hoursAgo": "{{hours}} giờ trước",
-    "mockSyncedOrders": "Đồng bộ 15 đơn hàng thành công",
-    "mockSyncedProducts": "Đồng bộ 42 sản phẩm thành công",
-    "mockConnectionFailed": "Lỗi kết nối ERPNext server",
-    "mockInventoryUpdated": "Cập nhật tồn kho thành công"
+    "manualSyncDisabledTitle": "Đồng bộ ERPNext thủ công đang tắt",
+    "manualSyncDisabledDescription": "Tính năng kích hoạt đồng bộ thủ công theo thực thể hoặc toàn bộ chưa được triển khai ở backend. Hàng đợi đồng bộ đơn hàng tự động và POST /api/erpnext/sync/inventory vẫn hoạt động.",
+    "notConfiguredTitle": "Chưa cấu hình ERPNext cho cửa hàng này",
+    "notConfiguredDescription": "Vui lòng cấu hình thông tin kết nối ERPNext riêng cho cửa hàng trước khi đồng bộ.",
+    "manualSyncUnsupported": "Đồng bộ ERPNext thủ công chưa được hỗ trợ (501)"
   },
   "checkinApprove": {
     "title": "Duyệt Check-in",
@@ -994,7 +995,6 @@
     "fbScheduleSuccess": "Đã lên lịch đăng bài lên Facebook Page (Mã bài: {{postId}}).",
     "fbPublishError": "Đăng bài Facebook thất bại",
     "fbPublishMissingId": "Mixpost không trả về mã bài đăng. Vui lòng kiểm tra trạng thái trên Mixpost.",
-    "fbInvalidSchedule": "Thời gian hẹn đăng không hợp lệ. Vui lòng kiểm tra lại.",
     "fbPromoPrefillLabel": "Chọn nhanh từ khuyến mãi đang chạy",
     "fbPromoPrefillEmpty": "Chưa có mã khuyến mãi đang chạy.",
     "znsConfigHint": "Gửi qua mẫu Zalo ZNS ưu đãi đã duyệt (chỉ gửi đến khách hàng đã đồng ý nhận tin tiếp thị).",

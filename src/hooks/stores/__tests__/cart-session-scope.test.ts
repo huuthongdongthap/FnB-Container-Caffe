@@ -47,6 +47,27 @@ describe('cart session scope', () => {
     expect(useCartStore.getState()).toMatchObject({ items: [], tableId: null, appliedPromo: null });
   });
 
+  it('preserves cart items on checkout-login scope change when an active checkout intent exists', () => {
+    sessionStorage.setItem('aura_checkout_intent_v1', JSON.stringify({ key: 'checkout-key-1', fingerprint: 'abc123' }));
+    saveClientSession('renewed-token', { ...user, id: 'staff-2' });
+    expect(useCartStore.getState().items).toHaveLength(1);
+    expect(localStorage.getItem('aura_cart_v3')).not.toBeNull();
+  });
+
+  it('clears cart on checkout-login scope change when NO checkout intent exists', () => {
+    sessionStorage.removeItem('aura_checkout_intent_v1');
+    saveClientSession('renewed-token', { ...user, id: 'staff-2' });
+    expect(useCartStore.getState().items).toHaveLength(0);
+    expect(localStorage.getItem('aura_cart_v3')).toBeNull();
+  });
+
+  it('preserves checkout intent when scope changes during active checkout (guest-login-during-checkout)', () => {
+    sessionStorage.setItem('aura_checkout_intent_v1', JSON.stringify({ key: 'checkout-key-2', fingerprint: 'xyz789' }));
+    saveClientSession('renewed-token', { ...user, id: 'staff-2' });
+    // Intent is preserved during active checkout so the login-during-checkout flow can complete.
+    expect(sessionStorage.getItem('aura_checkout_intent_v1')).not.toBeNull();
+  });
+
   it('preserves cart on cross-tab token refresh and clears it on cross-tab scope change', () => {
     localStorage.setItem('aura_auth_token', 'tab-token');
     window.dispatchEvent(new StorageEvent('storage', { key: 'aura_auth_token' }));

@@ -776,6 +776,11 @@ export async function claimGuestOrder(input: ClaimGuestOrderInput): Promise<Clai
       }
     }
   }
+  await db
+    .prepare("UPDATE audit_logs SET tenant_id = ? WHERE (entity_id = ? OR resource_id = ?) AND action = 'order_claimed' AND created_at = ?")
+    .bind(auditTenant, orderId, orderId, now)
+    .run()
+    .catch(() => {});
 
   return { success: true, orderId, customerId: actor.id };
 }

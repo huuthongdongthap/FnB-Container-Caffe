@@ -3,6 +3,7 @@ import { renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { type ReactNode, createElement } from 'react';
 import { useCheckout } from '@/hooks/use-checkout';
+import { useAuthStore } from '@/hooks/stores/use-auth-store';
 
 // Mock apiFetch
 vi.mock('@/lib/api-client', () => ({
@@ -21,6 +22,8 @@ function createWrapper() {
 describe('useCheckout', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    sessionStorage.clear(); localStorage.clear();
+    useAuthStore.setState({ user: null, sessionVersion: 0 });
   });
 
   it('submits order and returns success response', async () => {
@@ -69,6 +72,26 @@ describe('useCheckout', () => {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  });
+
+  it('sends the idempotency key only as a header, never in the order body', async () => {
+    vi.mocked(apiFetch).mockResolvedValueOnce({ success: true });
+    const { result } = renderHook(() => useCheckout(), { wrapper: createWrapper() });
+    const payload = {
+      items: [{ id: '1', name: 'Coffee', price: 35000, quantity: 1 }],
+      total: 35000, customer_name: 'Guest', customer_phone: '',
+      customer_address: '', payment_method: 'payos' as const,
+      shipping_fee: 0, discount: 0, tip: 0,
+      idempotency_key: 'opaque-retry-key',
+    };
+    await result.current.mutateAsync(payload);
+    const { idempotency_key: _key, ...body } = payload;
+    expect(apiFetch).toHaveBeenCalledExactlyOnceWith('/api/orders', {
+      method: 'POST', headers: { 'Idempotency-Key': 'opaque-retry-key' },
+      body: JSON.stringify(body),
+    });
+    expect(JSON.parse(vi.mocked(apiFetch).mock.calls[0]![1]!.body as string))
+      .not.toHaveProperty('idempotency_key');
   });
 
   it('handles API error', async () => {

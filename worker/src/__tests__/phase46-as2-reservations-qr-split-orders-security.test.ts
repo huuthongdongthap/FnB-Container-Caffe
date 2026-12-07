@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Hono } from 'hono';
 import { reservationsRouter } from '@aura/domain-reservation';
 import {
@@ -267,6 +267,11 @@ function createReservationApp() {
 }
 
 describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split Orders Security', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-05T03:00:00Z'));
+  });
+  afterEach(() => vi.useRealTimers());
   describe('1. Reservation & Table Availability Inactive/Maintenance Filtering', () => {
     it('excludes Maintenance and OutOfOrder tables from GET /api/reservations/availability and rejects booking them in POST /api/reservations', async () => {
       const state = createStatefulMockDb({
@@ -280,7 +285,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
       const env = { AURA_DB: state.db, JWT_SECRET } as unknown as Env;
 
       const availRes = await app.request(
-        '/api/reservations/availability?date=2027-12-01&time=19:00',
+        '/api/reservations/availability?date=2026-12-10&time=19:00',
         { headers: { 'X-Tenant-ID': 'tenant_a' } },
         env
       );
@@ -298,7 +303,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             customer_name: 'Alice',
             customer_phone: '0901234567',
             guest_count: 2,
-            date: '2027-12-01',
+            date: '2026-12-10',
             time: '19:00',
           }),
         },
@@ -476,7 +481,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             customer_name: 'Rate Limit Check',
             customer_phone: '0904444444',
             guest_count: 2,
-            date: '2027-12-02',
+            date: '2026-12-10',
             time: '19:00',
           }),
         },
@@ -497,7 +502,7 @@ describe('Phase 46 Slice AS2 — Reservations, Table Policies, QR Scan & Split O
             table_id: 't01',
             customer_name: 'Tenant B Guest',
             customer_phone: '0905555555',
-            date: '2027-12-02',
+            date: '2026-12-10',
             time: '19:00',
             status: 'confirmed',
             tenant_id: 'tenant_b',

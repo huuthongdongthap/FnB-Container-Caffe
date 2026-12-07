@@ -179,8 +179,8 @@ export default function MobileLogin() {
       setError('Vui lòng nhập đủ 4 chữ số PIN / Please enter 4-digit PIN');
       return;
     }
-    if (!deviceToken.trim()) {
-      setError('Vui lòng nhập mã thiết bị / Please enter device token');
+    if (deviceToken.trim().length < 8) {
+      setError('Mã thiết bị tối thiểu 8 ký tự / Device token must be at least 8 characters');
       return;
     }
     setLoading(true);
