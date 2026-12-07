@@ -81,7 +81,7 @@ export async function processErpnextRetryQueue(
   const baseCredsResult = activeTenant !== '*'
     ? await resolveTenantErpnextCredentials(env, activeTenant)
     : await resolveTenantErpnextCredentials(env, 'default');
-  const baseCreds = baseCredsResult && !baseCredsResult.decryptFailed ? baseCredsResult : null;
+  const baseCreds = baseCredsResult;
 
   if (activeTenant !== '*' && !baseCreds) {
     log.info('ERPNext not configured, skipping retry queue');
@@ -204,7 +204,7 @@ export async function processErpnextRetryQueue(
       const rowCredsResult = activeTenant === '*'
         ? await resolveTenantErpnextCredentials(env, rowTenant)
         : baseCreds;
-      const rowCreds = rowCredsResult && !rowCredsResult.decryptFailed ? rowCredsResult : null;
+      const rowCreds = rowCredsResult;
       if (!rowCreds) {
         throw new Error(`ERPNext credentials not configured for tenant ${rowTenant}`);
       }

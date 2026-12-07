@@ -731,59 +731,6 @@ export function inventoryCRUD(app: Hono<AppContext>) {
       ingParams.push(now, id);
     }
 
-    const buildPutStmts = (withTenant: boolean, withCanonical: boolean): CanonicalD1Statement[] => {
-      const stmts: CanonicalD1Statement[] = [];
-      if (withTenant) {
-        stmts.push(
-          db
-            .prepare(
-              `UPDATE inventory_items SET ${sets.join(', ')} WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
-            )
-            .bind(...params, effectiveRowTenant) as unknown as CanonicalD1Statement
-        );
-      } else {
-        stmts.push(
-          db.prepare(`UPDATE inventory_items SET ${sets.join(', ')} WHERE id = ?`).bind(...params) as unknown as CanonicalD1Statement
-        );
-      }
-      if (withCanonical && ingSets.length > 0) {
-        if (withTenant) {
-          stmts.push(
-            db
-              .prepare(
-                `UPDATE ingredients SET ${ingSets.join(', ')} WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
-              )
-              .bind(...ingParams, effectiveRowTenant) as unknown as CanonicalD1Statement
-          );
-        } else {
-          stmts.push(
-            db.prepare(`UPDATE ingredients SET ${ingSets.join(', ')} WHERE id = ?`).bind(...ingParams) as unknown as CanonicalD1Statement
-          );
-        }
-      }
-      return stmts;
-    };
-
-    const putAttempts: Array<{ withTenant: boolean; withCanonical: boolean }> = [
-      { withTenant: true, withCanonical: true },
-      { withTenant: true, withCanonical: false },
-    ];
-    if (effectiveRowTenant === 'default') {
-      putAttempts.push({ withTenant: false, withCanonical: false });
-    }
-    for (let i = 0; i < putAttempts.length; i++) {
-      try {
-        await runAtomicBatch(
-          db as unknown as CanonicalD1Database,
-          buildPutStmts(putAttempts[i].withTenant, putAttempts[i].withCanonical)
-        );
-        break;
-      } catch (err) {
-        if (!isSchemaCompatError(err) || i === putAttempts.length - 1) {
-          throw err;
-        }
-      }
-    }
     if (ingSets.length > 0) {
       ingSets.push('updated_at = ?');
       ingParams.push(now, id);

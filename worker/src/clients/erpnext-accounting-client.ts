@@ -270,12 +270,12 @@ export class ErpnextAccountingClient {
   }
 
   private async _markMappingSynced(
-    mappingId: number,
+    mappingId: ErpnextMapping['id'],
     orderId: string,
     erpnextId: string,
     db: D1Database | null,
     tenantId?: string,
-  ): Promise<number | null> {
+  ): Promise<ErpnextMapping['id'] | null> {
     if (!db) {
       return mappingId;
     }

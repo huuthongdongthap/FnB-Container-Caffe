@@ -57,8 +57,6 @@ export default function AdminLogin({ onSubmit, onSuccess, error: externalError }
     }
   }, [onSubmit, onSuccess, navigate, t]);
 
-  const isDemoGuestEnabled = import.meta.env.VITE_ENABLE_DEMO_GUEST === 'true';
-
   const handleGuestLogin = useCallback(async () => {
     if (!demoLoginEnabled) return;
     const demoEmail = String(import.meta.env.VITE_DEMO_ADMIN_EMAIL || '').trim();

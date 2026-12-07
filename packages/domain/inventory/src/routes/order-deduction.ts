@@ -370,8 +370,8 @@ async function restoreInventoryForOrderInternal(
     const opsWithMirror = [];
     const ops = [];
     const fallbackOps = [];
-    const mirrorOps = [];
-    const fallbackMirrorOps = [];
+    const _mirrorOps = [];
+    const _fallbackMirrorOps = [];
     const handledIngredientIds = new Set<string>();
     const seenMovementIds = new Set<string>();
     const movementWasteItems: Array<{ ingredientId: string; quantity: number }> = [];
@@ -402,18 +402,18 @@ async function restoreInventoryForOrderInternal(
       // Partial schema
     }
 
-    let hasInventoryItemsMirror = false;
-    let hasInventoryItemsTenantCol = false;
+    let _hasInventoryItemsMirror = false;
+    let _hasInventoryItemsTenantCol = false;
     try {
       const probe = env.AURA_DB.prepare('SELECT id, tenant_id FROM inventory_items LIMIT 1') as any;
       if (typeof probe.all === 'function') {
         await probe.all();
-        hasInventoryItemsMirror = true;
-        hasInventoryItemsTenantCol = true;
+        _hasInventoryItemsMirror = true;
+        _hasInventoryItemsTenantCol = true;
       } else if (typeof probe.first === 'function') {
         await probe.first();
-        hasInventoryItemsMirror = true;
-        hasInventoryItemsTenantCol = true;
+        _hasInventoryItemsMirror = true;
+        _hasInventoryItemsTenantCol = true;
       }
     } catch {
       if (effectiveTenant === 'default') {
@@ -421,13 +421,13 @@ async function restoreInventoryForOrderInternal(
           const probe = env.AURA_DB.prepare('SELECT id FROM inventory_items LIMIT 1') as any;
           if (typeof probe.all === 'function') {
             await probe.all();
-            hasInventoryItemsMirror = true;
+            _hasInventoryItemsMirror = true;
           } else if (typeof probe.first === 'function') {
             await probe.first();
-            hasInventoryItemsMirror = true;
+            _hasInventoryItemsMirror = true;
           }
         } catch {
-          hasInventoryItemsMirror = false;
+          _hasInventoryItemsMirror = false;
         }
       }
     }

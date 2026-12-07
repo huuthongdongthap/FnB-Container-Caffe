@@ -7,6 +7,12 @@ import {
   type CanonicalD1Statement,
 } from '../policies/canonical-ledger';
 
+interface D1StatementResult {
+  all: <T = Record<string, unknown>>() => Promise<{ results: T[] }>;
+  first: <T = Record<string, unknown>>() => Promise<T | null>;
+  run: () => Promise<{ meta: { changes: number } }>;
+}
+
 interface D1Database {
   prepare: (sql: string) => {
     bind: (...args: unknown[]) => D1StatementResult;

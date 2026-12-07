@@ -32,7 +32,7 @@ function resolveGuestTenant(c: import('hono').Context<{ Bindings: Env }>): strin
   return undefined;
 }
 
-function appendVaryHost(res: Response): Response {
+function _appendVaryHost(res: Response): Response {
   const headers = new Headers(res.headers);
   const existingVary = headers.get('Vary');
   if (!existingVary) {

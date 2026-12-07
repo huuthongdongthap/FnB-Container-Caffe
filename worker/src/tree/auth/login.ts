@@ -175,7 +175,7 @@ export async function loginUser(request: Request, env: Record<string, unknown>, 
             tenantId = custTenant;
           } else if (canProvisionCustomer) {
             const nowIso = new Date().toISOString();
-            const customerPhone = String(user.phone || '').trim() || null;
+            const _customerPhone = String(user.phone || '').trim() || null;
             try {
               await db.prepare(
                 'INSERT INTO customers (id, email, name, phone, loyalty_points, lifetime_points, loyalty_tier, tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, ?)'

@@ -300,7 +300,7 @@ async function writePoAuditLog(
 // changed 0 rows, ensuring concurrent receives or stale state fail atomically.
 const RECEIVE_GUARD_SQL =
   'SELECT CASE WHEN changes() = 1 THEN 1 ELSE abs(-9223372036854775808) END AS receive_guard';
-const RECEIVE_CONFLICT_ERROR = /integer overflow|Concurrent receive conflict/i;
+const _RECEIVE_CONFLICT_ERROR = /integer overflow|Concurrent receive conflict/i;
 const TENANT_MATCH = "COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?";
 
 interface ReceiveTableShape {
@@ -418,7 +418,7 @@ function buildMirrorUpdateStatement(
  *    `inventory_transactions`) run in the same batch without `.catch(() => {})` swallowing, so
  *    any failure rolls back every earlier item, stock update, ledger entry, and PO status change.
  */
-async function buildReceiveStatements(input: BuildReceiveStatementsInput): Promise<any[]> {
+async function _buildReceiveStatements(input: BuildReceiveStatementsInput): Promise<any[]> {
   const { db, poId, po, tenant, nextPoStatus, now, userId, lines } = input;
   const [poShape, poiShape, ingShape, invShape, movShape, txShape] = await Promise.all([
     detectTableShape(db, 'purchase_orders'),

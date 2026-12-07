@@ -9,6 +9,7 @@ import { createMetricsCollector } from 'worker/src/lib/metrics-collector';
 import { generateId } from '../model/helpers';
 import { notifyTelegram } from '../notifications/telegram';
 import { deductInventoryForOrder } from '@aura/domain-inventory';
+import { isHeldOutOfKds } from '@aura/domain-kitchen';
 import { resolveTenantErpnextCredentials } from 'worker/src/lib/erpnext-credentials';
 import { syncOrderToERPNext } from 'worker/src/tree/erpnext/sync.js';
 import type { OrderSnapshotResult } from '../policies/order-snapshot';

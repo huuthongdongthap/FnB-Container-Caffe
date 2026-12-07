@@ -40,7 +40,7 @@ export default function AdminERPNExtSyncPage() {
     enableCustomers: false,
   });
   const [syncLogs, setSyncLogs] = useState<SyncLogEntry[]>([]);
-  const [statusError, setStatusError] = useState<string | null>(null);
+  const [statusError, _setStatusError] = useState<string | null>(null);
   const [syncingEntity, setSyncingEntity] = useState<string | null>(null);
   const [syncingAll, setSyncingAll] = useState(false);
 

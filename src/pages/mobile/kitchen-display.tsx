@@ -138,7 +138,7 @@ export default function KitchenDisplay() {
   const [error, setError] = useState<string | null>(null);
   const [activeStation, setActiveStation] = useState<KitchenStation>('all');
   const [apiStations, setApiStations] = useState<ApiStationDto[]>([]);
-  const [categoryStationMap, setCategoryStationMap] = useState<Map<string, string>>(() => new Map());
+  const [categoryStationMap, _setCategoryStationMap] = useState<Map<string, string>>(() => new Map());
   const [showStaleGroup, setShowStaleGroup] = useState(false);
   const [showShiftModal, setShowShiftModal] = useState(false);
   const [shiftBusy, setShiftBusy] = useState(false);

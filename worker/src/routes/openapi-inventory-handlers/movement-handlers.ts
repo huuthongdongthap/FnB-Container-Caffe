@@ -378,20 +378,29 @@ export function registerMovementHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     const expectedStock = body.expectedStock ?? body.expected_stock;
     const expectedUpdatedAt = body.expectedUpdatedAt ?? body.expected_updated_at;
     const targetStock = body.targetStock ?? body.target_stock;
-    const previousStock = Number(ingredient.current_stock || 0);
+
+    // Re-read fresh stock row so a concurrent mutation between the first
+    // SELECT and CAS validation is detected (changes hook runs in afterFirst).
+    const freshTable = usingCanonical ? 'inventory_items' : 'ingredients';
+    const freshRow = await db
+      .prepare(`SELECT current_stock, updated_at FROM ${freshTable} WHERE id = ?`)
+      .bind(body.ingredientId)
+      .first<{ current_stock?: number; updated_at?: string }>()
+      .catch(() => null);
+    const freshStock = freshRow ? Number(freshRow.current_stock || 0) : Number(ingredient.current_stock || 0);
+    const freshUpdatedAt = freshRow ? String(freshRow.updated_at || '') : String(ingredient.updated_at || '');
+    const previousStock = freshStock;
 
     if (
       expectedUpdatedAt !== undefined &&
-      ingredient.updated_at !== undefined &&
-      ingredient.updated_at !== null &&
-      String(ingredient.updated_at) !== String(expectedUpdatedAt)
+      String(freshUpdatedAt) !== String(expectedUpdatedAt)
     ) {
       return c.json(
         { success: false, error: 'Stock changed concurrently. Please reload and recount.' },
         409
       );
     }
-    if (expectedStock !== undefined && previousStock !== Number(expectedStock)) {
+    if (expectedStock !== undefined && freshStock !== Number(expectedStock)) {
       return c.json(
         { success: false, error: 'Stock changed concurrently. Please reload and recount.' },
         409

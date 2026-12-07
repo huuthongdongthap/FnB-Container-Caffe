@@ -700,7 +700,11 @@ describe('PR-8 regression tests (#190, #191, #193)', () => {
       expect(wildcardCsv).toContain('ord-lit');
     });
 
-    it('preserves inventory_items fallback for summary KPIs when ingredients table is unavailable', async () => {
+    it.each([
+      { filter: '', id: 'inv-1', stock: 50, totalItems: 2, lowStockCount: 1, totalValue: 10250 },
+      { filter: '&isActive=true', id: 'inv-1', stock: 50, totalItems: 1, lowStockCount: 0, totalValue: 10000 },
+      { filter: '&isActive=false', id: 'inv-2', stock: 5, totalItems: 1, lowStockCount: 1, totalValue: 250 },
+    ])('preserves inventory_items fallback for summary KPIs with filter "$filter" when ingredients table is unavailable', async ({ filter, id, stock, totalItems, lowStockCount, totalValue }) => {
       const sqlite = new DatabaseSync(':memory:');
       sqlite.exec(`
         CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT, phone TEXT, role TEXT, status TEXT DEFAULT 'active', is_active INTEGER DEFAULT 1, auth_version INTEGER DEFAULT 1, tenant_id TEXT DEFAULT 'default');
@@ -720,6 +724,7 @@ describe('PR-8 regression tests (#190, #191, #193)', () => {
       const ins = sqlite.prepare('INSERT INTO inventory_items (id, name, category, unit, unit_cost, current_stock, min_stock, tenant_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
       ins.run('inv-1', 'Espresso Beans', 'coffee', 'g', 200, 50, 10, 'default');
       ins.run('inv-2', 'Oat Milk', 'dairy', 'ml', 50, 5, 20, 'default');
+      sqlite.prepare("UPDATE inventory_items SET is_active = 0 WHERE id = 'inv-2'").run();
 
       const issuedAt = Math.floor(Date.now() / 1000);
       const token = await generateJWT(
@@ -733,22 +738,29 @@ describe('PR-8 regression tests (#190, #191, #193)', () => {
       app.route('/', openApiInventoryRouter);
 
       const res = await app.fetch(
-        new Request('https://api.test/api/inventory/ingredients?limit=1', {
+        new Request(`https://api.test/api/inventory/ingredients?limit=1${filter}`, {
           headers: { Authorization: `Bearer ${token}` },
         }),
         { ...createMockEnv(), AUTH_KV: createMockKV(), AURA_DB: d1 as unknown as D1Database, DB: d1 as unknown as D1Database } as unknown as Env,
       );
       expect(res.status).toBe(200);
       const body = (await res.json()) as {
-        data: unknown[];
+        data: Array<{ id: string; current_stock: number; min_stock: number; cost_per_unit: number; is_active: number }>;
         summary?: { totalItems: number; lowStockCount: number; outOfStockCount: number; totalValue: number };
       };
       expect(body.data).toHaveLength(1);
+      expect(body.data[0]).toMatchObject({
+        id,
+        current_stock: stock,
+        min_stock: id === 'inv-1' ? 10 : 20,
+        cost_per_unit: id === 'inv-1' ? 200 : 50,
+        is_active: id === 'inv-1' ? 1 : 0,
+      });
       expect(body.summary).toEqual({
-        totalItems: 2,
-        lowStockCount: 1,
+        totalItems,
+        lowStockCount,
         outOfStockCount: 0,
-        totalValue: 10250,
+        totalValue,
       });
     });
   });

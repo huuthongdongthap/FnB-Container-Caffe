@@ -12,21 +12,7 @@ function getConfiguredTemplateId(
   templateKey: string,
   env: Record<string, unknown>
 ): string | null {
-  const normalizedKey = String(templateKey || '').trim();
-  if (!normalizedKey) return null;
-  const envKey = `ZALO_ZNS_TEMPLATE_${normalizedKey.toUpperCase()}`;
-  const envVal = env[envKey];
-  if (typeof envVal === 'string') {
-    const trimmed = envVal.trim();
-    if (trimmed && !trimmed.startsWith('YOUR_')) {
-      return trimmed;
-    }
-  }
-  const fallback = TEMPLATE_IDS[normalizedKey];
-  if (fallback && !fallback.startsWith('YOUR_')) {
-    return fallback;
-  }
-  return null;
+  return resolveTemplateId(templateKey, env);
 }
 
 export interface ZnsSenderEnv {
