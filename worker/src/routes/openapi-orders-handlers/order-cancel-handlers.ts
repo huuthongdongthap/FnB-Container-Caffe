@@ -20,12 +20,12 @@ export async function hasIssuedEInvoice(db: D1Database, orderId: string): Promis
   const placeholders = ISSUED_INVOICE_SYNC_STATUSES.map(() => '?').join(', ');
   const queries = [
     `SELECT id FROM erpnext_mappings
-      WHERE (aura_order_id = ? OR (local_type IN ('order', 'sales_invoice') AND local_id = ?))
+      WHERE (aura_order_id = ? OR (local_type IN ('order', 'invoice', 'sales_invoice') AND local_id = ?))
         AND LOWER(COALESCE(sync_status, '')) IN (${placeholders})
         AND COALESCE(NULLIF(TRIM(erpnext_invoice_id), ''), NULLIF(TRIM(erpnext_id), '')) IS NOT NULL
       LIMIT 1`,
     `SELECT id FROM erpnext_mappings
-      WHERE local_type IN ('order', 'sales_invoice') AND local_id = ?
+      WHERE local_type IN ('order', 'invoice', 'sales_invoice') AND local_id = ?
         AND LOWER(COALESCE(sync_status, '')) IN (${placeholders})
         AND NULLIF(TRIM(erpnext_id), '') IS NOT NULL
       LIMIT 1`,

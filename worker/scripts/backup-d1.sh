@@ -1,56 +1,62 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # D1 Backup Script for F&B Caffe Container
-# Usage: bash scripts/backup-d1.sh [--remote|--local] [--allow-plaintext-local]
+# Usage: bash scripts/backup-d1.sh --local|--remote --target-db name
+# Backups are encrypted with CBC/PBKDF2-600000 and authenticated with HMAC-SHA256.
+# Plaintext local output is only allowed with --allow-plaintext-local (not exposed here).
 
 set -euo pipefail
 umask 077
 
-DB_NAME="fnb-caffe-db"
-REMOTE_FLAG="--remote"
-OUTPUT_DIR="./backups"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORKER_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+INVOKED_DIR="$(pwd)"
+CONFIG="$WORKER_DIR/wrangler.toml"
+DB_NAME=""
+MODE=""
 ALLOW_PLAINTEXT_LOCAL="false"
 
-for arg in "$@"; do
-  case "$arg" in
-    --remote)
-      REMOTE_FLAG="--remote"
-      OUTPUT_DIR="./backups"
-      ;;
-    --local)
-      REMOTE_FLAG="--local"
-      OUTPUT_DIR="./backups/local"
-      ;;
+if [[ -d "$WORKER_DIR/node_modules/.bin" ]]; then
+  export PATH="${WORKER_DIR}/node_modules/.bin:${PATH}"
+fi
+
+usage() { printf '%s\n' "Usage: bash scripts/backup-d1.sh --local|--remote --target-db name"; }
+fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+if [[ $# -eq 1 && ( "$1" == "--help" || "$1" == "-h" ) ]]; then usage; exit 0; fi
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --local|--remote)
+      [[ -z "$MODE" ]] || fail "Choose exactly one mode: --local or --remote"
+      MODE="$1"; shift ;;
+    --target-db)
+      [[ $# -ge 2 && -n "$2" && "$2" != --* ]] || fail "--target-db requires a database name"
+      [[ -z "$DB_NAME" ]] || fail "--target-db must be specified once"
+      DB_NAME="$2"; shift 2 ;;
     --allow-plaintext-local)
-      ALLOW_PLAINTEXT_LOCAL="true"
-      ;;
-    *)
-      echo "Error: Unknown argument '$arg'. Usage: bash scripts/backup-d1.sh [--remote|--local] [--allow-plaintext-local]" >&2
-      exit 1
-      ;;
+      ALLOW_PLAINTEXT_LOCAL="true"; shift ;;
+    *) fail "Unknown argument: $1" ;;
   esac
 done
+[[ -n "$MODE" ]] || { usage >&2; fail "Explicit --local or --remote mode is required"; }
+[[ "$DB_NAME" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]] || fail "An explicit valid --target-db is required"
+[[ -f "$CONFIG" ]] || fail "Worker configuration is missing"
 
-if [[ "$REMOTE_FLAG" == "--remote" && -z "${D1_BACKUP_ENCRYPTION_KEY:-}" ]]; then
-  echo "Error: D1_BACKUP_ENCRYPTION_KEY environment variable is required for remote D1 backups." >&2
-  exit 1
-fi
-
-if [[ "$REMOTE_FLAG" == "--local" && -z "${D1_BACKUP_ENCRYPTION_KEY:-}" && "$ALLOW_PLAINTEXT_LOCAL" != "true" ]]; then
-  echo "Error: D1_BACKUP_ENCRYPTION_KEY environment variable is required for local D1 backups unless --allow-plaintext-local is explicitly set." >&2
-  exit 1
-fi
-
+OUTPUT_DIR="$WORKER_DIR/backups"
+[[ "$MODE" != "--local" ]] || OUTPUT_DIR="$OUTPUT_DIR/local"
 mkdir -p "$OUTPUT_DIR"
-TIMESTAMP=$(date +%Y%m%d-%H%M%S)
-OUTPUT_FILE="$OUTPUT_DIR/${DB_NAME}-${TIMESTAMP}.sql"
+
+# A private unique directory prevents same-second collisions and partial-file overwrites.
+BACKUP_DIR="$(mktemp -d "$OUTPUT_DIR/${DB_NAME}-$(date +%Y%m%d-%H%M%S).XXXXXX")"
+OUTPUT_FILE="$BACKUP_DIR/$DB_NAME.sql"
+TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 ENCRYPTED_FILE="${OUTPUT_FILE}.enc"
 HMAC_FILE="${ENCRYPTED_FILE}.hmac"
 
 PLAINTEXT_CLEANUP_REQUIRED="true"
-TARGET_OUTPUT="$ENCRYPTED_FILE"
-if [[ -z "${D1_BACKUP_ENCRYPTION_KEY:-}" && "$REMOTE_FLAG" == "--local" && "$ALLOW_PLAINTEXT_LOCAL" == "true" ]]; then
+FINAL_FILE="$ENCRYPTED_FILE"
+if [[ -z "${D1_BACKUP_ENCRYPTION_KEY:-}" && "$MODE" == "--local" && "$ALLOW_PLAINTEXT_LOCAL" == "true" ]]; then
   PLAINTEXT_CLEANUP_REQUIRED="false"
-  TARGET_OUTPUT="$OUTPUT_FILE"
+  FINAL_FILE="$OUTPUT_FILE"
 fi
 
 cleanup_plaintext_backup() {
@@ -65,12 +71,32 @@ trap cleanup_plaintext_backup EXIT INT TERM
 
 echo "=== D1 Backup ==="
 echo "Database: $DB_NAME"
-echo "Mode: $REMOTE_FLAG"
-echo "Output: $TARGET_OUTPUT"
+echo "Mode: $MODE"
+echo "Output: $FINAL_FILE"
 echo ""
 
-npx wrangler d1 export "$DB_NAME" $REMOTE_FLAG --output "$OUTPUT_FILE"
-test -s "$OUTPUT_FILE"
+cd "$WORKER_DIR"
+npx --no-install wrangler d1 export "$DB_NAME" "$MODE" --config "$CONFIG" --output "$OUTPUT_FILE"
+[[ -s "$OUTPUT_FILE" ]] || fail "Export did not produce a non-empty SQL backup: $OUTPUT_FILE"
+
+# Time Travel is remote-only. Capture JSON rather than scraping human output.
+BOOKMARK=""
+if [[ "$MODE" == "--remote" ]]; then
+  BOOKMARK_JSON="$(npx --no-install wrangler d1 time-travel info "$DB_NAME" --config "$CONFIG" --json)"
+  BOOKMARK="$(printf '%s' "$BOOKMARK_JSON" | node -e '
+    let input = "";
+    process.stdin.on("data", chunk => input += chunk);
+    process.stdin.on("end", () => {
+      try {
+        const value = JSON.parse(input).bookmark;
+        if (typeof value !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{8}-[a-f0-9]{8}-[a-f0-9]{32}$/i.test(value)) throw new Error("Invalid bookmark");
+        process.stdout.write(value);
+      } catch { process.stderr.write("ERROR: Invalid Time Travel bookmark response\n"); process.exitCode = 1; }
+    });
+  ')"
+  printf '%s\n' "$BOOKMARK" > "${OUTPUT_FILE%.sql}.bookmark"
+  echo "Bookmark saved to ${OUTPUT_FILE%.sql}.bookmark"
+fi
 
 if [[ -n "${D1_BACKUP_ENCRYPTION_KEY:-}" ]]; then
   openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt \
@@ -111,9 +137,6 @@ if [[ -f "$HMAC_FILE" ]]; then
 fi
 echo "Size: $(du -h "$FINAL_FILE" | cut -f1)"
 
-# Also save time-travel bookmark for point-in-time recovery
-BOOKMARK=$(npx wrangler d1 time-travel info "$DB_NAME" 2>/dev/null | grep "bookmark" | awk -F"'" '{print $2}' || true)
 if [[ -n "$BOOKMARK" ]]; then
-  echo "$BOOKMARK" > "$OUTPUT_DIR/${DB_NAME}-${TIMESTAMP}.bookmark"
   echo "Bookmark: $BOOKMARK (saved to .bookmark file)"
 fi

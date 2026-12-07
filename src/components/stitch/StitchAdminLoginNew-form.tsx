@@ -33,7 +33,8 @@ export function LoginForm({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!email.trim() || !password.trim()) {
+    const loginId = email.trim();
+    if (!loginId || !password.trim()) {
       onErrorChange(t('adminLogin.validationRequired'));
       return;
     }
@@ -41,7 +42,7 @@ export function LoginForm({
     onErrorChange('');
     try {
       if (onLogin) {
-        await onLogin(email, password);
+        await onLogin(loginId, password);
       } else {
         await new Promise((r) => setTimeout(r, 1500));
         onStatusChange('success');
@@ -66,7 +67,7 @@ export function LoginForm({
         <div className="relative">
           <input
             id="login-email-new"
-            type="email"
+            type="text"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder={t('adminLogin.operatorEmail')}

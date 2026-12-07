@@ -86,11 +86,19 @@ mediaRouter.post(
     const user = c.get('user' as never) as
       | { id?: string; role?: string; tenantId?: string; tenant_id?: string }
       | undefined;
+    const rawUserTenant = String(user?.tenantId || user?.tenant_id || '').trim();
+    const isWildcardTenant = !rawUserTenant || rawUserTenant === '*' || rawUserTenant.toLowerCase() === 'hq';
     const rawTenant =
-      String(user?.tenantId || user?.tenant_id || '').trim() ||
+      (!isWildcardTenant ? rawUserTenant : '') ||
       getTenantId(c as Parameters<typeof getTenantId>[0]) ||
       'default';
     const tenantId = sanitizeTenantPrefix(rawTenant);
+
+    // Pre-check Content-Length to fail fast on oversized payloads
+    const contentLength = Number(c.req.header('Content-Length') || '');
+    if (Number.isFinite(contentLength) && contentLength > MAX_UPLOAD_BYTES + 65536) {
+      return c.json({ success: false, error: 'Upload payload exceeds maximum allowed size' }, 413);
+    }
 
     let formData: FormData;
     try {
@@ -162,7 +170,12 @@ mediaRouter.get('/:key{.+}', async (c) => {
     return c.json({ success: false, error: 'Media storage is not configured' }, 503);
   }
 
-  const key = decodeURIComponent(c.req.param('key') || '').replace(/^\/+/, '');
+  let key: string;
+  try {
+    key = decodeURIComponent(c.req.param('key') || '').replace(/^\/+/, '');
+  } catch {
+    return c.json({ success: false, error: 'Invalid media key' }, 400);
+  }
   if (!key || key.includes('..') || !/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/.test(key)) {
     return c.json({ success: false, error: 'Invalid media key' }, 400);
   }
@@ -175,6 +188,7 @@ mediaRouter.get('/:key{.+}', async (c) => {
   const headers = new Headers();
   headers.set('Content-Type', obj.httpMetadata?.contentType || 'application/octet-stream');
   headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  headers.set('X-Content-Type-Options', 'nosniff');
   return new Response(obj.body as unknown as BodyInit, { status: 200, headers });
 });
 
@@ -192,7 +206,12 @@ mediaRouter.delete(
     }
 
     const rawKey = c.req.param('key') || '';
-    const key = decodeURIComponent(rawKey).replace(/^\/+/, '');
+    let key: string;
+    try {
+      key = decodeURIComponent(rawKey).replace(/^\/+/, '');
+    } catch {
+      return c.json({ success: false, error: 'Invalid media key' }, 400);
+    }
     if (!key || key.includes('..') || !/^[a-zA-Z0-9_-]+\/[a-zA-Z0-9._-]+$/.test(key)) {
       return c.json({ success: false, error: 'Invalid media key' }, 400);
     }
@@ -200,8 +219,10 @@ mediaRouter.delete(
     const user = c.get('user' as never) as
       | { id?: string; role?: string; tenantId?: string; tenant_id?: string }
       | undefined;
+    const rawUserTenant = String(user?.tenantId || user?.tenant_id || '').trim();
+    const isWildcardTenant = !rawUserTenant || rawUserTenant === '*' || rawUserTenant.toLowerCase() === 'hq';
     const rawTenant =
-      String(user?.tenantId || user?.tenant_id || '').trim() ||
+      (!isWildcardTenant ? rawUserTenant : '') ||
       getTenantId(c as Parameters<typeof getTenantId>[0]) ||
       'default';
     const tenantId = sanitizeTenantPrefix(rawTenant);

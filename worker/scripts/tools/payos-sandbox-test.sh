@@ -1,22 +1,17 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # PayOS Sandbox Dry-Run Test
-# Usage: bash scripts/tools/payos-sandbox-test.sh [OWNER_JWT_TOKEN]
+# Usage: bash worker/scripts/tools/payos-sandbox-test.sh [OWNER_JWT_TOKEN] [BASE_URL]
 # Prerequisites:
 #   - PAYOS_CLIENT_ID, PAYOS_API_KEY, PAYOS_CHECKSUM_KEY set in wrangler secrets
 #   - OWNER_JWT_TOKEN from admin login (POST /api/auth/login)
 
 set -euo pipefail
 
-BASE_URL="${1:-https://aura-space-worker.agencyos-openclaw.workers.dev}"
-AUTH_TOKEN="${2:-}"   # Owner JWT from /api/auth/login
+AUTH_TOKEN="${1:-}"   # Owner JWT from /api/auth/login
+BASE_URL="${2:-https://aura-space-worker.sadec-marketing-hub.workers.dev}"
 WEBHOOK_URL="$BASE_URL/api/webhook/payos"
 ORDER_ID="TEST-$(date +%s)"
 AMOUNT=50000
-
-auth_header=""
-if [ -n "$AUTH_TOKEN" ]; then
-  auth_header="-H \"Authorization: Bearer $AUTH_TOKEN\""
-fi
 
 echo "=============================================="
 echo "  PayOS Sandbox Dry-Run Test"
@@ -24,14 +19,16 @@ echo "=============================================="
 echo ""
 
 # Step 1: Create payment link
-echo "📝 Step 1: Create payment link for order $ORDER_ID"
-CREATE_CMD="curl -s -X POST \"$BASE_URL/api/payment/create-link\" \
-  -H \"Content-Type: application/json\" \
-  -d '{\"order_id\":\"$ORDER_ID\",\"amount\":$AMOUNT,\"description\":\"Sandbox test\"}'"
+echo "Step 1: Create payment link for order $ORDER_ID"
+CURL_ARGS=(
+  -s -X POST "$BASE_URL/api/payment/create-link"
+  -H "Content-Type: application/json"
+  -d "{\"order_id\":\"$ORDER_ID\",\"amount\":$AMOUNT,\"description\":\"Sandbox test\"}"
+)
 if [ -n "$AUTH_TOKEN" ]; then
-  CREATE_CMD="$CREATE_CMD -H \"Authorization: Bearer $AUTH_TOKEN\""
+  CURL_ARGS+=(-H "Authorization: Bearer $AUTH_TOKEN")
 fi
-CREATE_RESP=$(eval $CREATE_CMD)
+CREATE_RESP=$(curl "${CURL_ARGS[@]}")
 echo "$CREATE_RESP" | python3 -m json.tool 2>/dev/null || echo "$CREATE_RESP"
 LINK=$(echo "$CREATE_RESP" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('checkoutUrl',''))" 2>/dev/null || echo "")
 

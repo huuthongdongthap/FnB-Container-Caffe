@@ -12,6 +12,25 @@ import type { SyncLogEntry } from './erpnext-sync-types';
 import { SyncEntityCard } from './sync-entity-card';
 import { SyncLogList } from './sync-log-list';
 
+function normalizeSyncLogEntry(raw: Record<string, unknown>, idx: number): SyncLogEntry {
+  const rawError = raw.error ? String(raw.error) : '';
+  const status: 'success' | 'error' =
+    raw.status === 'success' || raw.status === 'error'
+      ? raw.status
+      : rawError
+        ? 'error'
+        : 'success';
+  const endpoint = typeof raw.endpoint === 'string' ? raw.endpoint : '';
+  return {
+    id: String(raw.id ?? `log-${idx}`),
+    entity: String(raw.entity ?? (endpoint || 'ERPNext')),
+    action: String(raw.action ?? raw.method ?? 'sync'),
+    status,
+    message: String(raw.message ?? (rawError || endpoint || 'OK')),
+    timestamp: String(raw.timestamp ?? raw.created_at ?? new Date().toISOString()),
+  };
+}
+
 export default function AdminERPNExtSyncPage() {
   const { t } = useTranslation('erpnextSync');
   const queryClient = useQueryClient();
@@ -25,16 +44,24 @@ export default function AdminERPNExtSyncPage() {
   const [syncingEntity, setSyncingEntity] = useState<string | null>(null);
   const [syncingAll, setSyncingAll] = useState(false);
 
+  const manualSyncDisabled = syncStatus?.manualSyncSupported === false;
+  const isNotConfigured = syncStatus?.configured === false;
+  const triggersDisabled = manualSyncDisabled || isNotConfigured;
+
   useEffect(() => {
-    const rawStatus = syncStatus as (typeof syncStatus & { logs?: SyncLogEntry[]; data?: { logs?: SyncLogEntry[] }; errorMessage?: string }) | undefined;
+    const rawStatus = syncStatus as
+      | (typeof syncStatus & {
+          logs?: Array<Record<string, unknown>>;
+          data?: { logs?: Array<Record<string, unknown>> };
+        })
+      | undefined;
     const remoteLogs = rawStatus?.logs ?? rawStatus?.data?.logs;
     if (Array.isArray(remoteLogs)) {
-      setSyncLogs(remoteLogs);
-      setStatusError(rawStatus?.errorMessage ?? null);
-    } else if (!isLoadingSyncStatus && !syncStatus) {
-      setStatusError(t('syncAllConnectionError'));
+      setSyncLogs(remoteLogs.map((entry, idx) => normalizeSyncLogEntry(entry, idx)));
+    } else if (!isLoadingSyncStatus) {
+      setSyncLogs([]);
     }
-  }, [syncStatus, isLoadingSyncStatus, t]);
+  }, [syncStatus, isLoadingSyncStatus]);
 
   const appendLog = (entry: Omit<SyncLogEntry, 'id' | 'timestamp'>) => {
     setSyncLogs((prev) => [
@@ -44,6 +71,7 @@ export default function AdminERPNExtSyncPage() {
   };
 
   const triggerSync = async (entity: string) => {
+    if (triggersDisabled) return;
     setSyncingEntity(entity);
     try {
       const res = await apiFetch<{ success?: boolean; count?: number; synced?: number; message?: string; error?: string }>(`/api/admin/erpnext-sync/${entity.toLowerCase()}`, { method: 'POST' });
@@ -59,15 +87,16 @@ export default function AdminERPNExtSyncPage() {
         status: 'success',
         message: res?.message || t('syncSuccess', { entity, ...(count !== undefined ? { count } : {}) }),
       });
-    } catch (err: unknown) {
-      const errMsg = err instanceof Error && err.message ? err.message : t('syncConnectionError', { entity });
-      appendLog({ entity, action: 'sync', status: 'error', message: errMsg });
+    } catch (err) {
+      const msg = err instanceof Error && err.message ? err.message : t('manualSyncUnsupported');
+      appendLog({ entity, action: 'sync', status: 'error', message: msg });
     } finally {
       setSyncingEntity(null);
     }
   };
 
   const handleSyncAll = async () => {
+    if (triggersDisabled) return;
     setSyncingAll(true);
     try {
       const res = await apiFetch<{ success?: boolean; count?: number; synced?: number; message?: string; error?: string }>('/api/admin/erpnext-sync/sync-all', { method: 'POST' });
@@ -83,9 +112,9 @@ export default function AdminERPNExtSyncPage() {
         status: 'success',
         message: res?.message || t('syncAllSuccess', count !== undefined ? { count } : undefined),
       });
-    } catch (err: unknown) {
-      const errMsg = err instanceof Error && err.message ? err.message : t('syncAllConnectionError');
-      appendLog({ entity: 'All', action: 'sync-all', status: 'error', message: errMsg });
+    } catch (err) {
+      const msg = err instanceof Error && err.message ? err.message : t('manualSyncUnsupported');
+      appendLog({ entity: 'All', action: 'sync-all', status: 'error', message: msg });
     } finally {
       setSyncingAll(false);
     }
@@ -101,10 +130,24 @@ export default function AdminERPNExtSyncPage() {
         <div className="max-w-4xl mx-auto">
           <div className="flex items-center justify-between mb-6">
             <h1 className="text-2xl font-display font-bold">{t('syncTitle')}</h1>
-            <Button onClick={handleSyncAll} loading={syncingAll} disabled={syncingAll}>
+            <Button onClick={handleSyncAll} loading={syncingAll} disabled={syncingAll || triggersDisabled}>
               &#8635; {t('syncAll')}
             </Button>
           </div>
+
+          {triggersDisabled && (
+            <div
+              role="status"
+              className="mb-6 rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200"
+            >
+              <p className="font-semibold">
+                {isNotConfigured ? t('notConfiguredTitle') : t('manualSyncDisabledTitle')}
+              </p>
+              <p className="mt-1 text-xs opacity-90">
+                {isNotConfigured ? t('notConfiguredDescription') : t('manualSyncDisabledDescription')}
+              </p>
+            </div>
+          )}
 
           <Card className="mb-6">
             <CardHeader>
@@ -132,6 +175,7 @@ export default function AdminERPNExtSyncPage() {
                     entity={entity}
                     syncingEntity={syncingEntity}
                     syncLogs={syncLogs}
+                    disabled={triggersDisabled}
                     onSync={triggerSync}
                   />
                 ))}

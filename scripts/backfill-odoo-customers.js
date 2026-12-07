@@ -31,8 +31,8 @@ console.log('Estimated runtime: ~1000 customers → ~30 minutes');
 console.log('');
 
 if (dryRun) {
-  console.log('📋 DRY-RUN MODE — no changes will be made');
-  console.log('');
+    console.log('📋 DRY-RUN MODE — no changes will be made');
+    console.log('');
 }
 
 console.log('Implementation steps for Phase 3:');

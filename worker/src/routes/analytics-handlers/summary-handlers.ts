@@ -63,7 +63,8 @@ export function registerSummaryHandlers(router: Hono<{ Bindings: Env }>): void {
 
     // group=hour|day|category|payment — grouped aggregation
     if (group) {
-      data = await getGrouped(db, group as GroupBy, days, tenantId);
+      const groups = await getGrouped(db, group as GroupBy, days, tenantId);
+      data = { groups };
 
       // Write cache
       if (kv) {
@@ -75,7 +76,7 @@ export function registerSummaryHandlers(router: Hono<{ Bindings: Env }>): void {
         }
       }
 
-      return c.json({ success: true, data: { groups: data }, cached: false });
+      return c.json({ success: true, data, cached: false });
     }
 
     // Default: plain aggregate for the period

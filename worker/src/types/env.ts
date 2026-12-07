@@ -69,8 +69,9 @@ export interface Env {
   ERPNEXT_API_SECRET?: string;
   ERPNEXT_SYNC_ENABLED?: string;
 
-  // Resend (email)
+  // Email (Resend primary, SendGrid fallback)
   RESEND_API_KEY?: string;
+  SENDGRID_API_KEY?: string;
 
   // SpeedSMS / SMS Webhook
   SPEEDSMS_API_KEY?: string;
@@ -90,8 +91,6 @@ export interface Env {
   ZALO_OA_ACCESS_TOKEN?: string;
   ZALO_REFRESH_TOKEN?: string;
   ZALO_OA_TOKEN?: string;
-  ZALO_OTP_TEMPLATE_ID?: string;
-  ZALO_ZNS_TEMPLATE_OTP?: string;
   ZALO_ZNS_TEMPLATE_GENERAL_PROMOTION?: string;
 
   // Mautic

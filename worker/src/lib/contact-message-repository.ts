@@ -68,21 +68,32 @@ export async function contactMessageRepository(db: D1Database) {
       return integerId ? Number(result.meta.last_row_id) : id;
     },
     async conversations(tenantId: string) {
+      const threadKey = (alias: string) =>
+        columns.has('email')
+          ? `CASE WHEN TRIM(COALESCE(${alias}.phone, '')) <> '' THEN ${alias}.phone WHEN TRIM(COALESCE(${alias}.email, '')) <> '' THEN 'email:' || LOWER(TRIM(${alias}.email)) ELSE 'contact:' || ${alias}.id END`
+          : `CASE WHEN TRIM(COALESCE(${alias}.phone, '')) <> '' THEN ${alias}.phone ELSE 'contact:' || ${alias}.id END`;
       return (await db.prepare(`SELECT cm.phone, cm.name, ${text} AS last_message,
         ${direction('cm')} AS last_direction, cm.created_at AS last_message_at,
-        (SELECT COUNT(*) FROM contact_messages counted WHERE counted.phone = cm.phone AND ${allowed('counted')}) AS message_count,
-        (SELECT COUNT(*) FROM contact_messages unread WHERE unread.phone = cm.phone AND ${allowed('unread')}
+        (SELECT COUNT(*) FROM contact_messages counted WHERE ${threadKey('counted')} = ${threadKey('cm')} AND ${allowed('counted')}) AS message_count,
+        (SELECT COUNT(*) FROM contact_messages unread WHERE ${threadKey('unread')} = ${threadKey('cm')} AND ${allowed('unread')}
           AND ${unread('unread')}) AS unread_count
         FROM contact_messages cm WHERE ${allowed('cm')} AND NOT EXISTS (
-          SELECT 1 FROM contact_messages newer WHERE newer.phone = cm.phone AND ${allowed('newer')}
+          SELECT 1 FROM contact_messages newer WHERE ${threadKey('newer')} = ${threadKey('cm')} AND ${allowed('newer')}
           AND (COALESCE(newer.created_at, '') > COALESCE(cm.created_at, '')
           OR (COALESCE(newer.created_at, '') = COALESCE(cm.created_at, '') AND newer.rowid > cm.rowid)))
         ORDER BY cm.created_at DESC, cm.rowid DESC`)
         .bind(tenantId, tenantId, tenantId, tenantId).all()).results;
     },
-    async history(tenantId: string, phone: string, options?: { markAsRead?: boolean }) {
+    async history(tenantId: string, phone: string, options?: { markAsRead?: boolean; classification?: 'chat' | 'contact' | 'all' }) {
       const variants = phoneMatchVariants(phone);
+      if (variants.length === 0) return [];
       const phonePlaceholders = variants.map(() => '?').join(', ');
+      const classFilter = (alias: string) =>
+        options?.classification === 'chat'
+          ? `${alias}.tenant_id = ? AND ${alias}.classification = 'chat'`
+          : options?.classification === 'contact'
+            ? `${alias}.tenant_id = ? AND ${alias}.classification = 'contact'`
+            : allowed(alias);
       // No mutation of the unrelated chat_messages table: ownership there is not established.
       if (options?.markAsRead !== false) {
         const updates = [];
@@ -92,14 +103,14 @@ export async function contactMessageRepository(db: D1Database) {
           const params = columns.has('read_at')
             ? [new Date().toISOString(), ...variants, tenantId]
             : [...variants, tenantId];
-          await db.prepare(`UPDATE contact_messages AS cm SET ${updates.join(', ')} WHERE cm.phone IN (${phonePlaceholders}) AND ${allowed('cm')}
+          await db.prepare(`UPDATE contact_messages AS cm SET ${updates.join(', ')} WHERE cm.phone IN (${phonePlaceholders}) AND ${classFilter('cm')}
             AND ${unread('cm')}`)
             .bind(...params).run();
         }
       }
       return (await db.prepare(`SELECT cm.id, cm.name, cm.phone, ${text} AS message,
         ${direction('cm')} AS direction, cm.created_at, ${readAt('cm')} AS read_at
-        FROM contact_messages cm WHERE cm.phone IN (${phonePlaceholders}) AND ${allowed('cm')} ORDER BY cm.created_at ASC, cm.rowid ASC`)
+        FROM contact_messages cm WHERE cm.phone IN (${phonePlaceholders}) AND ${classFilter('cm')} ORDER BY cm.created_at ASC, cm.rowid ASC`)
         .bind(...variants, tenantId).all()).results;
     },
   };

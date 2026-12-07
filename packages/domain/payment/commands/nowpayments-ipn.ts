@@ -134,7 +134,7 @@ export async function processNowPaymentsIpn(
   const rawInvTenant = rawInvTenantValue && rawInvTenantValue !== '*' && rawInvTenantValue.toLowerCase() !== 'hq' ? rawInvTenantValue : '';
   const invTenant = rawInvTenant || 'default';
 
-  if (paymentStatus === 'finished' || paymentStatus === 'confirmed') {
+  if (paymentStatus === 'finished') {
     const expectedVnd = inv.amount_vnd !== undefined && inv.amount_vnd !== null ? Number(inv.amount_vnd) : NaN;
     if (!Number.isFinite(expectedVnd) || expectedVnd <= 0) {
       return { ok: false, error: 'Invalid invoice amount', status: 400 };
@@ -154,6 +154,18 @@ export async function processNowPaymentsIpn(
       Number(body.price_amount) < expectedVnd
     ) {
       return { ok: false, error: 'Invoice amount mismatch', status: 400 };
+    }
+    if (body.pay_amount !== undefined && body.pay_amount !== null) {
+      const expectedPayAmount = Number(body.pay_amount);
+      const actuallyPaid = Number(body.actually_paid);
+      if (
+        !Number.isFinite(expectedPayAmount) ||
+        expectedPayAmount <= 0 ||
+        !Number.isFinite(actuallyPaid) ||
+        actuallyPaid < expectedPayAmount
+      ) {
+        return { ok: false, error: 'Insufficient paid amount', status: 400 };
+      }
     }
 
     if (inv.status === 'paid' || inv.status === 'cancelled') {

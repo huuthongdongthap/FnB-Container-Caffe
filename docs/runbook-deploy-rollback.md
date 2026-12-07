@@ -145,7 +145,9 @@ curl -sS https://api.auraspace.cafe/api/health?db=1
   npx wrangler d1 time-travel info fnb-caffe-db
   npx wrangler d1 time-travel restore fnb-caffe-db --bookmark="<BOOKMARK_ID>"
   # Or restore from SQL dump:
-  bash worker/scripts/restore-d1.sh worker/backups/fnb-caffe-db-YYYYMMDD-HHMMSS.sql --target-db fnb-caffe-db-staging
+  # Import into an authorized, isolated staging/DR target; confirm with '--remote fnb-caffe-db-staging'.
+  bash worker/scripts/restore-d1.sh worker/backups/fnb-caffe-db-YYYYMMDD-HHMMSS.XXXXXX/fnb-caffe-db.sql --remote --target-db fnb-caffe-db-staging
+  # SQL import does not reset an existing DB; verify integrity before use (runbook-d1-backup-restore.md).
   ```
 
 ## Post-Deploy Monitoring (10 min minimum)

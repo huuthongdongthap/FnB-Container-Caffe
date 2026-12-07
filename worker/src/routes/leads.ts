@@ -7,7 +7,6 @@ import { z } from 'zod';
 import type { Env } from '../types/env';
 import { createLogger } from '../middleware/logger';
 import { rateLimitMiddleware, type RateLimitConfig } from '../middleware/rate-limit';
-import { resolvePublicTenantId } from '../middleware/tenant';
 
 const log = createLogger({ route: 'leads' });
 
@@ -78,7 +77,13 @@ leadsRouter.post('/', rateLimitMiddleware(LEADS_RATE_LIMIT), async (c) => {
   const normalizedPhone = parsed.data.phone ? parsed.data.phone.replace(/\D/g, '') : undefined;
   const source = parsed.data.source || 'promotions_newsletter';
   const subscribedAt = new Date().toISOString();
-  const rawTenantId = resolvePublicTenantId(c).trim();
+  const ctxGetter = (c as unknown as { get?: (k: string) => unknown }).get;
+  const hostTenantId = typeof ctxGetter === 'function' ? String(ctxGetter.call(c, 'hostTenantId') || '').trim() : '';
+  const authTenantId = typeof ctxGetter === 'function' ? String(ctxGetter.call(c, 'tenantId') || '').trim() : '';
+  const pilotTenantId = typeof (c.env as unknown as Record<string, unknown> | undefined)?.PILOT_TENANT_ID === 'string'
+    ? String((c.env as unknown as Record<string, unknown>).PILOT_TENANT_ID).trim()
+    : '';
+  const rawTenantId = hostTenantId || authTenantId || pilotTenantId;
   const tenantId =
     rawTenantId &&
     rawTenantId !== '*' &&
@@ -96,6 +101,7 @@ leadsRouter.post('/', rateLimitMiddleware(LEADS_RATE_LIMIT), async (c) => {
   };
 
   let persisted = false;
+  let d1Failed = false;
 
   if (c.env.AUTH_KV && typeof c.env.AUTH_KV.put === 'function') {
     try {
@@ -161,6 +167,7 @@ leadsRouter.post('/', rateLimitMiddleware(LEADS_RATE_LIMIT), async (c) => {
             .run();
           persisted = true;
         } catch (fallbackErr) {
+          d1Failed = true;
           log.error('leads_d1_fallback_failed', {
             tenantId,
             error: fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr),
@@ -177,12 +184,14 @@ leadsRouter.post('/', rateLimitMiddleware(LEADS_RATE_LIMIT), async (c) => {
             .run();
           persisted = true;
         } catch (conflictErr) {
+          d1Failed = true;
           log.error('leads_d1_conflict_update_failed', {
             tenantId,
             error: conflictErr instanceof Error ? conflictErr.message : String(conflictErr),
           });
         }
       } else {
+        d1Failed = true;
         log.error('leads_d1_write_failed', {
           tenantId,
           error: errMsg,
@@ -191,7 +200,7 @@ leadsRouter.post('/', rateLimitMiddleware(LEADS_RATE_LIMIT), async (c) => {
     }
   }
 
-  if (!persisted) {
+  if (d1Failed || !persisted) {
     return c.json({ success: false, error: 'Không thể lưu thông tin đăng ký. Vui lòng thử lại sau.' }, 503);
   }
 

@@ -415,8 +415,8 @@ export function registerSendHandler(router: Hono<{ Bindings: Env }>): void {
     if (activeChannels.includes('sms') && !env.SPEEDSMS_API_KEY) {
       skipReasons.sms = 'SPEEDSMS_API_KEY not configured';
     }
-    if (activeChannels.includes('email') && !env.SENDGRID_API_KEY) {
-      skipReasons.email = 'SENDGRID_API_KEY not configured';
+    if (activeChannels.includes('email') && !env.RESEND_API_KEY && !env.SENDGRID_API_KEY) {
+      skipReasons.email = 'RESEND_API_KEY / SENDGRID_API_KEY not configured';
     }
 
     const sendChannels = activeChannels.filter((ch) => !skipReasons[ch]);
@@ -445,67 +445,64 @@ export function registerSendHandler(router: Hono<{ Bindings: Env }>): void {
         if (!isCustomerChannelAllowed(customer, ch)) {
           continue;
         }
-        if (sendTasks.length >= MAX_DELIVERIES_PER_REQUEST) {
-          truncated = true;
-          break outerLoop;
-        }
-        sendTasks.push(async (): Promise<void> => {
-          try {
-            if (ch === 'zns') {
-              if (customer.phone) {
-                const result = await sendZNS(
-                  c.env as unknown as { ZALO_ACCESS_TOKEN?: string; AURA_DB?: import('@cloudflare/workers-types').D1Database; [key: string]: unknown },
-                  {
-                    phone: customer.phone,
-                    template_key: 'general_promotion',
-                    data: {
-                      name: customer.name || '',
-                      title: body.title ?? '',
-                      message: body.message,
-                      promo_code: body.promo_code ?? '',
-                      discount: body.discount ?? '',
-                      expires_at: body.expires_at ?? ''
-                    },
-                    tenantId:
-                      customer.tenant_id && String(customer.tenant_id).trim() && String(customer.tenant_id).trim() !== '*'
-                        ? String(customer.tenant_id).trim()
-                        : tenantId !== '*'
-                          ? tenantId
-                          : 'default'
+        sendTasks.push(
+          (async (): Promise<void> => {
+            try {
+              if (ch === 'zns') {
+                if (customer.phone) {
+                  const result = await sendZNS(
+                    c.env as unknown as { ZALO_ACCESS_TOKEN?: string; AURA_DB?: import('@cloudflare/workers-types').D1Database; [key: string]: unknown },
+                    {
+                      phone: customer.phone,
+                      template_key: 'general_promotion',
+                      data: {
+                        name: customer.name || '',
+                        title: body.title ?? '',
+                        message: body.message,
+                        promo_code: body.promo_code ?? '',
+                        discount: body.discount ?? '',
+                        expires_at: body.expires_at ?? ''
+                      },
+                      tenantId:
+                        customer.tenant_id && String(customer.tenant_id).trim() && String(customer.tenant_id).trim() !== '*'
+                          ? String(customer.tenant_id).trim()
+                          : tenantId !== '*'
+                            ? tenantId
+                            : 'default'
+                    }
+                  );
+                  if (result.ok) {
+                    sentCount++; return;
                   }
-                );
-                if (result.ok) {
-                  sentCount++; return;
+                  log.warn('zns_broadcast_failed', { customerId: customer.id, reason: result.reason });
                 }
-                log.warn('zns_broadcast_failed', { customerId: customer.id, reason: result.reason });
-              }
-            } else if (ch === 'sms') {
-              if (customer.phone) {
-                const result = await sendSMS(env, { phone: customer.phone, message });
-                if (result.success) {
-                  sentCount++; return;
+              } else if (ch === 'sms') {
+                if (customer.phone) {
+                  const result = await sendSMS(env, { phone: customer.phone, message });
+                  if (result.success) {
+                    sentCount++; return;
+                  }
+                  log.warn('sms_broadcast_failed', { customerId: customer.id });
                 }
-                log.warn('sms_broadcast_failed', { customerId: customer.id });
-              }
-            } else if (ch === 'email') {
-              if (customer.email) {
-                const result = await sendEmail(env, {
-                  to: customer.email,
-                  subject: title || 'AURA CAFE',
-                  html: escapeHtml(message).replace(/\n/g, '<br>')
-                });
-                if (result) {
-                  sentCount++; return;
+              } else if (ch === 'email') {
+                if (customer.email) {
+                  const result = await sendEmail(env, {
+                    to: customer.email,
+                    subject: title || 'AURA CAFE',
+                    html: escapeHtml(message).replace(/\n/g, '<br>')
+                  });
+                  if (result) {
+                    sentCount++; return;
+                  }
+                  log.warn('email_broadcast_failed', { customerId: customer.id });
                 }
-                log.warn('email_broadcast_failed', { customerId: customer.id });
               }
+              failedCount++;
+            } catch (err) {
+              log.error('broadcast_send_error', { customerId: customer.id, channel: ch, error: (err as Error).message });
+              failedCount++;
             }
-            failedCount++;
-          } catch (err) {
-            log.error('broadcast_send_error', { customerId: customer.id, channel: ch, error: (err as Error).message });
-            failedCount++;
-          }
-        });
+          }));
       }
     }
 

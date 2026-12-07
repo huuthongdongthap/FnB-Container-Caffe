@@ -56,14 +56,17 @@ export async function confirmViolation(scope: SopScope, violationId: string): Pr
     throw new SopAccessError('You may not confirm a violation you recorded', 403);
   }
   const now = new Date().toISOString();
-  await sopDatabase(scope)
+  const res = await sopDatabase(scope)
     .prepare(
       `UPDATE sop_violations
        SET status = 'confirmed', confirmed_by = ?, confirmed_at = ?, updated_at = ?
-       WHERE tenant_id = ? AND id = ?`
+       WHERE tenant_id = ? AND id = ? AND status = ?`
     )
-    .bind(scope.actorId, now, now, scope.tenantId, violationId)
+    .bind(scope.actorId, now, now, scope.tenantId, violationId, violation.status)
     .run();
+  if (Number(res?.meta?.changes ?? 0) === 0) {
+    throw new SopAccessError('This violation cannot take that action', 409);
+  }
   const updated = await findViolation(scope, violationId);
   if (!updated) throw new SopAccessError('Violation not found', 404);
   return updated;
@@ -109,15 +112,18 @@ export async function applyViolation(
 
   const sanctionNote = typeof input.sanctionNote === 'string' ? input.sanctionNote.trim() : '';
   const now = new Date().toISOString();
-  await sopDatabase(scope)
+  const res = await sopDatabase(scope)
     .prepare(
       `UPDATE sop_violations
        SET status = 'applied', discipline_step = ?, applied_by = ?, applied_at = ?,
            sanction_note = ?, updated_at = ?
-       WHERE tenant_id = ? AND id = ?`
+       WHERE tenant_id = ? AND id = ? AND status = 'confirmed'`
     )
     .bind(step, scope.actorId, now, sanctionNote.length > 0 ? sanctionNote : null, now, scope.tenantId, violationId)
     .run();
+  if (Number(res?.meta?.changes ?? 0) === 0) {
+    throw new SopAccessError('This violation cannot take that action', 409);
+  }
   const updated = await findViolation(scope, violationId);
   if (!updated) throw new SopAccessError('Violation not found', 404);
   return updated;
@@ -156,6 +162,9 @@ export async function appealOwnViolation(
   if (violation.staffId !== scope.actorId) {
     throw new SopAccessError('You may only appeal your own record', 403);
   }
+  if (violation.status !== 'applied') {
+    throw new SopAccessError('Only applied violations can be appealed', 409);
+  }
   return persistAppeal(scope, violation, explanation);
 }
 
@@ -168,13 +177,16 @@ async function persistAppeal(
   const result = appealPolicy(violation, explanation);
   if (!result.ok) throw new SopAccessError(result.error, 400);
 
-  await sopDatabase(scope)
+  const res = await sopDatabase(scope)
     .prepare(
       `UPDATE sop_violations SET status = 'appealed', appeal_explanation = ?, updated_at = ?
-       WHERE tenant_id = ? AND id = ?`
+       WHERE tenant_id = ? AND id = ? AND status = 'applied'`
     )
     .bind(result.data.appealExplanation, new Date().toISOString(), scope.tenantId, violation.id)
     .run();
+  if (Number(res?.meta?.changes ?? 0) === 0) {
+    throw new SopAccessError('This violation cannot take that action', 409);
+  }
   const updated = await findViolation(scope, violation.id);
   if (!updated) throw new SopAccessError('Violation not found', 404);
   return updated;
@@ -187,13 +199,16 @@ export async function closeViolation(scope: SopScope, violationId: string): Prom
   const result = closePolicy(violation, role(scope), new Date().toISOString());
   if (!result.ok) throw new SopAccessError(result.error, 409);
 
-  await sopDatabase(scope)
+  const res = await sopDatabase(scope)
     .prepare(
       `UPDATE sop_violations SET status = 'closed', closed_at = ?, updated_at = ?
-       WHERE tenant_id = ? AND id = ?`
+       WHERE tenant_id = ? AND id = ? AND status = ?`
     )
-    .bind(result.data.closedAt, new Date().toISOString(), scope.tenantId, violationId)
+    .bind(result.data.closedAt, new Date().toISOString(), scope.tenantId, violationId, violation.status)
     .run();
+  if (Number(res?.meta?.changes ?? 0) === 0) {
+    throw new SopAccessError('This violation cannot take that action', 409);
+  }
   const updated = await findViolation(scope, violationId);
   if (!updated) throw new SopAccessError('Violation not found', 404);
   return updated;

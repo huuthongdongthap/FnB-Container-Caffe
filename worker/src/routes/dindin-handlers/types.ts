@@ -340,53 +340,36 @@ export async function readConfigRaw(env: Env, tenantId?: string): Promise<{ conf
 
 export async function writeConfig(env: Env, configBlob: string, tenantId?: string): Promise<void> {
   const effective = normalizeDinDinTenant(tenantId);
-  if (effective !== 'default') {
-    await Promise.all([
-      kvSet(env.AUTH_KV, configKVKey(effective), configBlob),
-      (async () => {
-        try {
-          const existing = await queryFirst<{ id: number | string }>(
+  const kvKey = effective === 'default' ? 'dindin:config' : configKVKey(effective);
+  await Promise.all([
+    kvSet(env.AUTH_KV, kvKey, configBlob),
+    (async () => {
+      try {
+        const existing = await queryFirst<{ id: number | string }>(
+          env.AURA_DB,
+          "SELECT id FROM dindin_config WHERE COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1",
+          effective
+        );
+        if (existing?.id !== undefined) {
+          await execute(
             env.AURA_DB,
-            'SELECT id FROM dindin_config WHERE tenant_id = ? LIMIT 1',
+            "UPDATE dindin_config SET config = ?, tenant_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?",
+            configBlob,
+            effective,
+            existing.id,
             effective
           );
-          if (existing?.id !== undefined) {
-            await execute(
-              env.AURA_DB,
-              'UPDATE dindin_config SET config = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND tenant_id = ?',
-              configBlob,
-              existing.id,
-              effective
-            );
-          } else {
-            await execute(
-              env.AURA_DB,
-              'INSERT INTO dindin_config (config, tenant_id, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)',
-              configBlob,
-              effective
-            );
-          }
-        } catch {
-          // KV holds the tenant-scoped config if dindin_config table lacks tenant_id
+        } else {
+          await execute(
+            env.AURA_DB,
+            'INSERT INTO dindin_config (config, tenant_id, updated_at) VALUES (?, ?, CURRENT_TIMESTAMP)',
+            configBlob,
+            effective
+          );
         }
-      })(),
-    ]);
-    return;
-  }
-
-  await Promise.all([
-    kvSet(env.AUTH_KV, 'dindin:config', configBlob),
-    execute(
-      env.AURA_DB,
-      "INSERT INTO dindin_config (id, config, tenant_id, updated_at) VALUES (1, ?, ?, CURRENT_TIMESTAMP) ON CONFLICT(id) DO UPDATE SET config = excluded.config, tenant_id = excluded.tenant_id, updated_at = excluded.updated_at WHERE COALESCE(NULLIF(TRIM(dindin_config.tenant_id), ''), 'default') = excluded.tenant_id",
-      configBlob,
-      effective
-    ).catch(() =>
-      execute(
-        env.AURA_DB,
-        'INSERT INTO dindin_config (id, config, updated_at) VALUES (1, ?, CURRENT_TIMESTAMP) ON CONFLICT(id) DO UPDATE SET config = excluded.config, updated_at = excluded.updated_at',
-        configBlob
-      ).catch(() => {})
-    ),
+      } catch {
+        // KV holds the tenant-scoped config if dindin_config table lacks tenant_id
+      }
+    })(),
   ]);
 }

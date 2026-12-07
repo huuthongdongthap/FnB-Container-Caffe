@@ -4,6 +4,7 @@ import {
   SuccessResponseSchema,
   ErrorResponseSchema,
   IdParamsSchema,
+  QueryBooleanSchema,
 } from '../common';
 import {
   CronJobListResponseSchema,
@@ -25,7 +26,7 @@ export const CronRoutes = {
     security: [{ BearerAuth: [] }],
     request: {
       query: PaginationQuerySchema.extend({
-        isActive: z.coerce.boolean().optional(),
+        isActive: QueryBooleanSchema.optional(),
         taskType: z.enum([
           'sync_inventory',
           'process_orders',

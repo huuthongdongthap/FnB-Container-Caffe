@@ -375,6 +375,17 @@ async function upsertTenantTableQrRows(
       .prepare(
         `INSERT INTO table_qr_codes (table_id, slug, tenant_id, updated_at)
          VALUES (?, ?, ?, datetime('now'))
+         ON CONFLICT(tenant_id, table_id) DO UPDATE SET
+           slug = excluded.slug,
+           updated_at = excluded.updated_at`
+      )
+      .bind(item.idKey, item.slug, item.tenantId);
+
+  const insertWithLegacyUnique = (item: { idKey: number | string; slug: string; tenantId: string }) =>
+    db
+      .prepare(
+        `INSERT INTO table_qr_codes (table_id, slug, tenant_id, updated_at)
+         VALUES (?, ?, ?, datetime('now'))
          ON CONFLICT(table_id) DO UPDATE SET
            slug = excluded.slug,
            tenant_id = excluded.tenant_id,
@@ -392,6 +403,21 @@ async function upsertTenantTableQrRows(
     }
     return generated;
   } catch (err) {
+    const errMsg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+    if (errMsg.includes('on conflict')) {
+      try {
+        if (typeof db.batch === 'function') {
+          await db.batch(entries.map(insertWithLegacyUnique));
+        } else {
+          for (const item of entries) {
+            await insertWithLegacyUnique(item).run();
+          }
+        }
+        return generated;
+      } catch {
+        // fall through to existing fallback
+      }
+    }
     const msg = String((err as Error)?.message || '').toLowerCase();
     if (msg.includes('no such table')) return generated;
     if (msg.includes('unique constraint failed') && msg.includes('slug')) {
@@ -703,39 +729,37 @@ adminQRRouter.post('/regenerate', requireAuth(['owner', 'manager', 'supervisor',
   const tenantSlugMap = await resolveVerifiedTenantSlugs(db, [tenantId]);
   try {
     if (tables.length > 0) {
-      try {
-        const scopedDeleteStmts = tables.map((t) =>
-          db
-            .prepare(
-              "DELETE FROM table_qr_codes WHERE table_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-            )
-            .bind(t.id, tenantId)
-        );
-        if (typeof db.batch === 'function') {
-          await db.batch(scopedDeleteStmts);
-        } else {
-          for (const stmt of scopedDeleteStmts) {
-            await stmt.run();
-          }
-        }
-      } catch (err) {
-        if (tenantId !== 'default') {
-          throw err;
-        }
-        const deleteStmts = tables.map((t) =>
-          db.prepare('DELETE FROM table_qr_codes WHERE table_id = ?').bind(t.id)
-        );
-        if (typeof db.batch === 'function') {
-          await db.batch(deleteStmts);
-        } else {
-          for (const stmt of deleteStmts) {
-            await stmt.run();
-          }
+      const scopedDeleteStmts = tables.map((t) =>
+        db
+          .prepare(
+            "DELETE FROM table_qr_codes WHERE table_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          )
+          .bind(t.id, tenantId)
+      );
+      if (typeof db.batch === 'function') {
+        await db.batch(scopedDeleteStmts);
+      } else {
+        for (const stmt of scopedDeleteStmts) {
+          await stmt.run();
         }
       }
     }
-  } catch {
-    // ignore if table_qr_codes is missing
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/no such column:\s*tenant_id/i.test(msg) && tenantId === 'default' && tables.length > 0) {
+      const deleteStmts = tables.map((t) =>
+        db.prepare('DELETE FROM table_qr_codes WHERE table_id = ?').bind(t.id)
+      );
+      if (typeof db.batch === 'function') {
+        await db.batch(deleteStmts);
+      } else {
+        for (const stmt of deleteStmts) {
+          await stmt.run();
+        }
+      }
+    } else if (!/no such table:\s*table_qr_codes/i.test(msg)) {
+      throw err;
+    }
   }
   await upsertTenantTableQrRows(db, tables, tenantSlugMap);
   return c.json({ success: true, message: 'All QR codes regenerated' });

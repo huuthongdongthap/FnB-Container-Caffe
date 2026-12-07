@@ -14,30 +14,40 @@ Applies to: AURA CAFE worker (Cloudflare Workers + D1 + KV).
 
 ## Commands
 
+Run from the Worker directory; the scripts pin `worker/wrangler.toml` and the local Wrangler state regardless of caller directory. Both require exactly one mode (`--local` or `--remote`) and an explicit `--target-db`; unknown, duplicate and contradictory arguments fail before Wrangler runs. There is no default remote mode or database target. Examples below are operator procedures, not authorization to access production.
+
 ### Create a Backup (Remote Production)
 ```bash
 cd /Users/mac/mekong-cli/FnB-Container-Caffe/worker
-bash scripts/backup-d1.sh --remote
+bash scripts/backup-d1.sh --remote --target-db fnb-caffe-db
 ```
-Outputs:
-- `backups/fnb-caffe-db-YYYYMMDD-HHMMSS.sql` — Full schema + data
-- `backups/fnb-caffe-db-YYYYMMDD-HHMMSS.bookmark` — Time-travel bookmark for PITR
+Outputs in a unique private directory (owner-only access):
+- `backups/fnb-caffe-db-YYYYMMDD-HHMMSS.XXXXXX/fnb-caffe-db.sql` — Full schema + data; success requires a nonempty export.
+- `backups/fnb-caffe-db-YYYYMMDD-HHMMSS.XXXXXX/fnb-caffe-db.bookmark` — Validated Time Travel bookmark, fetched after export. This is a separate recovery point, not a guarantee of the SQL snapshot's exact position.
+
+Export/bookmark failures return nonzero and do not print completion. Partial SQL may remain for investigation; do not treat it as a verified backup.
 
 ### Create a Backup (Local Dev)
 ```bash
-bash scripts/backup-d1.sh --local
+bash scripts/backup-d1.sh --local --target-db fnb-caffe-db
 ```
+Local exports go under `backups/local/<unique-directory>/`. Local mode never calls remote Time Travel.
 
 ### List Backups
 ```bash
-ls -la backups/
+find backups/ -type f \( -name '*.sql' -o -name '*.bookmark' \)
 ```
 
 ### Restore from SQL Dump (Staging/DR Target)
 ```bash
-# ⚠️ DESTRUCTIVE — only run against non-production target
-bash scripts/restore-d1.sh backups/fnb-caffe-db-20260825-204654.sql --target-db fnb-caffe-db-staging
+# ⚠️ DESTRUCTIVE — only run against an authorized, isolated non-production target
+bash scripts/restore-d1.sh backups/fnb-caffe-db-YYYYMMDD-HHMMSS.XXXXXX/fnb-caffe-db.sql --remote --target-db fnb-caffe-db-staging
+# At the prompt, type exactly: --remote fnb-caffe-db-staging
 ```
+
+For a local import, use `--local --target-db fnb-caffe-db` and confirm with `--local fnb-caffe-db`. Local targets must exist in `worker/wrangler.toml`; this uses that Worker's local development state, not a new database just because a different name is supplied. The backup must be a readable nonempty file; relative paths are resolved before changing directories. EOF, `y`, or a mismatched mode/target cancels without calling Wrangler; there is no `--yes` bypass.
+
+This script imports SQL; it does not automatically empty or recreate an existing target. Use a fresh/verified-compatible isolated database and run the integrity checks against that same target before allowing traffic. Successful import alone does not verify recovery or prove rollback safety.
 
 ### Point-in-Time Restore (Time Travel)
 ```bash
@@ -52,8 +62,9 @@ npx wrangler d1 time-travel restore fnb-caffe-db --timestamp="2026-10-15T00:00:0
 
 ### Verify Restore Integrity
 ```bash
-# Row counts for critical tables
-npx wrangler d1 execute fnb-caffe-db --remote --command "
+# Use the SAME target and mode as the drill import (staging example below).
+# Compare critical row counts against the known source backup; counts alone are insufficient.
+npx --no-install wrangler d1 execute fnb-caffe-db-staging --remote --config wrangler.toml --command "
   SELECT 'orders' AS table_name, COUNT(*) AS count FROM orders
   UNION ALL SELECT 'payments', COUNT(*) FROM payments
   UNION ALL SELECT 'products', COUNT(*) FROM products
@@ -63,23 +74,16 @@ npx wrangler d1 execute fnb-caffe-db --remote --command "
   UNION ALL SELECT 'staff_shifts', COUNT(*) FROM staff_shifts;
 "
 
-# Schema sanity
-npx wrangler d1 execute fnb-caffe-db --remote --command "
+# Schema and referential integrity (foreign_key_check must return no violations).
+npx --no-install wrangler d1 execute fnb-caffe-db-staging --remote --config wrangler.toml --command "
   SELECT name FROM sqlite_master WHERE type='table' ORDER BY name;
+  PRAGMA foreign_key_check;
 "
 ```
 
-## Automated Daily Backup (Cron)
+## Automated Daily Backup (Not Implemented)
 
-Add to `wrangler.toml` cron or external scheduler:
-```toml
-[triggers]
-crons = [
-  "0 2 * * *",  # Daily at 02:00 UTC
-]
-```
-
-With a scheduled handler that calls the backup script and uploads to R2.
+A Cloudflare scheduled Worker cannot execute this Bash/npx script. Daily export/upload automation requires a separately configured trusted external runner (with restricted credentials and encrypted storage), or a purpose-built API integration. This CLI change does not add a scheduler, R2 upload, encryption, or retention enforcement; the strategy table above describes operational targets, not verified automation.
 
 ## Restore Drill Procedure (Monthly)
 
@@ -104,6 +108,15 @@ With a scheduled handler that calls the backup script and uploads to R2.
 - Bulk replay of all historical migrations is disabled (fail-closed) because re-running table-rebuild migrations (`20260710_02_notifications_fixed.sql`, `20261003_02_admin_metrics_and_inventory.sql`) overwrites live columns.
 - Apply each pending forward migration explicitly: `bash worker/scripts/apply-migrations.sh --file <migration.sql>`
 - Run integrity checks after any restore + migration apply.
+
+### December 4 migration integrity boundaries
+
+- Apply each `20261204_*` file atomically; a failed CHECK/schema guard must roll back the whole file, not leave earlier statements applied. Do not replay these rebuilds statement-by-statement or bulk-replay historical migrations.
+- Runtime prerequisites require the inventory schema from `20261123_01`; inventory costs, receipt keys, mutation guards and tenant indexes remain owned by that migration. Runtime rollback preserves them, subscription timestamp/billing triggers and append-only audit enforcement. It refuses to drop populated reservation customer IDs or nonzero review helpful counts. Waitlist, favorites and helpful-vote tables remain populated and intact.
+- `--resume-existing` supports the checksum-pinned runtime prerequisites plus the existing tenant/loyalty migrations. It validates whole trigger definitions and compatible columns/indexes locally before emitting residual SQL; schema drift is a blocker, not a reason to bypass checks.
+- Catalog and integration rebuilds retain `_skip_catalog_schema` / `_skip_integration_schema` as exact post-forward DDL boundaries for rollback. Integration also retains `_skip_integration_legacy_mappings` (empty original table preserving CHECK/NOT NULL/UNIQUE constraints and allocator state) and `_skip_integration_sequences`. These are required rollback metadata, not disposable scratch tables; do not modify or delete them. Successful down migrations consume their metadata so forward/down/forward is supported.
+- Rollback rejects unknown dependencies, changed constraints/indexes/triggers, cross-tenant legacy-key collisions and non-integer mapping IDs. Known populated product/order-item and mapping/log relationships are staged and restored with foreign keys enabled, not discarded. New mapping inserts that omit IDs receive unique text IDs; after such writes, restoring legacy integer keys requires reconciliation or a verified backup, not forced casts.
+- Local release verification executes complete forward/down/forward SQL files against SQLite with retained rows, live constraints, trigger behavior, schema-drift cases and allocator high-water checks. This does not establish remote D1 staging verification; that remains a separate explicitly authorized operation.
 
 ## Contacts
 

@@ -82,12 +82,8 @@ export async function createCanonicalPurchaseOrder(
   const poTenant = effectiveTenant && effectiveTenant !== '*' ? effectiveTenant : supplierTenant;
 
   const now = new Date().toISOString();
-  const poId = `po_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-  const yyyymmdd = now.slice(0, 10).replace(/-/g, '');
-  const randBytes = new Uint8Array(4);
-  crypto.getRandomValues(randBytes);
-  const randHex = Array.from(randBytes, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
-  const poNumber = `PO-${yyyymmdd}-${randHex}`;
+  const poId = `po_${crypto.randomUUID()}`;
+  const poNumber = `PO-${crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`;
 
   let subtotal = 0;
   const processedItems: Array<{

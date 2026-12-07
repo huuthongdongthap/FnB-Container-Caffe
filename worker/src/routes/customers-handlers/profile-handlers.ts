@@ -250,19 +250,23 @@ export function registerProfileHandlers(router: Hono<{ Bindings: Env }>): void {
         return c.json({ success: false, error: 'Ngày sinh không hợp lệ (YYYY-MM-DD)' }, 400);
       }
 
-      const existingBdayRow = await db
-        .prepare(
-          `SELECT birthday, date_of_birth FROM customers WHERE id = ? AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) LIMIT 1`
-        )
-        .bind(customerId, tenantId, tenantId)
-        .first<{ birthday?: string | null; date_of_birth?: string | null }>()
-        .catch(() =>
-          db
-            .prepare(`SELECT birthday FROM customers WHERE id = ? LIMIT 1`)
-            .bind(customerId)
-            .first<{ birthday?: string | null; date_of_birth?: string | null }>()
-            .catch(() => null)
-        );
+      let hasDateOfBirthColumn = true;
+      let existingBdayRow: { birthday?: string | null; date_of_birth?: string | null } | null = null;
+      try {
+        existingBdayRow = await db
+          .prepare(
+            `SELECT birthday, date_of_birth FROM customers WHERE id = ? AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) LIMIT 1`
+          )
+          .bind(customerId, tenantId, tenantId)
+          .first<{ birthday?: string | null; date_of_birth?: string | null }>();
+      } catch {
+        hasDateOfBirthColumn = false;
+        existingBdayRow = await db
+          .prepare(`SELECT birthday FROM customers WHERE id = ? LIMIT 1`)
+          .bind(customerId)
+          .first<{ birthday?: string | null; date_of_birth?: string | null }>()
+          .catch(() => null);
+      }
 
       const existingBirthday = String(existingBdayRow?.birthday || existingBdayRow?.date_of_birth || '').trim();
       if (existingBirthday && existingBirthday !== data.birthday) {
@@ -275,8 +279,12 @@ export function registerProfileHandlers(router: Hono<{ Bindings: Env }>): void {
           409
         );
       }
-      updates.push('birthday = ?', 'date_of_birth = ?');
-      params.push(data.birthday, data.birthday);
+      updates.push('birthday = ?');
+      params.push(data.birthday);
+      if (hasDateOfBirthColumn) {
+        updates.push('date_of_birth = ?');
+        params.push(data.birthday);
+      }
     }
 
     if (updates.length === 0) {

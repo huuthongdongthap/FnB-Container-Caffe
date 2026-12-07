@@ -380,7 +380,7 @@ signageRouter.get('/promos', async(c) => {
            tenant_id,
            max_uses,
            usage_limit,
-           used_count
+           COALESCE(usage_count, used_count, 0) AS used_count
          FROM promotions
          WHERE is_active = 1
            AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)
@@ -388,8 +388,8 @@ signageRouter.get('/promos', async(c) => {
            AND (expires_at IS NULL OR expires_at >= datetime('now'))
            AND (valid_from IS NULL OR valid_from <= datetime('now'))
            AND (valid_to IS NULL OR valid_to >= datetime('now'))
-           AND (max_uses IS NULL OR max_uses <= (0) OR COALESCE(used_count, 0) < max_uses)
-           AND (usage_limit IS NULL OR usage_limit <= (0) OR COALESCE(used_count, 0) < usage_limit)`
+           AND (max_uses IS NULL OR max_uses <= (0) OR COALESCE(usage_count, used_count, 0) < max_uses)
+           AND (usage_limit IS NULL OR usage_limit <= (0) OR COALESCE(usage_count, used_count, 0) < usage_limit)`
       );
       firstPromoStmt = stmt;
       const res = await bindStmt<Record<string, unknown>>(

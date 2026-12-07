@@ -318,6 +318,30 @@ export async function mergeCustomerProfiles(
     const secBalance = Number(secWallet?.balance ?? 0);
     const secEarned = Number(secWallet?.total_earned ?? 0);
 
+    const getCols = async (table: string): Promise<Set<string> | null> => {
+      try {
+        const stmt = db.prepare(`PRAGMA table_info(${table})`);
+        if (typeof stmt.all !== 'function') return null;
+        const res = await stmt.all<{ name: string }>();
+        return new Set((res.results ?? []).map(c => c.name));
+      } catch {
+        return null;
+      }
+    };
+    const [custCols, ltxCols, lrCols, urCols, chkCols, refCols, laCols] = await Promise.all([
+      getCols('customers'),
+      getCols('loyalty_transactions'),
+      getCols('loyalty_redemptions'),
+      getCols('user_rewards'),
+      getCols('checkins'),
+      getCols('referrals'),
+      getCols('loyalty_accounts'),
+    ]);
+    const isMockSchema = !custCols || custCols.size === 0;
+    const hasTable = (cols: Set<string> | null) => !isMockSchema && Boolean(cols && cols.size > 0);
+    const hasCustTotalSpent = isMockSchema || custCols.has('total_spent');
+    const hasCustCashbackBal = !isMockSchema && custCols.has('cashback_balance');
+
     const batchStatements: D1PreparedStatement[] = [
       db
         .prepare(
@@ -351,6 +375,76 @@ export async function mergeCustomerProfiles(
         .bind(primaryCustomerId, secondaryCustomerId, effectiveTenant),
     ];
 
+    if (hasTable(ltxCols)) {
+      batchStatements.push(
+        db
+          .prepare(
+            "UPDATE loyalty_transactions SET customer_id = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          )
+          .bind(primaryCustomerId, secondaryCustomerId, effectiveTenant)
+      );
+    }
+    if (hasTable(lrCols)) {
+      batchStatements.push(
+        db
+          .prepare(
+            "UPDATE loyalty_redemptions SET customer_id = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          )
+          .bind(primaryCustomerId, secondaryCustomerId, effectiveTenant)
+      );
+    }
+    if (hasTable(urCols)) {
+      batchStatements.push(
+        db
+          .prepare(
+            "UPDATE user_rewards SET customer_id = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          )
+          .bind(primaryCustomerId, secondaryCustomerId, effectiveTenant)
+      );
+    }
+    if (hasTable(chkCols)) {
+      batchStatements.push(
+        db
+          .prepare(
+            "UPDATE checkins SET customer_id = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          )
+          .bind(primaryCustomerId, secondaryCustomerId, effectiveTenant)
+      );
+    }
+    if (hasTable(refCols)) {
+      batchStatements.push(
+        db
+          .prepare(
+            "UPDATE referrals SET referrer_id = ? WHERE referrer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          )
+          .bind(primaryCustomerId, secondaryCustomerId, effectiveTenant),
+        db
+          .prepare(
+            "UPDATE referrals SET referred_customer_id = ? WHERE referred_customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          )
+          .bind(primaryCustomerId, secondaryCustomerId, effectiveTenant)
+      );
+    }
+    if (hasTable(laCols)) {
+      const hasLaPointsBal = laCols!.has('points_balance');
+      batchStatements.push(
+        db
+          .prepare(
+            hasLaPointsBal
+              ? "UPDATE loyalty_accounts SET current_points = COALESCE(current_points, 0) + ?, points_balance = COALESCE(points_balance, current_points, 0) + ?, lifetime_points = COALESCE(lifetime_points, 0) + ?, updated_at = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+              : "UPDATE loyalty_accounts SET current_points = COALESCE(current_points, 0) + ?, lifetime_points = COALESCE(lifetime_points, 0) + ?, updated_at = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          )
+          .bind(...(hasLaPointsBal ? [pts, pts, lpts, timestamp, primaryCustomerId, effectiveTenant] : [pts, lpts, timestamp, primaryCustomerId, effectiveTenant])),
+        db
+          .prepare(
+            hasLaPointsBal
+              ? "UPDATE loyalty_accounts SET current_points = 0, points_balance = 0, lifetime_points = 0, updated_at = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+              : "UPDATE loyalty_accounts SET current_points = 0, lifetime_points = 0, updated_at = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          )
+          .bind(timestamp, secondaryCustomerId, effectiveTenant)
+      );
+    }
+
     if (secBalance > 0 || secEarned > 0) {
       batchStatements.push(
         db
@@ -360,28 +454,28 @@ export async function mergeCustomerProfiles(
           .bind(genCustomerId('wal_'), primaryCustomerId, timestamp, timestamp, effectiveTenant),
         db
           .prepare(
-            "UPDATE cashback_wallets SET balance = balance + ?, total_earned = total_earned + ?, updated_at = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+            "UPDATE cashback_wallets SET balance = balance + ?, total_earned = total_earned + ?, updated_at = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND EXISTS (SELECT 1 FROM cashback_wallets WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND balance = ?)"
           )
-          .bind(secBalance, secEarned, timestamp, primaryCustomerId, effectiveTenant),
+          .bind(secBalance, secEarned, timestamp, primaryCustomerId, effectiveTenant, secondaryCustomerId, effectiveTenant, secBalance),
         db
           .prepare(
-            "UPDATE cashback_wallets SET balance = 0, updated_at = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+            "UPDATE cashback_wallets SET balance = 0, total_earned = 0, updated_at = ? WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND balance = ?"
           )
-          .bind(timestamp, secondaryCustomerId, effectiveTenant),
+          .bind(timestamp, secondaryCustomerId, effectiveTenant, secBalance),
       );
     }
 
     batchStatements.push(
       db
         .prepare(
-          "UPDATE customers SET loyalty_points = loyalty_points + ?, lifetime_points = lifetime_points + ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          "UPDATE customers SET loyalty_points = loyalty_points + ?, lifetime_points = lifetime_points + ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND EXISTS (SELECT 1 FROM customers WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND COALESCE(loyalty_points, 0) = ? AND COALESCE(lifetime_points, 0) = ?)"
         )
-        .bind(pts, lpts, timestamp, primaryCustomerId, effectiveTenant),
+        .bind(pts, lpts, timestamp, primaryCustomerId, effectiveTenant, secondaryCustomerId, effectiveTenant, pts, lpts),
       db
         .prepare(
-          "UPDATE customers SET loyalty_points = 0, name = COALESCE(name || ' [MERGED]', '[MERGED]'), updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          `UPDATE customers SET loyalty_points = 0, lifetime_points = 0${hasCustTotalSpent ? ', total_spent = 0' : ''}${hasCustCashbackBal ? ', cashback_balance = 0' : ''}, name = COALESCE(name || ' [MERGED]', '[MERGED]'), updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND COALESCE(loyalty_points, 0) = ? AND COALESCE(lifetime_points, 0) = ?`
         )
-        .bind(timestamp, secondaryCustomerId, effectiveTenant),
+        .bind(timestamp, secondaryCustomerId, effectiveTenant, pts, lpts),
       db
         .prepare(
           'INSERT INTO customer_events (id, customer_id, event_type, payload, recorded_at, tenant_id) VALUES (?, ?, ?, ?, ?, ?)'
@@ -397,9 +491,9 @@ export async function mergeCustomerProfiles(
     );
 
     const batchResults = await db.batch(batchStatements);
-    const ordersReassigned = Number(batchResults[0]?.meta?.changes ?? 1);
-    const visitsReassigned = Number(batchResults[1]?.meta?.changes ?? 1);
-    const identitiesReassigned = Number(batchResults[2]?.meta?.changes ?? 1);
+    const ordersReassigned = Number(batchResults[0]?.meta?.changes ?? 0);
+    const visitsReassigned = Number(batchResults[1]?.meta?.changes ?? 0);
+    const identitiesReassigned = Number(batchResults[2]?.meta?.changes ?? 0);
 
     return { ok: true, primaryCustomerId, mergedCustomerId: secondaryCustomerId, ordersReassigned, visitsReassigned, identitiesReassigned, pointsMerged: pts };
   } catch (err) {

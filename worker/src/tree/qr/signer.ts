@@ -20,17 +20,37 @@ async function hmacSha256Hex(message: string, secret: string): Promise<string> {
     .join('');
 }
 
-export async function signQRUrl(slug: string, secret: string, baseUrl: string): Promise<string> {
+export async function signQRUrl(
+  slug: string,
+  secret: string,
+  baseUrl: string,
+  tenantId?: string,
+): Promise<string> {
   const ts = Math.floor(Date.now() / 1000);
-  const sig = await hmacSha256Hex(`${ts}|${slug}`, secret);
-  return `${baseUrl}/api/qr/${slug}?ts=${ts}&sig=${sig}`;
+  const cleanTenant = tenantId && tenantId.trim() && tenantId.trim() !== '*' && tenantId.trim().toLowerCase() !== 'hq'
+    ? tenantId.trim()
+    : '';
+  const payload = cleanTenant ? `${ts}|${cleanTenant}|${slug}` : `${ts}|${slug}`;
+  const sig = await hmacSha256Hex(payload, secret);
+  const tenantQuery = cleanTenant ? `&tenant=${encodeURIComponent(cleanTenant)}` : '';
+  return `${baseUrl}/api/qr/${slug}?ts=${ts}&sig=${sig}${tenantQuery}`;
 }
 
-export async function verifyQRSignature(slug: string, ts: number, sig: string, secret: string): Promise<boolean> {
+export async function verifyQRSignature(
+  slug: string,
+  ts: number,
+  sig: string,
+  secret: string,
+  tenantId?: string,
+): Promise<boolean> {
   if (!Number.isFinite(ts)) return false;
   const now = Math.floor(Date.now() / 1000);
   if (Math.abs(now - ts) > WINDOW_SECONDS) return false;
-  const expected = await hmacSha256Hex(`${ts}|${slug}`, secret);
+  const cleanTenant = tenantId && tenantId.trim() && tenantId.trim() !== '*' && tenantId.trim().toLowerCase() !== 'hq'
+    ? tenantId.trim()
+    : '';
+  const payload = cleanTenant ? `${ts}|${cleanTenant}|${slug}` : `${ts}|${slug}`;
+  const expected = await hmacSha256Hex(payload, secret);
   if (typeof sig !== 'string' || sig.length !== expected.length) return false;
   let diff = 0;
   for (let i = 0; i < expected.length; i++) {

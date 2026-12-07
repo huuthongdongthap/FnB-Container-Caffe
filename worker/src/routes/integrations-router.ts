@@ -61,7 +61,7 @@ export function registerIntegrationRoutes(app: Hono<{ Bindings: Env }>): void {
   app.all('/api/erpnext/*', (c) => handleErpnextRequest(c.req.raw, c.env as unknown as Record<string, unknown>, getTenantId(c)));
   const erpnextPosAuth = requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin']);
   app.use('/api/erpnext-pos/*', async (c, next) => {
-    if (c.req.path === '/api/erpnext-pos/webhook' || c.req.path.endsWith('/erpnext-pos/webhook')) {
+    if (c.req.path === '/api/erpnext-pos/webhook') {
       return next();
     }
     return erpnextPosAuth(c, next);
@@ -73,18 +73,18 @@ export function registerIntegrationRoutes(app: Hono<{ Bindings: Env }>): void {
       c.get('user') ? getTenantId(c) : resolveGuestTenant(c),
     )
   );
-  app.use('/api/erpnext-invoices/*', requireAuth(['owner', 'manager', 'supervisor', 'staff', 'admin']));
+  app.use('/api/erpnext-invoices/*', requireAuth(['owner', 'manager', 'admin']));
   app.all('/api/erpnext-invoices/*', (c) => handleErpnextInvoicesRequest(c.req.raw, c.env as unknown as Record<string, unknown>, getTenantId(c)));
   app.get('/api/public/products/:productId/availability', async (c) => {
-    const rawProductId = String(c.req.param('productId') || '').trim();
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(rawProductId)) {
-      return appendVaryHost(c.json({ success: false, error: 'Invalid product ID' }, 400));
-    }
     const db = c.env.AURA_DB;
     if (!db) {
-      return appendVaryHost(c.json({ success: false, error: 'Database not available' }, 503));
+      return c.json({ success: false, error: 'Database not available' }, 503);
     }
-    const rawTenant = (c.get('user') ? getTenantId(c) : (resolveGuestTenant(c) ?? 'default')).trim();
+    const rawProductId = String(c.req.param('productId') || '').trim();
+    if (!rawProductId) {
+      return c.json({ success: false, error: 'Product ID is required' }, 400);
+    }
+    const rawTenant = getTenantId(c).trim();
     const tenantId = !rawTenant || rawTenant === '*' || rawTenant.toLowerCase() === 'hq' ? 'default' : rawTenant;
 
     let product: { id: string; available?: number | boolean | null; is_available?: number | boolean | null } | null = null;
@@ -125,7 +125,7 @@ export function registerIntegrationRoutes(app: Hono<{ Bindings: Env }>): void {
     }
 
     if (!product) {
-      return appendVaryHost(c.json({ success: false, error: 'Product not found' }, 404));
+      return c.json({ success: false, error: 'Product not found' }, 404);
     }
 
     const baseAvailable =
@@ -221,17 +221,15 @@ export function registerIntegrationRoutes(app: Hono<{ Bindings: Env }>): void {
     }
 
     const available = baseAvailable && bomAvailable;
-    return appendVaryHost(
-      c.json({
-        success: true,
-        data: {
-          productId: product.id,
-          available,
-          stock: available ? stock : 0,
-          source: 'local',
-        },
-      })
-    );
+    return c.json({
+      success: true,
+      data: {
+        productId: product.id,
+        available,
+        stock: available ? stock : 0,
+        source: 'local',
+      },
+    });
   });
 
   // Mixpost, Mautic, Zalo, Integrations

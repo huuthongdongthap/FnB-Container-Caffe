@@ -598,7 +598,7 @@ export async function createSubscription(c: Context<{ Bindings: Env }>) {
             'INSERT INTO customers (id, email, name, phone, loyalty_points, lifetime_points, loyalty_tier, tenant_id, created_at, updated_at) VALUES (?, ?, ?, ?, 0, 0, ?, ?, ?, ?)'
           ).bind(explicitCustomerId, custEmail, custName, custPhone, 'bronze', tenantId, ts, ts).run();
           customer = await db.prepare('SELECT * FROM customers WHERE id = ?').bind(explicitCustomerId).first<Record<string, unknown>>();
-        } else if (!customer.tenant_id || String(customer.tenant_id).trim() === '' || String(customer.tenant_id).trim() === 'default') {
+        } else if (!customer.tenant_id || String(customer.tenant_id).trim() === '') {
           await db.prepare('UPDATE customers SET tenant_id = ?, updated_at = ? WHERE id = ?').bind(tenantId, ts, explicitCustomerId).run();
           customer = await db.prepare('SELECT * FROM customers WHERE id = ?').bind(explicitCustomerId).first<Record<string, unknown>>();
         } else {

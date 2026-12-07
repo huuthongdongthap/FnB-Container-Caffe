@@ -129,7 +129,7 @@ interface ReviewRecord {
 
 export const reviewsRouter = new Hono<{ Bindings: Env }>();
 reviewsRouter.use('*', async (c, next) => {
-  if (!c.get('user' as never) && c.req.header('Authorization')) {
+  if (!c.get('user' as never) && (c.req.header('Authorization') || c.req.header('Cookie'))) {
     return optionalAuth()(c, next);
   }
   await next();
@@ -625,14 +625,15 @@ reviewsRouter.post('/:id/helpful', optionalAuth(), async (c) => {
 
     const insertedChanges = Number((insertRes as { meta?: { changes?: number }; changes?: number } | undefined)?.meta?.changes ?? (insertRes as { changes?: number } | undefined)?.changes ?? 0);
     if (insertedChanges > 0) {
+      // Atomic update: recompute count from vote table, scoped to tenant
       await db
-        .prepare('UPDATE reviews SET helpful_count = COALESCE(helpful_count, 0) + 1 WHERE id = ?')
-        .bind(reviewId)
+        .prepare(`UPDATE reviews SET helpful_count = (SELECT COUNT(*) FROM review_helpful_votes WHERE tenant_id = ? AND review_id = ?) WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`)
+        .bind(effectiveTenant, reviewId, reviewId, effectiveTenant)
         .run();
     }
 
     const updated = await db
-      .prepare('SELECT COALESCE(helpful_count, 0) as helpful_count FROM reviews WHERE id = ? LIMIT 1')
+      .prepare('SELECT COALESCE(helpful_count, 0) as helpful_count FROM reviews WHERE id = ?')
       .bind(reviewId)
       .first<{ helpful_count: number }>();
 
@@ -640,7 +641,7 @@ reviewsRouter.post('/:id/helpful', optionalAuth(), async (c) => {
       success: true,
       data: {
         review_id: reviewId,
-        helpful_count: Number(updated?.helpful_count ?? Number(review.helpful_count ?? 0) + 1),
+        helpful_count: Number(updated?.helpful_count ?? 0),
         already_voted: false,
       },
     });

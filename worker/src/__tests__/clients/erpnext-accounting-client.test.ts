@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { ErpnextAccountingClient, createErpnextAccountingClient } from '../../clients/erpnext-accounting-client.js';
+import { ErpnextAccountingClient, createErpnextAccountingClient, type D1Database, type ErpnextMapping, type InvoiceResult } from '../../clients/erpnext-accounting-client.js';
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -176,6 +176,81 @@ describe('generateInvoicePDF', () => {
 // ---------------------------------------------------------------------------
 // _markMappingFailed — DB write
 // ---------------------------------------------------------------------------
+
+describe('mapping ID compatibility', () => {
+  const opaqueId = '0123456789abcdef0123456789abcdef';
+
+  it.each([opaqueId, 42, 0])('preserves cached mapping ID %s without coercion', async(id) => {
+    const mapping: ErpnextMapping = { id, erpnext_id: 'INV-1' };
+    const first = vi.fn().mockResolvedValue(mapping);
+    const db = { prepare: vi.fn(() => ({ bind: vi.fn(() => ({ first })) })) };
+    const create = vi.fn();
+    const client = build({ create });
+    const result: InvoiceResult = await client.processOrderToInvoice(
+      { id: 'ORD-1' }, { AURA_DB: db as unknown as D1Database }, 'tenant-a'
+    );
+    expect(result.mappingId).toBe(id);
+    expect(result.fromCache).toBe(true);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it.each([opaqueId, 42, 0])('preserves newly inserted mapping ID %s and scopes its lookup', async(id) => {
+    const prepare = vi.fn((sql: string) => ({
+      bind: (...args: unknown[]) => ({
+        first: async() => {
+          if (sql.includes('SELECT id,')) return null;
+          expect(sql).toContain('local_type = ? AND local_id = ?');
+          expect(args).toEqual(['order', 'ORD-1', 'tenant-a']);
+          return { id };
+        },
+        run: async() => ({ success: true })
+      })
+    }));
+    const client = build({ create: vi.fn().mockResolvedValue({ data: { name: 'INV-1' } }) });
+    const result: InvoiceResult = await client.processOrderToInvoice(
+      { id: 'ORD-1', items: [] }, { AURA_DB: { prepare } as unknown as D1Database }, 'tenant-a'
+    );
+    expect(result.mappingId).toBe(id);
+    expect(result.fromCache).toBeUndefined();
+    expect(prepare).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not fall back to another tenant when the scoped inserted mapping is absent', async() => {
+    const prepare = vi.fn(() => ({
+      bind: () => ({ first: async() => null, run: async() => ({ success: true }) })
+    }));
+    const client = build({ create: vi.fn().mockResolvedValue({ data: { name: 'INV-1' } }) });
+    const result = await client.processOrderToInvoice(
+      { id: 'ORD-1' }, { AURA_DB: { prepare } as unknown as D1Database }, 'tenant-a'
+    );
+    expect(result.mappingId).toBeNull();
+    expect(prepare).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([opaqueId, 7])('preserves legacy-schema mapping ID %s and order lookup scope', async(id) => {
+    const prepare = vi.fn((sql: string) => ({
+      bind: (...args: unknown[]) => ({
+        first: async() => {
+          if (sql.includes('tenant_id')) throw new Error('no such column: tenant_id');
+          if (sql.includes('SELECT id,')) return null;
+          expect(sql).toContain('local_type = ? AND local_id = ?');
+          expect(args).toEqual(['order', 'ORD-1']);
+          return { id };
+        },
+        run: async() => {
+          if (sql.includes('tenant_id')) throw new Error('no such column: tenant_id');
+          return { success: true };
+        }
+      })
+    }));
+    const client = build({ create: vi.fn().mockResolvedValue({ data: { name: 'INV-1' } }) });
+    const result: InvoiceResult = await client.processOrderToInvoice(
+      { id: 'ORD-1' }, { AURA_DB: { prepare } as unknown as D1Database }
+    );
+    expect(result.mappingId).toBe(id);
+    expect(prepare).toHaveBeenCalledTimes(6);
+  });
+});
 
 describe('_markMappingFailed', () => {
   it('writes failed status + increments attempts', async() => {

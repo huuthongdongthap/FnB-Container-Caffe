@@ -631,7 +631,7 @@ describe('P0 Regression: Multi-Tenant CRM & Loyalty (#197)', () => {
     const schemaSql = readFileSync(resolve(__dirname, '../../../schema.sql'), 'utf-8');
     const sqlite = new DatabaseSync(':memory:');
     sqlite.exec(schemaSql);
-    sqlite.exec("INSERT INTO saas_tenants (id, slug, name, tier, status) VALUES ('store-a', 'store-a', 'Store A', 'PRO', 'active')");
+    sqlite.exec("INSERT INTO saas_tenants (id, slug, name, tier, status, current_period_end) VALUES ('store-a', 'store-a', 'Store A', 'PRO', 'active', '2099-12-31T00:00:00.000Z')");
 
     const db = {
       prepare: (sql: string) => ({
@@ -1027,6 +1027,13 @@ describe('P0 Regression: Multi-Tenant CRM & Loyalty (#197)', () => {
 
     const env = {
       AUTH_KV: kv,
+      AURA_DB: {
+        prepare: () => ({
+          bind: () => ({
+            first: async () => ({ id: 'owner@aura.vn', name: 'Owner', created_at: '2026-01-01T00:00:00Z' }),
+          }),
+        }),
+      },
       JWT_SECRET: 'test-secret-1234567890',
       JWT_EXPIRY_SECONDS: '3600',
     };

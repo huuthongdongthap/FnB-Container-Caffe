@@ -664,6 +664,14 @@ export async function claimGuestOrder(input: ClaimGuestOrderInput): Promise<Clai
         error: decision.error || 'Verification required to claim this guest order',
       };
     }
+  } else {
+    return {
+      success: false,
+      ok: false,
+      status: 403,
+      statusCode: 403,
+      error: 'Only customers can claim guest orders',
+    };
   }
 
   const now = new Date().toISOString();
@@ -768,6 +776,11 @@ export async function claimGuestOrder(input: ClaimGuestOrderInput): Promise<Clai
       }
     }
   }
+  await db
+    .prepare("UPDATE audit_logs SET tenant_id = ? WHERE (entity_id = ? OR resource_id = ?) AND action = 'order_claimed' AND created_at = ?")
+    .bind(auditTenant, orderId, orderId, now)
+    .run()
+    .catch(() => {});
 
   return { success: true, orderId, customerId: actor.id };
 }

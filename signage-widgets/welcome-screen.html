@@ -141,12 +141,21 @@
 <main id="main-content">
 <div id="root"></div>
 <script>
+function resolveApiBase(apiParam) {
+  const fallback = window.location.origin && /^https?:\/\//i.test(window.location.origin)
+    ? window.location.origin
+    : 'https://auraspace.cafe';
+  if (!apiParam) return fallback;
+  try {
+    const url = new URL(apiParam, fallback);
+    const allowed = url.origin === window.location.origin ||
+      /^https:\/\/(?:[a-z0-9-]+\.)?auraspace\.(?:cafe|vn)$/i.test(url.origin) ||
+      /^http:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(url.origin);
+    return allowed ? url.origin : fallback;
+  } catch { return fallback; }
+}
 const _apiParam = new URLSearchParams(window.location.search).get('api');
-const API_BASE = (_apiParam && /^https?:\/\//i.test(_apiParam))
-  ? _apiParam.replace(/\/+$/, '')
-  : (window.location.origin && /^https?:\/\//i.test(window.location.origin)
-      ? window.location.origin
-      : 'https://auraspace.cafe');
+const API_BASE = resolveApiBase(_apiParam);
 const ROOT = document.getElementById('root');
 
 let sectionRotationInterval = null;

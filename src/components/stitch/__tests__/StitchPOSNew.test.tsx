@@ -1,4 +1,11 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { act, waitFor } from '@testing-library/react';
+import { useAuthStore } from '@/hooks/stores/use-auth-store';
+
+beforeEach(() => {
+  sessionStorage.clear(); localStorage.clear();
+  useAuthStore.setState({ user: null, sessionVersion: 0 });
+});
 import { renderWithProviders, screen, fireEvent } from '@/test-utils';
 import { StitchPOSNew } from '../StitchPOSNew';
 import { formatPosPrice, type POSNewMenuItem, type POSNewAddOn } from '../StitchPOSNew-types';
@@ -357,5 +364,112 @@ describe('StitchPOSNew', () => {
     expect(footer.contains(printBtn)).toBe(true);
     expect(footer.contains(endShiftBtn)).toBe(true);
     expect(endShiftBtn.className).toContain('bg-[var(--aura-tertiary)]');
+  });
+
+  const deliveryCallbacks = {
+    onDeliveryAddressChange: vi.fn(),
+    onDeliveryRecipientNameChange: vi.fn(),
+    onDeliveryRecipientPhoneChange: vi.fn(),
+  };
+
+  it('displays inline delivery address error and marks input aria-invalid', () => {
+    renderWithProviders(
+      <StitchPOSNew
+        menuItems={CUSTOM_ITEMS}
+        orderType="delivery"
+        {...deliveryCallbacks}
+        deliveryErrors={{ address: 'Vui lòng nhập địa chỉ giao hàng.' }}
+        firstInvalidField="address"
+      />
+    );
+
+    const addressInput = screen.getByTestId('pos-delivery-address-input');
+    expect(addressInput).toHaveAttribute('aria-invalid', 'true');
+    expect(addressInput).toHaveFocus();
+    expect(addressInput).toHaveAccessibleDescription('Vui lòng nhập địa chỉ giao hàng.');
+    expect(screen.getByText('Vui lòng nhập địa chỉ giao hàng.')).toBeInTheDocument();
+  });
+
+  it('displays inline recipient name error and phone error together', () => {
+    renderWithProviders(
+      <StitchPOSNew
+        menuItems={CUSTOM_ITEMS}
+        orderType="delivery"
+        {...deliveryCallbacks}
+        deliveryErrors={{
+          name: 'Vui lòng nhập tên người nhận hợp lệ (tối thiểu 2 ký tự).',
+          phone: 'Vui lòng nhập số điện thoại người nhận hợp lệ.',
+        }}
+        firstInvalidField="name"
+      />
+    );
+
+    expect(screen.getByText('Vui lòng nhập tên người nhận hợp lệ (tối thiểu 2 ký tự).')).toBeInTheDocument();
+    expect(screen.getByText('Vui lòng nhập số điện thoại người nhận hợp lệ.')).toBeInTheDocument();
+    const nameInput = screen.getByTestId('pos-delivery-recipient-name');
+    expect(nameInput).toHaveAttribute('aria-invalid', 'true');
+    expect(nameInput).toHaveFocus();
+    expect(nameInput).toHaveAccessibleDescription('Vui lòng nhập tên người nhận hợp lệ (tối thiểu 2 ký tự).');
+    const phoneInput = screen.getByTestId('pos-delivery-recipient-phone');
+    expect(phoneInput).toHaveAttribute('aria-invalid', 'true');
+  });
+
+  it('hides delivery fields when order type is not delivery', () => {
+    renderWithProviders(
+      <StitchPOSNew menuItems={CUSTOM_ITEMS} orderType="dine_in" {...deliveryCallbacks} />
+    );
+
+    expect(screen.queryByTestId('pos-delivery-address-input')).toBeNull();
+    expect(screen.queryByTestId('pos-delivery-recipient-name')).toBeNull();
+    expect(screen.queryByTestId('pos-delivery-recipient-phone')).toBeNull();
+  });
+
+  it('locks double submission and cart mutations synchronously until completion', async () => {
+    let resolve!: (value: boolean) => void;
+    const onCompleteOrder = vi.fn(() => new Promise<boolean>((done) => { resolve = done; }));
+    renderWithProviders(<StitchPOSNew menuItems={CUSTOM_ITEMS} onCompleteOrder={onCompleteOrder} />);
+    const add = screen.getByRole('button', { name: /Add to Cart/i });
+    fireEvent.click(add);
+    const complete = screen.getByTestId('pos-complete-order-btn');
+    fireEvent.click(complete); fireEvent.click(complete);
+    fireEvent.click(add);
+    fireEvent.click(screen.getByLabelText('Increment Quantity Custom Brew'));
+    fireEvent.click(screen.getByLabelText('Decrement Quantity Custom Brew'));
+    expect(onCompleteOrder).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('1 × 5₫')).toBeInTheDocument();
+    await act(async () => resolve(false));
+    expect(screen.getByText('1 × 5₫')).toBeInTheDocument();
+    expect(complete).not.toBeDisabled();
+  });
+
+  it.each(['false', 'rejection'])('retains cart after completion returns %s', async (outcome) => {
+    const onCompleteOrder = outcome === 'false' ? vi.fn().mockResolvedValue(false) : vi.fn().mockRejectedValue(new Error('Offline'));
+    renderWithProviders(<StitchPOSNew menuItems={CUSTOM_ITEMS} onCompleteOrder={onCompleteOrder} />);
+    fireEvent.click(screen.getByRole('button', { name: /Add to Cart/i }));
+    fireEvent.click(screen.getByTestId('pos-complete-order-btn'));
+    await waitFor(() => expect(screen.getByTestId('pos-complete-order-btn')).not.toBeDisabled());
+    expect(screen.getByText('1 × 5₫')).toBeInTheDocument();
+  });
+
+  it('refocuses the same invalid delivery field on each invalidFocusSeq', () => {
+    const props = { menuItems: CUSTOM_ITEMS, orderType: 'delivery' as const, ...deliveryCallbacks,
+      deliveryErrors: { address: 'Required address' }, firstInvalidField: 'address' as const };
+    const { rerender } = renderWithProviders(<StitchPOSNew {...props} invalidFocusSeq={1} />);
+    const address = screen.getByTestId('pos-delivery-address-input');
+    expect(address).toHaveFocus();
+    screen.getByPlaceholderText('Search Placeholder').focus();
+    expect(address).not.toHaveFocus();
+    rerender(<StitchPOSNew {...props} invalidFocusSeq={2} />);
+    expect(address).toHaveFocus();
+  });
+
+  it('shows delivery fields when order type is delivery', () => {
+    renderWithProviders(
+      <StitchPOSNew menuItems={CUSTOM_ITEMS} orderType="delivery" {...deliveryCallbacks} />
+    );
+
+    expect(screen.getByTestId('pos-delivery-address-input')).toBeInTheDocument();
+    expect(screen.getByTestId('pos-delivery-recipient-name')).toBeInTheDocument();
+    expect(screen.getByTestId('pos-delivery-recipient-phone')).toBeInTheDocument();
   });
 });

@@ -24,8 +24,8 @@ export async function detectCashbackExpiry(
   tenantId?: string
 ): Promise<CampaignCustomer[]> {
   try {
-    const sevenDaysFromNow = new Date(Date.now() + 7 * 86400000).toISOString();
-    const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString();
+    const sevenDaysFromNow = new Date(Date.now() + 7 * 86400000).toISOString().replace('T', ' ').slice(0, 19);
+    const sevenDaysAgo = new Date(Date.now() - 7 * 86400000).toISOString().replace('T', ' ').slice(0, 19);
     const scoped = Boolean(tenantId && tenantId !== '*');
 
     let results: ExpiringRow[] = [];
@@ -33,17 +33,20 @@ export async function detectCashbackExpiry(
       let scopedSucceeded = false;
       try {
         const scopedRes = await db.prepare(`
-          SELECT cw.customer_id as customer_id, c.phone, c.name, c.zalo, SUM(ct.amount) as total_expiring, cw.balance as wallet_balance, c.tenant_id as tenant_id
+          SELECT cw.customer_id as customer_id, c.phone, c.name, c.zalo,
+                 MIN(SUM(ct.amount), COALESCE(cw.balance, 0)) as total_expiring,
+                 cw.balance as wallet_balance, c.tenant_id as tenant_id
           FROM cashback_transactions ct
           JOIN cashback_wallets cw ON cw.id = ct.wallet_id
           JOIN customers c ON cw.customer_id = c.id
           WHERE ct.type IN ('earn', 'bonus')
             AND ct.expires_at IS NOT NULL
-            AND ct.expires_at <= ?
-            AND ct.expires_at > datetime('now')
+            AND datetime(ct.expires_at) <= datetime(?)
+            AND datetime(ct.expires_at) > datetime('now')
+            AND COALESCE(cw.balance, 0) > 0
             AND COALESCE(NULLIF(TRIM(cw.tenant_id), ''), 'default') = ?
             AND COALESCE(NULLIF(TRIM(c.tenant_id), ''), 'default') = ?
-            AND (c.last_expiry_warning_at IS NULL OR c.last_expiry_warning_at < ?)
+            AND (c.last_expiry_warning_at IS NULL OR datetime(c.last_expiry_warning_at) < datetime(?))
           GROUP BY cw.customer_id
         `).bind(sevenDaysFromNow, tenantId, tenantId, sevenDaysAgo).all<ExpiringRow>();
         results = scopedRes.results || [];

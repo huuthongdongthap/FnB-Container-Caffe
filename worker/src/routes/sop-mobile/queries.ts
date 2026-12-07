@@ -57,12 +57,15 @@ export async function getSopRunsToday(c: Context<{ Bindings: Env }>) {
     // The store's hour, not the runtime's: a Worker runs UTC and would read a
     // 07:00 opening shift as the small hours of Ca C. Before a clock-in there is
     // no shift to read, so the hour has to come from the store's clock.
+    // Pass ICT (+07:00) wall-clock date so day-of-week/month recurrence rules
+    // evaluate against store local date during 00:00-06:59 ICT.
+    const storeWallClockDate = new Date(now.getTime() + 7 * 60 * 60 * 1000);
     const shiftHour = openShift ? storeHour(new Date(openShift.clockIn)) : storeHour(now);
     const match = sopForShift({
       templates,
       shiftType: deriveShiftType(shiftHour),
       role: scope.actorRole,
-      date: now,
+      date: storeWallClockDate,
     });
 
     // A monthly duty (deep clean, stocktake) is whole-store and does not depend

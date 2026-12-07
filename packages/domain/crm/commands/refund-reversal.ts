@@ -674,130 +674,89 @@ export async function reverseAccrual(
         remainingCashback,
         Math.max(1, Math.round(cashbackEarned * ratio)),
       );
-      const walletRow = effectiveTenant
+      const getPragmaCols = async (table: string): Promise<Set<string>> => {
+        try {
+          const stmt = db.prepare(`PRAGMA table_info(${table})`);
+          if (typeof stmt.all !== 'function') return new Set();
+          const res = await stmt.all<{ name: string }>();
+          return new Set((res.results ?? []).map(c => c.name));
+        } catch {
+          return new Set();
+        }
+      };
+      const walletCols = await getPragmaCols('cashback_wallets');
+      const txCols = await getPragmaCols('cashback_transactions');
+      const isMockSchema = walletCols.size === 0;
+      const walletSelect = isMockSchema || walletCols.has('id') ? 'id, balance' : 'balance';
+      const walletHasTenant = isMockSchema || walletCols.has('tenant_id');
+      const walletRow = effectiveTenant && walletHasTenant
         ? await db
             .prepare(
-              "SELECT id, balance FROM cashback_wallets WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?",
+              `SELECT ${walletSelect} FROM cashback_wallets WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`,
             )
             .bind(customer.id, effectiveTenant)
-            .first<{ id: string; balance: number }>()
-            .catch(() =>
-              effectiveTenant === 'default'
-                ? db
-                    .prepare('SELECT id, balance FROM cashback_wallets WHERE customer_id = ?')
-                    .bind(customer.id)
-                    .first<{ id: string; balance: number }>()
-                : null,
-            )
+            .first<{ id?: string; balance: number }>()
             .catch(() => null)
         : await db
-            .prepare('SELECT id, balance FROM cashback_wallets WHERE customer_id = ?')
+            .prepare(`SELECT ${walletSelect} FROM cashback_wallets WHERE customer_id = ?`)
             .bind(customer.id)
-            .first<{ id: string; balance: number }>()
+            .first<{ id?: string; balance: number }>()
             .catch(() => null);
-      if (effectiveTenant) {
-        try {
-          await db
-            .prepare(
-              `UPDATE cashback_wallets
-               SET balance = MAX(0, balance - ?), updated_at = ?
-               WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`,
-            )
-            .bind(cashbackToReverse, now, customer.id, effectiveTenant)
-            .run();
-          await db
-            .prepare(
-              `UPDATE cashback_wallets
-               SET total_earned = MAX(0, COALESCE(total_earned, 0) - ?)
-               WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`,
-            )
-            .bind(cashbackToReverse, customer.id, effectiveTenant)
-            .run()
-            .catch(() => {});
-        } catch {
-          if (effectiveTenant === 'default') {
-            await db
-              .prepare(
-                `UPDATE cashback_wallets
-                 SET balance = MAX(0, balance - ?), updated_at = ?
-                 WHERE customer_id = ?`,
-              )
-              .bind(cashbackToReverse, now, customer.id)
-              .run();
-            await db
-              .prepare(
-                `UPDATE cashback_wallets
-                 SET total_earned = MAX(0, COALESCE(total_earned, 0) - ?)
-                 WHERE customer_id = ?`,
-              )
-              .bind(cashbackToReverse, customer.id)
-              .run()
-              .catch(() => {});
-          }
-        }
-      } else {
-        await db
-          .prepare(
-            `UPDATE cashback_wallets
-             SET balance = MAX(0, balance - ?), updated_at = ?
-             WHERE customer_id = ?`,
-          )
-          .bind(cashbackToReverse, now, customer.id)
-          .run();
-        await db
-          .prepare(
-            `UPDATE cashback_wallets
-             SET total_earned = MAX(0, COALESCE(total_earned, 0) - ?)
-             WHERE customer_id = ?`,
-          )
-          .bind(cashbackToReverse, customer.id)
-          .run()
-          .catch(() => {});
-      }
       const revWalletId = walletRow?.id || `cbw_${customer.id}`;
-      const revBalanceAfter = Math.max(0, Number(walletRow?.balance ?? 0) - cashbackToReverse);
+      const snapshotBalance = Number(walletRow?.balance ?? 0);
       const revTxId = alreadyReversedCashback > 0 ? genId(`cbt_rev_${orderId}_`) : `cbt_rev_${orderId}`;
-      await db
-        .prepare(
-          `INSERT INTO cashback_transactions
-           (id, wallet_id, customer_id, order_id, type, amount, balance_after, description, created_at)
-           VALUES (?, ?, ?, ?, 'debit', ?, ?, ?, ?)`,
-        )
-        .bind(
+      const revStmts: D1PreparedStatement[] = [];
+      const walletTotalEarnedSet = walletCols.has('total_earned') ? ',\n                 total_earned = MAX(0, COALESCE(total_earned, 0) - ?)' : '';
+      const walletTotalEarnedBind = walletCols.has('total_earned') ? [cashbackToReverse] : [];
+      if (effectiveTenant && walletHasTenant) {
+        revStmts.push(
+          db.prepare(
+            `UPDATE cashback_wallets SET balance = MAX(0, balance - ?)${walletTotalEarnedSet}, updated_at = ?
+             WHERE customer_id = ?
+               AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+               AND balance = ?`,
+          ).bind(cashbackToReverse, ...walletTotalEarnedBind, now, customer.id, effectiveTenant, snapshotBalance),
+        );
+      } else {
+        revStmts.push(
+          db.prepare(
+            `UPDATE cashback_wallets SET balance = MAX(0, balance - ?)${walletTotalEarnedSet}, updated_at = ?
+             WHERE customer_id = ?
+               AND balance = ?`,
+          ).bind(cashbackToReverse, ...walletTotalEarnedBind, now, customer.id, snapshotBalance),
+        );
+      }
+      if (isMockSchema || txCols.size > 0) {
+        const txHasWalletId = isMockSchema || txCols.has('wallet_id');
+        const txHasTenantId = isMockSchema || txCols.has('tenant_id');
+        const txInsertCols = ['id', ...(txHasWalletId ? ['wallet_id'] : []), 'customer_id', 'order_id', 'type', 'amount', 'balance_after', 'description', ...(txHasTenantId ? ['tenant_id'] : []), 'created_at'];
+        const txSelectExprs = ['?', ...(txHasWalletId ? ['?'] : []), '?', '?', "'debit'", '?', 'balance', '?', ...(txHasTenantId ? ['?'] : []), '?'];
+        const txInsertBinds: unknown[] = [
           revTxId,
-          revWalletId,
+          ...(txHasWalletId ? [revWalletId] : []),
           customer.id,
           orderId,
           cashbackToReverse,
-          revBalanceAfter,
           `Hoan tien cashback don #${orderId.slice(0, 8)}`,
+          ...(txHasTenantId ? [writeTenant] : []),
           now,
-        )
-        .run()
-        .catch(() =>
-          db
-            .prepare(
-              `INSERT INTO cashback_transactions
-               (id, customer_id, order_id, type, amount, balance_after, description, created_at)
-               VALUES (?, ?, ?, 'debit', ?, ?, ?, ?)`,
-            )
-            .bind(
-              revTxId,
-              customer.id,
-              orderId,
-              cashbackToReverse,
-              revBalanceAfter,
-              `Hoan tien cashback don #${orderId.slice(0, 8)}`,
-              now,
-            )
-            .run()
-            .catch(() => {}),
+          customer.id,
+          ...(walletHasTenant ? [writeTenant] : []),
+          revTxId,
+        ];
+        revStmts.push(
+          db.prepare(
+            `INSERT INTO cashback_transactions
+             (${txInsertCols.join(', ')})
+             SELECT ${txSelectExprs.join(', ')}
+             FROM cashback_wallets
+             WHERE customer_id = ?
+               ${walletHasTenant ? "AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?" : ''}
+               AND NOT EXISTS (SELECT 1 FROM cashback_transactions WHERE id = ?)`,
+          ).bind(...txInsertBinds),
         );
-      await db
-        .prepare('UPDATE cashback_transactions SET tenant_id = ? WHERE id = ?')
-        .bind(writeTenant, revTxId)
-        .run()
-        .catch(() => {});
+      }
+      await db.batch(revStmts);
       if (effectiveTenant) {
         await db
           .prepare(

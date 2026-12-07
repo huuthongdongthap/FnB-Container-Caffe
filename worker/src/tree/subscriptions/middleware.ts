@@ -150,7 +150,10 @@ async function verifySubscriptionStaffSession(
         .prepare('SELECT COUNT(*) as cnt FROM users')
         .first<{ cnt?: number }>()
         .catch(() => null);
-      if (userCount && typeof userCount.cnt === 'number' && userCount.cnt > 0) {
+      if (!userCount || typeof userCount.cnt !== 'number') {
+        return c.json({ success: false, error: 'Authentication unavailable', code: 'AUTH_STATE_UNAVAILABLE' }, 503);
+      }
+      if (userCount.cnt > 0) {
         return c.json({ success: false, error: 'Phiên đã bị thu hồi, vui lòng đăng nhập lại', code: 'SESSION_REVOKED' }, 401);
       }
       return null;
@@ -213,10 +216,11 @@ async function verifySubscriptionStaffSession(
         syncPayloadFromLiveAccount(liveRole, liteRow.tenant_id);
         return null;
       }
-      return null;
+      return c.json({ success: false, error: 'Authentication unavailable', code: 'AUTH_STATE_UNAVAILABLE' }, 503);
     }
     const sessionResp = staffSessionErrorResponse(err);
     if (sessionResp) return sessionResp;
+    return c.json({ success: false, error: 'Authentication unavailable', code: 'AUTH_STATE_UNAVAILABLE' }, 503);
   }
   return null;
 }

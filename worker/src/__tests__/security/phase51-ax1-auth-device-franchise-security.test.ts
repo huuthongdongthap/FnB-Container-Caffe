@@ -429,10 +429,16 @@ describe('Phase 51 Slice AX1 — Auth, Staff Device, Customer Takeover & Franchi
                   }
                 }
               } else if (sql.includes('INSERT INTO email_verifications')) {
-                const [id, email, code, type, expiresAt, used] = this.args as [string, string, string, string, string, number];
+                const hasTenant = sql.includes('tenant_id');
+                const [id, email, code, type] = this.args as [string, string, string, string];
+                const expiresAt = String(this.args[hasTenant ? 5 : 4] ?? '');
+                const used = Number(this.args[hasTenant ? 6 : 5] ?? 0);
                 verificationRows.push({ id, email, code, type, used, expires_at: expiresAt });
               } else if (sql.includes('INSERT INTO otp_codes')) {
-                const [id, email, code, purpose, expiresAt, used] = this.args as [string, string, string, string, string, number];
+                const hasTenant = sql.includes('tenant_id');
+                const [id, email, code, purpose] = this.args as [string, string, string, string];
+                const expiresAt = String(this.args[hasTenant ? 5 : 4] ?? '');
+                const used = Number(this.args[hasTenant ? 6 : 5] ?? 0);
                 otpRows.push({ id, email, code, purpose, used, expires_at: expiresAt });
               }
               return { meta: { changes: 1 } };

@@ -57,25 +57,25 @@ export async function getHealth(env: Env, checkDependencies = false): Promise<He
   );
   dependencies.d1_database = d1Probe;
 
-  // Probe KV Cache (if bound)
-  const kvCache = env.KV_CACHE;
-  if (kvCache) {
+  // Probe AUTH_KV (if bound)
+  const authKv = env.AUTH_KV;
+  if (authKv) {
     const kvProbe = await executeHealthCheckProbe(
-      'kv_cache',
+      'auth_kv',
       'cache',
       false, // Non-critical
       async () => {
-        await kvCache.get('__health_probe__');
+        await authKv.get('__health_probe__');
       },
       1500
     );
-    dependencies.kv_cache = kvProbe;
+    dependencies.auth_kv = kvProbe;
   }
 
   const evaluation = evaluateSystemHealth(dependencies, uptime, version);
 
   const mappedStatus: HealthStatus = evaluation.status;
-  const legacyStatus = d1Probe.status === 'unhealthy' ? 'degraded' : (mappedStatus === 'healthy' ? 'ok' : mappedStatus);
+  const legacyStatus = mappedStatus === 'healthy' ? 'ok' : mappedStatus;
 
   const isProd = env.ENVIRONMENT === 'production';
   const exposedError = isProd

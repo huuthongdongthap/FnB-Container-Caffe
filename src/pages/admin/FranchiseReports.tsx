@@ -51,45 +51,49 @@ export default function FranchiseReportsPage() {
   });
 
   const locations = locationsQuery.data?.data ?? [];
+  const locationsError = locationsQuery.error instanceof Error
+    ? locationsQuery.error.message
+    : locationsQuery.isError
+      ? 'Không thể tải danh sách cửa hàng / Failed to load locations'
+      : null;
 
-  const metricsQuery = useQuery<{ rows: FranchiseLocationMetrics[]; failedLocations: string[] }>({
-    queryKey: ['admin-franchise-metrics', session.tenantId, session.userScope, locations.map((l) => l.id).join(','), startDate, endDate],
+  // Track partial metric failures
+  const metricsQuery = useQuery<{
+    data: FranchiseLocationMetrics[];
+    failedCount: number;
+  }>({
+    queryKey: ['admin-franchise-metrics', locations.map((l) => l.id).join(','), startDate, endDate],
     enabled: locations.length > 0,
     queryFn: async () => {
-      try {
-        const aggRes = await apiFetch<{ success: boolean; data: FranchiseLocationMetrics[] }>(
-          `/api/franchise/metrics?start_date=${encodeURIComponent(startDate)}&end_date=${encodeURIComponent(endDate)}`
-        );
-        if (aggRes?.success && Array.isArray(aggRes.data)) {
-          return { rows: aggRes.data, failedLocations: [] };
-        }
-      } catch {
-        // Fall back to per-location metrics if aggregated endpoint is unavailable
-      }
+      let failedCount = 0;
       const settled = await Promise.allSettled(
         locations.map(async (loc) => {
-          const res = await apiFetch<{ success: boolean; data: FranchiseLocationMetrics }>(
-            `/api/franchise/locations/${encodeURIComponent(loc.id)}/metrics?start_date=${encodeURIComponent(startDate)}&end_date=${encodeURIComponent(endDate)}`
-          );
-          return res.data;
+          try {
+            const res = await apiFetch<{ success: boolean; data: FranchiseLocationMetrics }>(
+              `/api/franchise/locations/${encodeURIComponent(loc.id)}/metrics?start_date=${encodeURIComponent(startDate)}&end_date=${encodeURIComponent(endDate)}`
+            );
+            return { success: true, data: res.data, failed: false };
+          } catch {
+            failedCount++;
+            return { success: false, data: null as any, failed: true };
+          }
         })
       );
-      const rows: FranchiseLocationMetrics[] = [];
-      const failedLocations: string[] = [];
-      settled.forEach((r, idx) => {
-        if (r.status === 'fulfilled' && r.value) {
-          rows.push(r.value);
-        } else {
-          const loc = locations[idx];
-          failedLocations.push(loc ? `${loc.name} (${loc.code})` : `#${idx + 1}`);
-        }
-      });
-      return { rows, failedLocations };
+      const results = settled
+        .filter((r): r is PromiseFulfilledResult<{ success: true; data: FranchiseLocationMetrics; failed: boolean }> =>
+          r.status === 'fulfilled' && r.value.success && r.value.data
+        )
+        .map((r) => r.value.data);
+      return { data: results, failedCount };
     },
+    select: (result) => ({
+      data: result.data,
+      failedCount: result.failedCount,
+    }),
   });
 
-  const rows = metricsQuery.data?.rows ?? [];
-  const failedLocations = metricsQuery.data?.failedLocations ?? [];
+  const rows = metricsQuery.data?.data ?? [];
+  const partialFailure = (metricsQuery.data?.failedCount ?? 0) > 0;
   const totalGross = rows.reduce((sum, r) => sum + r.gross_sales, 0);
   const totalRoyalty = rows.reduce((sum, r) => sum + r.royalty_amount, 0);
   const totalNetPayout = rows.reduce((sum, r) => sum + r.net_franchisee_payout, 0);
@@ -106,11 +110,14 @@ export default function FranchiseReportsPage() {
           <h1 className="text-2xl font-bold text-[var(--aura-text-primary)]">
             Đối soát Nhượng quyền & Phí Bản quyền (Royalty)
           </h1>
-          <p className="text-sm text-[var(--aura-text-muted)]">
-            Tổng hợp doanh thu từng điểm bán Container và phí bản quyền thu về HQ
+          <p className="text-sm text-[var(--aura-text-secondary)]">
+            Doanh thu và phí royaly theo từng điểm bán nhượng quyền
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap gap-2">
+          <label className="text-xs font-medium text-[var(--aura-chrome-soft)] ml-auto mr-2">
+            Từ ngày
+          </label>
           <input
             type="date"
             aria-label="Từ ngày"
@@ -129,7 +136,7 @@ export default function FranchiseReportsPage() {
         </div>
       </div>
 
-      {failedLocations.length > 0 && (
+      {partialFailure && (
         <div
           role="alert"
           className="flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200"
@@ -137,9 +144,9 @@ export default function FranchiseReportsPage() {
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
           <div>
             <p className="font-semibold">
-              Không thể tải dữ liệu cho {failedLocations.length} chi nhánh:
+              Không thể tải dữ liệu cho {(metricsQuery.data?.failedCount ?? 0)} chi nhánh:
             </p>
-            <p className="text-xs text-amber-200/80">{failedLocations.join(', ')}</p>
+            <p className="text-xs text-amber-200/80">Vui lòng thử lại sau / Failed locations unavailable</p>
           </div>
         </div>
       )}
@@ -166,39 +173,59 @@ export default function FranchiseReportsPage() {
       </div>
 
       <Card className="overflow-x-auto p-4">
-        {locationsQuery.isLoading || metricsQuery.isLoading ? (
+        {locationsError ? (
+          <div className="py-8 text-center">
+            <p className="text-sm text-red-400 mb-2">Lỗi tải dữ liệu: {locationsError}</p>
+            <button
+              type="button"
+              onClick={() => locationsQuery.refetch()}
+              className="rounded-lg bg-white/10 px-4 py-2 text-sm text-white hover:bg-white/20"
+            >
+              Thử lại / Retry
+            </button>
+          </div>
+        ) : locationsQuery.isLoading ? (
           <p className="py-8 text-center text-sm text-white/60">Đang tải số liệu nhượng quyền...</p>
+        ) : metricsQuery.isLoading ? (
+          <p className="py-8 text-center text-sm text-white/60">Đang tải chỉ số doanh thu...</p>
         ) : locations.length === 0 ? (
           <p className="py-8 text-center text-sm text-white/60">
             Chưa có cửa hàng nhượng quyền nào được đăng ký trong phạm vi chi nhánh này.
           </p>
         ) : (
-          <table className="w-full min-w-[680px] text-left text-sm">
-            <thead className="border-b border-white/10 text-xs uppercase text-white/60">
-              <tr>
-                <th className="py-3 pr-4">Mã điểm bán</th>
-                <th className="py-3 pr-4">Tên cửa hàng</th>
-                <th className="py-3 pr-4 text-right">Số đơn</th>
-                <th className="py-3 pr-4 text-right">Doanh thu gộp</th>
-                <th className="py-3 pr-4 text-right">Royalty (%)</th>
-                <th className="py-3 pr-4 text-right">Phí Royalty</th>
-                <th className="py-3 text-right">Đối tác thực nhận</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-white/5">
-              {rows.map((row) => (
-                <tr key={row.location_id}>
-                  <td className="py-3 pr-4 font-mono text-xs">{row.code}</td>
-                  <td className="py-3 pr-4 font-medium">{row.name}</td>
-                  <td className="py-3 pr-4 text-right">{row.order_count}</td>
-                  <td className="py-3 pr-4 text-right">{formatVnd(row.gross_sales)}</td>
-                  <td className="py-3 pr-4 text-right">{row.royalty_percentage}%</td>
-                  <td className="py-3 pr-4 text-right font-semibold text-emerald-400">{formatVnd(row.royalty_amount)}</td>
-                  <td className="py-3 text-right">{formatVnd(row.net_franchisee_payout)}</td>
+          <>
+            {partialFailure && (
+              <div className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700">
+                Một số chỉ số doanh thu không khả dụng / Some revenue data unavailable
+              </div>
+            )}
+            <table className="w-full min-w-[680px] text-left text-sm">
+              <thead className="border-b border-white/10 text-xs uppercase text-white/60">
+                <tr>
+                  <th className="py-3 pr-4">Mã điểm bán</th>
+                  <th className="py-3 pr-4">Tên cửa hàng</th>
+                  <th className="py-3 pr-4 text-right">Số đơn</th>
+                  <th className="py-3 pr-4 text-right">Doanh thu gộp</th>
+                  <th className="py-3 pr-4 text-right">Royalty (%)</th>
+                  <th className="py-3 pr-4 text-right">Phí Royalty</th>
+                  <th className="py-3 text-right">Đối tác thực nhận</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-white/5">
+                {rows.map((row) => (
+                  <tr key={row.location_id}>
+                    <td className="py-3 pr-4 font-mono text-xs">{row.code}</td>
+                    <td className="py-3 pr-4 font-medium">{row.name}</td>
+                    <td className="py-3 pr-4 text-right">{row.order_count}</td>
+                    <td className="py-3 pr-4 text-right">{formatVnd(row.gross_sales)}</td>
+                    <td className="py-3 pr-4 text-right">{row.royalty_percentage}%</td>
+                    <td className="py-3 pr-4 text-right font-semibold text-emerald-400">{formatVnd(row.royalty_amount)}</td>
+                    <td className="py-3 text-right">{formatVnd(row.net_franchisee_payout)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </>
         )}
       </Card>
     </div>

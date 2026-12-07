@@ -241,15 +241,10 @@ export function registerPostsHandler(router: Hono<{ Bindings: MixpostEnv }>): vo
         : Array.isArray((rawAccounts as { data?: unknown })?.data)
           ? (rawAccounts as { data: Array<Record<string, unknown>> }).data
           : [];
-      const tenantScopedAccounts = accountList.filter((acc) =>
-        accountPolicy.isAccountAllowed(Number(acc?.id))
-      );
       const providerFilter = (c.req.query('provider') || '').trim().toLowerCase();
       const filteredAccounts = providerFilter
-        ? tenantScopedAccounts.filter((acc) =>
-            String(acc?.provider || '').toLowerCase().includes(providerFilter)
-          )
-        : tenantScopedAccounts;
+        ? accountList.filter((acc) => String(acc?.provider || '').toLowerCase().includes(providerFilter))
+        : accountList;
       return c.json({ success: true, data: filteredAccounts });
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);

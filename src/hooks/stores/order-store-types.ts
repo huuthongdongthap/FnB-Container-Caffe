@@ -7,6 +7,11 @@ export interface CustomerOrderItem {
   modifiers?: Array<{ name: string; priceAdjustment: number }>;
   notes?: string | null;
   status: OrderStatus;
+  /** Menu item id from catalog — present for catalog reference items, absent when
+     stripped by server projection. Reorder uses this to match back to the menu. */
+  menuItemId?: string | null;
+  /** Product id (legacy alias) — present for catalog reference items. */
+  productId?: string | null;
 }
 
 export interface CustomerOrder {

@@ -94,7 +94,7 @@ export const useAdminStaffStore = create<AdminStaffState>((set, get) => ({
 
   registerStaff: async (data) => {
     try {
-      await apiFetch<unknown>('/api/staff', {
+      await apiFetch<any>('/api/auth/register-staff', {
         method: 'POST',
         body: JSON.stringify(data),
       });

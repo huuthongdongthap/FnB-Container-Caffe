@@ -32,6 +32,7 @@ public/photos-raw/
 assets/ảnh*/
 
 # runtime db backups (contain customer PII)
+backups/
 worker/backups/
 checkpoint*.sql
 *.dump.sql

@@ -10,6 +10,8 @@ import type { OrderApiPayload } from '@/lib/validators';
 interface CreateOrderPayload extends OrderApiPayload {
   pay_now?: boolean;
   cash_tendered?: number;
+  /** Stable per draft; forwarded as a header rather than order data. */
+  idempotency_key?: string;
 }
 
 interface CreateOrderResponse {
@@ -47,9 +49,11 @@ export function useCheckout() {
   const queryClient = useQueryClient();
   return useMutation<CreateOrderResponse, Error, CreateOrderPayload>({
     mutationFn: async (payload) => {
+      const { idempotency_key, ...orderData } = payload;
       const res = await apiFetch<CreateOrderResponse>('/api/orders', {
         method: 'POST',
-        body: JSON.stringify(payload),
+        body: JSON.stringify(orderData),
+        ...(idempotency_key ? { headers: { 'Idempotency-Key': idempotency_key } } : {}),
       });
       captureGuestOrderTokenFromResponse(res);
       if (!res.order && res.data) {

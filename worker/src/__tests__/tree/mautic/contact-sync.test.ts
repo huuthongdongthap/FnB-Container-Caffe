@@ -250,8 +250,9 @@ describe('syncContacts', () => {
     const mod = await loadMod(client);
     const env = makeEnv(client, db);
     const result = await mod.mod.syncContacts(env as never);
-    expect(result.success).toBe(true);
+    expect(result.success).toBe(false);
     expect(result.synced).toBe(5);
+    expect(result.errors.length).toBeGreaterThan(0);
   });
 
   it('updates last_sync timestamp on completion', async() => {

@@ -250,21 +250,21 @@ export async function handleLookup(c: Context<{ Bindings: Env }>) {
     }
   }
 
-  const sevenDays = new Date(Date.now() + 7 * 86400000).toISOString();
+  const sevenDays = new Date(Date.now() + 7 * 86400000).toISOString().replace('T', ' ').slice(0, 19);
   let expiringRow: { total: number; cnt: number } | null = null;
   try {
     expiringRow = await db.prepare(
-      "SELECT COALESCE(SUM(ct.amount), 0) as total, COUNT(*) as cnt FROM cashback_transactions ct JOIN cashback_wallets cw ON cw.id = ct.wallet_id WHERE cw.customer_id = ? AND COALESCE(NULLIF(TRIM(cw.tenant_id), ''), 'default') = ? AND ct.type IN ('earn', 'bonus') AND ct.expires_at IS NOT NULL AND ct.expires_at <= ? AND ct.expires_at > datetime('now')"
+      "SELECT MIN(COALESCE(SUM(ct.amount), 0), COALESCE(cw.balance, 0)) as total, COUNT(*) as cnt FROM cashback_transactions ct JOIN cashback_wallets cw ON cw.id = ct.wallet_id WHERE cw.customer_id = ? AND COALESCE(NULLIF(TRIM(cw.tenant_id), ''), 'default') = ? AND ct.type IN ('earn', 'bonus') AND ct.expires_at IS NOT NULL AND datetime(ct.expires_at) <= datetime(?) AND datetime(ct.expires_at) > datetime('now')"
     ).bind(customer.id, tenantId, sevenDays).first<{ total: number; cnt: number }>();
   } catch {
     if (tenantId === 'default') {
       try {
         expiringRow = await db.prepare(
-          'SELECT COALESCE(SUM(ct.amount), 0) as total, COUNT(*) as cnt FROM cashback_transactions ct JOIN cashback_wallets cw ON cw.id = ct.wallet_id WHERE cw.customer_id = ? AND ct.type IN (\'earn\', \'bonus\') AND ct.expires_at IS NOT NULL AND ct.expires_at <= ? AND ct.expires_at > datetime(\'now\')'
+          "SELECT MIN(COALESCE(SUM(ct.amount), 0), COALESCE(cw.balance, 0)) as total, COUNT(*) as cnt FROM cashback_transactions ct JOIN cashback_wallets cw ON cw.id = ct.wallet_id WHERE cw.customer_id = ? AND ct.type IN ('earn', 'bonus') AND ct.expires_at IS NOT NULL AND datetime(ct.expires_at) <= datetime(?) AND datetime(ct.expires_at) > datetime('now')"
         ).bind(customer.id, sevenDays).first<{ total: number; cnt: number }>();
       } catch {
         expiringRow = await db.prepare(
-          'SELECT COALESCE(SUM(amount), 0) as total, COUNT(*) as cnt FROM cashback_transactions WHERE customer_id = ? AND type IN (\'earn\', \'bonus\') AND expires_at IS NOT NULL AND expires_at <= ? AND expires_at > datetime(\'now\')'
+          "SELECT COALESCE(SUM(amount), 0) as total, COUNT(*) as cnt FROM cashback_transactions WHERE customer_id = ? AND type IN ('earn', 'bonus') AND expires_at IS NOT NULL AND datetime(expires_at) <= datetime(?) AND datetime(expires_at) > datetime('now')"
         ).bind(customer.id, sevenDays).first<{ total: number; cnt: number }>();
       }
     }

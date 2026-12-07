@@ -161,9 +161,18 @@ async function reverseSnapshot(db: D1Database, policy: LoyaltyPolicy, input: Ref
       AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND (id = ? OR (? <> '' AND code = ?))
       AND LOWER(COALESCE(status, 'active')) = 'active'`, input.customerId, tenant, voucher.id, code, code);
   }
-  add(`UPDATE loyalty_accounts SET current_points = MAX(0, COALESCE(current_points, 0) - ?),
-    lifetime_points = MAX(0, COALESCE(lifetime_points, 0) - ?), tier = ?, updated_at = ?
-    WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`, points, points, tier.tierName, now, input.customerId, tenant);
+  const laCols = await db.prepare('PRAGMA table_info(loyalty_accounts)').all<{ name: string }>();
+  const hasLaPointsBalance = (laCols.results ?? []).some(col => col.name === 'points_balance');
+  if (hasLaPointsBalance) {
+    add(`UPDATE loyalty_accounts SET current_points = MAX(0, COALESCE(current_points, 0) - ?),
+      points_balance = MAX(0, COALESCE(points_balance, current_points, 0) - ?),
+      lifetime_points = MAX(0, COALESCE(lifetime_points, 0) - ?), tier = ?, updated_at = ?
+      WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`, points, points, points, tier.tierName, now, input.customerId, tenant);
+  } else {
+    add(`UPDATE loyalty_accounts SET current_points = MAX(0, COALESCE(current_points, 0) - ?),
+      lifetime_points = MAX(0, COALESCE(lifetime_points, 0) - ?), tier = ?, updated_at = ?
+      WHERE customer_id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`, points, points, tier.tierName, now, input.customerId, tenant);
+  }
   add('DELETE FROM refund_mutation_guards');
   await db.batch(statements);
   return { ok: true, pointsDeducted: points, newLifetimePoints: newLifetime, tierDowngraded: tier.changed, newTier: tier.tierName };

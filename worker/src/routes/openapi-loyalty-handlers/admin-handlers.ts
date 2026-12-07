@@ -456,9 +456,9 @@ export function registerAdminHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         canonicalParams.push(query.tier);
       }
       if (query.search) {
-        canonicalWhere += ' AND (name LIKE ? OR email LIKE ? OR referral_code LIKE ?)';
+        canonicalWhere += ' AND (name LIKE ? OR email LIKE ? OR phone LIKE ? OR referral_code LIKE ?)';
         const searchParam = `%${query.search}%`;
-        canonicalParams.push(searchParam, searchParam, searchParam);
+        canonicalParams.push(searchParam, searchParam, searchParam, searchParam);
       }
       if (tenantId === '*') {
         const accounts = (await db.prepare(

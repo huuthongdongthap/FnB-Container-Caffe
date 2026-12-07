@@ -188,9 +188,10 @@ async function findDevice(env: { AURA_DB: import('@cloudflare/workers-types').D1
     .bind(token)
     .first<{
       id: string; staff_id: string; device_token: string;
-      pin_hash: string; role: StaffDeviceRole;
+      pin_hash: string; role: StaffDeviceRole; is_active?: number | null;
     }>();
-  return row ?? null;
+  if (!row || row.is_active === 0) return null;
+  return row;
   } catch { throw new SessionUnavailableError(); }
 }
 
@@ -252,9 +253,7 @@ export async function staffMobileLogin(c: Context<{ Bindings: Env }>) {
     }
     const deviceToken = String(body.device_token ?? '').trim();
     const parsed = pinSchema.safeParse(body.pin);
-    if (!deviceToken || deviceToken.length < 8 || deviceToken.length > 128 || !parsed.success) {
-      return errorResponse('Thiếu thiết bị hoặc PIN không hợp lệ', 400);
-    }
+    if (deviceToken.length < 8 || !parsed.success) return errorResponse('Thiếu thiết bị hoặc PIN không hợp lệ', 400);
     const kv = c.env.AUTH_KV;
     if (!kv) throw new SessionUnavailableError();
     const key = `pin_lockout:${deviceToken}`;
@@ -266,7 +265,7 @@ export async function staffMobileLogin(c: Context<{ Bindings: Env }>) {
     }
     if (failures >= 5) return errorResponse('Tạm khóa đăng nhập do nhập sai PIN quá nhiều lần', 429);
     const device = await findDevice(c.env, deviceToken);
-    if (!device) return errorResponse('Thiết bị chưa đăng ký', 404);
+    if (!device) return errorResponse('Thiết bị hoặc PIN không đúng', 401);
     if (!await verifyPin(parsed.data, device.pin_hash)) {
       try {
         await kv.put(key, String(failures + 1), { expirationTtl: 900 });

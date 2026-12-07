@@ -57,12 +57,15 @@ function isFreshErpnextWebhookTimestamp(rawTs: string | undefined | null): boole
   return Math.abs(nowSeconds - tsSeconds) <= WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS;
 }
 
-async function isDuplicateErpnextWebhookReplay(
+async function checkErpnextWebhookReplay(
   env: PosEnv,
   rawBody: string,
-): Promise<boolean> {
+): Promise<{ status: 'ok' | 'duplicate' | 'unavailable'; release?: () => Promise<void> }> {
   const kv = env.AUTH_KV ?? env.AURA_KV;
-  if (!kv || typeof kv.get !== 'function') return false;
+  const envName = String(env.ENVIRONMENT || env.NODE_ENV || '').trim().toLowerCase();
+  if (!kv || typeof kv.get !== 'function') {
+    return { status: envName === 'production' ? 'unavailable' : 'ok' };
+  }
   // Derive replay key strictly from HMAC-authenticated body bytes; unsigned timestamp headers cannot salt a bypass.
   const input = new TextEncoder().encode(rawBody);
   const digest = await crypto.subtle.digest('SHA-256', input);
@@ -70,12 +73,19 @@ async function isDuplicateErpnextWebhookReplay(
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
   const replayKey = `webhook:replay:erpnext:${hex}`;
-  const existing = await kv.get(replayKey).catch(() => null);
-  if (existing) return true;
-  if (typeof kv.put === 'function') {
-    await kv.put(replayKey, '1', { expirationTtl: WEBHOOK_REPLAY_TTL_SECONDS }).catch(() => {});
+  try {
+    const existing = await kv.get(replayKey);
+    if (existing) return { status: 'duplicate' };
+    if (typeof kv.put === 'function') {
+      await kv.put(replayKey, '1', { expirationTtl: WEBHOOK_REPLAY_TTL_SECONDS });
+    }
+    return {
+      status: 'ok',
+      release: typeof kv.delete === 'function' ? async () => { await kv.delete(replayKey); } : undefined,
+    };
+  } catch {
+    return { status: 'unavailable' };
   }
-  return false;
 }
 
 async function computeWebhookHmacSha256(body: string, secret: string): Promise<{ hex: string; base64: string }> {
@@ -337,6 +347,7 @@ export async function handleErpnextPosRequest(
       headers: { 'Content-Type': 'application/json' }
     });
 
+  let releaseWebhookReplayLock: (() => Promise<void>) | undefined;
   try {
     // POST /api/erpnext-pos/sales-order — create sales order
     if (method === 'POST' && path === '/sales-order') {
@@ -518,55 +529,66 @@ export async function handleErpnextPosRequest(
       if (!parsed.success) {
         return json({ success: false, error: parsed.error.issues[0].message }, 400);
       }
-      if (await isDuplicateErpnextWebhookReplay(env, rawBody)) {
+      const replayCheck = await checkErpnextWebhookReplay(env, rawBody);
+      if (replayCheck.status === 'duplicate') {
         return json({ success: false, error: 'Duplicate webhook replay detected' }, 409);
       }
+      if (replayCheck.status === 'unavailable') {
+        return json({ success: false, error: 'Webhook replay store unavailable' }, 503);
+      }
+      releaseWebhookReplayLock = replayCheck.release;
       const configuredWebhookTenantRaw = (
         (typeof env.ERPNEXT_WEBHOOK_TENANT === 'string' ? env.ERPNEXT_WEBHOOK_TENANT.trim() : '') ||
         (resolvedTenantId && resolvedTenantId.trim() && resolvedTenantId.trim() !== '*' && resolvedTenantId.trim().toLowerCase() !== 'hq'
           ? resolvedTenantId.trim()
           : '') ||
         resolvePilotStore(env as unknown as Record<string, unknown>) ||
-        'default'
+        ''
       ).trim();
       const writeTenant =
         !configuredWebhookTenantRaw || configuredWebhookTenantRaw === '*' || configuredWebhookTenantRaw.toLowerCase() === 'hq'
-          ? 'default'
+          ? ''
           : configuredWebhookTenantRaw;
-      const db = env.AURA_DB ?? env.DB;
-      if (db) {
-        const now = new Date().toISOString();
-        const payloadStr = JSON.stringify(writeTenant !== 'default' ? { ...body, tenant_id: writeTenant } : body);
-        try {
-          await db.prepare(
-            'INSERT INTO erpnext_webhook_log (doctype, docname, action, payload, tenant_id, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-          ).bind(
-            body.doctype || '', body.docname || '', body.action || '',
-            payloadStr, writeTenant, now
-          ).run();
-        } catch {
-          await db.prepare(
-            'INSERT INTO erpnext_webhook_log (doctype, docname, action, payload, created_at) VALUES (?, ?, ?, ?, ?)'
-          ).bind(
-            body.doctype || '', body.docname || '', body.action || '',
-            payloadStr, now
-          ).run();
-        }
-        await consumeErpnextWebhookEvent(db, (env.AUTH_KV ?? env.AURA_KV) as unknown as WebhookKvLike, {
-          doctype: String(body.doctype || ''),
-          docname: String(body.docname || ''),
-          action: String(body.action || ''),
-          payload: body,
-          tenantId: writeTenant,
-        }).catch(() => {});
+      if (!writeTenant) {
+        return json({ success: false, error: 'Webhook tenant not configured' }, 503);
       }
+      const db = env.AURA_DB ?? env.DB;
+      if (!db) {
+        return json({ success: false, error: 'Database not available' }, 503);
+      }
+      const now = new Date().toISOString();
+      const payloadStr = JSON.stringify(writeTenant !== 'default' ? { ...body, tenant_id: writeTenant } : body);
+      try {
+        await db.prepare(
+          'INSERT INTO erpnext_webhook_log (doctype, docname, action, payload, tenant_id, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+        ).bind(
+          body.doctype || '', body.docname || '', body.action || '',
+          payloadStr, writeTenant, now
+        ).run();
+      } catch {
+        await db.prepare(
+          'INSERT INTO erpnext_webhook_log (doctype, docname, action, payload, created_at) VALUES (?, ?, ?, ?, ?)'
+        ).bind(
+          body.doctype || '', body.docname || '', body.action || '',
+          payloadStr, now
+        ).run();
+      }
+      await consumeErpnextWebhookEvent(db, (env.AUTH_KV ?? env.AURA_KV) as unknown as WebhookKvLike, {
+        doctype: String(body.doctype || ''),
+        docname: String(body.docname || ''),
+        action: String(body.action || ''),
+        payload: body,
+        tenantId: writeTenant,
+      });
       return json({ success: true, message: 'Webhook received' });
     }
 
     return json({ success: false, error: 'Not found' }, 404);
-  } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
-    return json({ success: false, error: msg }, 500);
+  } catch {
+    if (releaseWebhookReplayLock) {
+      try { await releaseWebhookReplayLock(); } catch { /* preserve the processing error */ }
+    }
+    return json({ success: false, error: 'Internal integration error' }, 500);
   }
 }
 
@@ -656,10 +678,22 @@ export async function consumeErpnextWebhookEvent(
 
   if (doctype === 'Sales Invoice' || doctype === 'POS Invoice' || doctype === 'Sales Order') {
     const localOrderId = String(data.po_no || data.custom_aura_order_id || data.order_id || docname).trim();
+    const ownershipQuery = db.prepare(
+      `SELECT id FROM orders WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1`
+    ).bind(localOrderId, effectiveTenant);
+    const query = ownershipQuery as unknown as {
+      first?: <T>() => Promise<T | null>;
+    };
+    const ownedOrder = typeof query.first === 'function'
+      ? await query.first<{ id: string }>().catch(() => null)
+      : null;
+    if (typeof query.first === 'function' && !ownedOrder) {
+      return false;
+    }
     await db.prepare(
       `INSERT INTO erpnext_mappings (id, local_type, local_id, erpnext_id, erpnext_model, sync_status, last_synced_at, tenant_id)
        VALUES (?, 'order', ?, ?, ?, 'synced', ?, ?)
-       ON CONFLICT(id) DO UPDATE SET erpnext_id = excluded.erpnext_id, sync_status = 'synced', last_synced_at = excluded.last_synced_at`
+       ON CONFLICT(tenant_id, id) DO UPDATE SET erpnext_id = excluded.erpnext_id, sync_status = 'synced', last_synced_at = excluded.last_synced_at`
     ).bind(`map_order_${effectiveTenant}_${localOrderId}`, localOrderId, docname, doctype, now, effectiveTenant).run().catch(() => {});
     return true;
   }

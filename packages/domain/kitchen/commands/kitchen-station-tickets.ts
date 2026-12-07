@@ -24,12 +24,13 @@ import {
 
 export const stationTicketsRouter = new Hono<{ Bindings: Env }>();
 
-const KDS_ITEM_MUTATION_ROLES = ['owner', 'admin', 'manager', 'supervisor', 'kitchen', 'barista', 'chef', 'staff'];
-const kdsItemStaffGuard = requireStaff(['owner', 'admin', 'manager', 'supervisor', 'kitchen', 'barista', 'chef', 'staff']);
+const KDS_ITEM_MUTATION_ROLES = ['owner', 'admin', 'manager', 'supervisor', 'kitchen', 'barista', 'chef', 'bep', 'staff'];
+const kdsItemStaffGuard = requireStaff(['owner', 'admin', 'manager', 'supervisor', 'kitchen', 'barista', 'chef', 'bep', 'staff']);
 const requireKdsItemStaff = async (c: any, next: () => Promise<void>) => {
   const existingUser = c.get('user') as { role?: string } | undefined;
   if (existingUser?.role) {
-    if (!KDS_ITEM_MUTATION_ROLES.includes(existingUser.role)) {
+    const normalizedRole = String(existingUser.role).trim().toLowerCase();
+    if (!KDS_ITEM_MUTATION_ROLES.includes(normalizedRole)) {
       return c.json({ success: false, error: 'Insufficient permissions' }, 403);
     }
     await next();
@@ -607,7 +608,10 @@ stationTicketsRouter.post(
 
     const compositeItemId = itemId.startsWith(`${orderId}:`) ? itemId : `${orderId}:${itemId}`;
     await db.prepare(
-      'INSERT OR REPLACE INTO order_item_stations (order_item_id, station_id, started_at, ready_at) VALUES (?, ?, ?, NULL)'
+      `INSERT INTO order_item_stations (order_item_id, station_id, started_at, ready_at)
+       VALUES (?, ?, ?, NULL)
+       ON CONFLICT(order_item_id, station_id) DO UPDATE SET
+         started_at = COALESCE(order_item_stations.started_at, excluded.started_at)`
     ).bind(compositeItemId, stationId, now).run();
 
     const effectivePostStartStatus =

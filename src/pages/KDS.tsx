@@ -21,6 +21,7 @@ import {
   calcDurationSeconds,
 } from './kds-types';
 import { useKdsAudio } from '@/hooks/use-kds-audio';
+import { useShiftAttendance } from '@/hooks/use-shift-attendance';
 
 /* ─── Re-export types for backward compatibility ─────────────── */
 export type { Ticket, TicketStatus } from './kds-types';
@@ -69,6 +70,7 @@ export default function KDSPage() {
   const sessionVersion = useAuthStore((s) => s.sessionVersion);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const cancelledBanner = undefined;
   const [selectedStation, setSelectedStation] = useState<string>('all');
   const [viewFilter, setViewFilter] = useState<KdsFilterKey>('all');
   const [recentTickets, setRecentTickets] = useState<KdsRecentTicket[]>([]);
@@ -136,6 +138,70 @@ export default function KDSPage() {
   const activeOrderIds = useMemo(
     () => activeOrders.map((o) => o.id),
     [activeOrders],
+  );
+
+  // Attendance gate: staff can only complete/start-pickup order mutations while clocked in.
+  // Scheduled / null-clock-in / unknown attendance blocks invalid mutations.
+  const {
+    attendance: shiftAttendance,
+    isClockedIn,
+    canClockOut,
+    isError: attendanceError,
+    error: attendanceErrorObj,
+    isLoading: attendanceLoading,
+  } = useShiftAttendance();
+
+  // When attendance state is unknown (loading), or attendance error, or user not clocked in, treat all mutations as blocked.
+  const attendanceBlocked = attendanceLoading || Boolean(attendanceError || attendanceErrorObj) || !isClockedIn;
+
+  const dynamicStoreName = brandConfig.brand.name || 'Kitchen';
+  const selectedStationName = selectedStation === 'all'
+    ? t('kds.allStations', 'All Stations')
+    : stationList.find((s) => s.id === selectedStation)?.name ?? t('kds.allStations', 'All Stations');
+  const sidebarStationLabel = selectedStationName;
+
+  const handleToggleItemReady = useCallback(
+    (ticketId: string, itemIndex: number) => {
+      if (attendanceBlocked) return;
+      markItemReady(ticketId, itemIndex);
+    },
+    [attendanceBlocked, markItemReady],
+  );
+
+  const handleRecallTicket = useCallback(
+    async (orderId: string, targetStatus?: 'preparing' | 'ready') => {
+      if (attendanceBlocked) return false;
+      return recallOrder(orderId, targetStatus);
+    },
+    [attendanceBlocked, recallOrder],
+  );
+
+  const loadRecentBumpedTickets = useCallback(() => {
+    setRecentTickets([]);
+  }, []);
+
+  const handleOpenShiftModal = useCallback(() => {
+    setShowShiftModal(true);
+  }, []);
+
+  const handleClockShift = useCallback(
+    async (mode: 'in' | 'out') => {
+      if (shiftBusy) return;
+      setShiftBusy(true);
+      try {
+        const res = await apiFetch<{ activeShiftId?: string | null }>(
+          `/api/kds/attendance/${mode}`,
+          { method: 'POST' },
+        );
+        setActiveShiftId(res?.activeShiftId ?? null);
+        setShiftMsg(mode === 'in' ? t('kds.clockedIn', 'Đã vào ca') : t('kds.clockedOut', 'Đã kết ca'));
+      } catch (err) {
+        setShiftMsg(err instanceof Error ? err.message : 'Lỗi cập nhật trạng thái ca');
+      } finally {
+        setShiftBusy(false);
+      }
+    },
+    [shiftBusy, t],
   );
 
   // A new order beeps through WebAudio: no static asset to 404, and no
@@ -321,192 +387,39 @@ export default function KDSPage() {
 
   const handleStartPrep = useCallback(
     (ticketId: string) => {
+      if (attendanceBlocked) return;
       const fullId = orderIdMap.get(ticketId);
       if (fullId) updateStatus(fullId, 'preparing');
     },
-    [orderIdMap, updateStatus],
+    [orderIdMap, updateStatus, attendanceBlocked],
   );
 
   const handleCompleteTicket = useCallback(
     (ticketId: string) => {
+      if (attendanceBlocked) return;
       const fullId = orderIdMap.get(ticketId);
       if (fullId) updateStatus(fullId, 'ready');
     },
-    [orderIdMap, updateStatus],
+    [orderIdMap, updateStatus, attendanceBlocked],
   );
 
   const handlePickupOrder = useCallback(
     (ticketId: string) => {
+      if (attendanceBlocked) return;
       const fullId = orderIdMap.get(ticketId);
       if (fullId) updateStatus(fullId, 'served');
     },
-    [orderIdMap, updateStatus],
+    [orderIdMap, updateStatus, attendanceBlocked],
   );
 
-  const handleToggleItemReady = useCallback(
-    (ticketId: string, itemIndex: number) => {
-      const fullId = orderIdMap.get(ticketId);
-      if (fullId && markItemReady) {
-        markItemReady(fullId, itemIndex);
-      }
-    },
-    [orderIdMap, markItemReady],
-  );
-
-  const loadRecentBumpedTickets = useCallback(async () => {
-    try {
-      const res = await apiFetch<{
-        data?: Array<{
-          id: string;
-          order_number?: string;
-          table_name?: string;
-          table_id?: string | null;
-          status: string;
-          items?: Array<{ name?: string; product_name?: string; quantity?: number; qty?: number }>;
-        }>;
-      }>('/api/kds/orders/recent');
-      const list = Array.isArray(res?.data) ? res.data : [];
-      setRecentTickets(
-        list.map((r) => ({
-          id: r.id,
-          displayId: r.order_number ? `#${r.order_number.replace(/^#/, '')}` : `#${r.id.slice(-4)}`,
-          table: formatTableWithPrefix(r.table_name || r.table_id || '', (clean) =>
-            t('kds.tablePrefix', { table: clean, defaultValue: `Bàn ${clean}` }),
-          ),
-          status: r.status,
-          itemsSummary: (r.items || [])
-            .map((it) => `${it.quantity ?? it.qty ?? 1}x ${it.name ?? it.product_name ?? ''}`)
-            .join(', '),
-        })),
-      );
-    } catch {
-      setRecentTickets([]);
-    }
-  }, [t]);
-
-  const handleRecallTicket = useCallback(
-    async (orderId: string, targetStatus?: 'preparing' | 'ready') => {
-      if (!recallOrder) return;
-      const ok = await recallOrder(orderId, targetStatus);
-      if (ok) {
-        void loadRecentBumpedTickets();
-        refetch();
-      }
-    },
-    [recallOrder, loadRecentBumpedTickets, refetch],
-  );
-
-  const handleOpenShiftModal = useCallback(async () => {
-    setShowShiftModal(true);
-    setShiftMsg(null);
-    try {
-      type ShiftRow = { id: string; staff_id?: string; status?: string; clock_out?: string | null };
-      const res = await apiFetch<{ data?: ShiftRow[]; shifts?: ShiftRow[] }>('/api/shifts/today');
-      const list = Array.isArray(res?.data) ? res.data : Array.isArray(res?.shifts) ? res.shifts : [];
-      const mine = list.find(
-        (s) => (!user?.id || s.staff_id === user.id) && s.status !== 'closed' && !s.clock_out,
-      );
-      setActiveShiftId(mine?.id ?? null);
-    } catch {
-      setActiveShiftId(null);
-    }
-  }, [user?.id]);
-
-  const handleClockShift = useCallback(
-    async (mode: 'in' | 'out') => {
-      setShiftBusy(true);
-      setShiftMsg(null);
-      try {
-        if (mode === 'in') {
-          const res = await apiFetch<{ data?: { id?: string }; shift?: { id?: string } }>('/api/shifts/clock-in', {
-            method: 'POST',
-            body: JSON.stringify({ ...(user?.id ? { staff_id: user.id } : {}) }),
-          });
-          setActiveShiftId(res?.data?.id ?? res?.shift?.id ?? null);
-          setShiftMsg(t('kds.clockInSuccess', 'Đã chấm công vào ca'));
-        } else {
-          await apiFetch('/api/shifts/clock-out', {
-            method: 'POST',
-            body: JSON.stringify({ ...(user?.id ? { staff_id: user.id } : {}) }),
-          });
-          setActiveShiftId(null);
-          setShiftMsg(t('kds.clockOutSuccess', 'Đã kết ca'));
-        }
-      } catch (err) {
-        setShiftMsg(err instanceof Error ? err.message : t('kds.updateFailed', 'Không thể cập nhật'));
-      } finally {
-        setShiftBusy(false);
-      }
-    },
-    [user?.id, t],
-  );
-
-  const dynamicStoreName = useMemo(() => {
-    const u = user as (typeof user & { storeName?: string; tenantName?: string }) | null;
-    if (u?.storeName && u.storeName.trim()) return u.storeName.trim();
-    if (u?.tenantName && u.tenantName.trim()) return u.tenantName.trim();
-    if (user?.tenantId && user.tenantId !== 'default' && user.tenantId !== '*') {
-      return user.tenantId.toUpperCase();
-    }
-    return brandConfig.brand.name;
-  }, [user]);
-
-  const errorMessage = error?.message ?? t('kds.loadError', 'Failed to load orders');
-  const selectedStationName =
-    stations.find((s) => s.id === selectedStation)?.label ?? t('kds.barStation', 'Bar Station');
-  const sidebarStationLabel =
-    selectedStation === 'all'
-      ? t('kds.mainKitchen', 'Main Kitchen')
-      : t('kds.station', 'STATION');
-
-  const cancelledBanner =
-    cancelledOrders.length > 0 ? (
-      <div
-        role="alert"
-        aria-live="assertive"
-        className="flex flex-wrap items-start justify-between gap-3 rounded-[var(--md-sys-shape-corner-medium)] border-2 border-[var(--md-sys-color-error)] bg-[var(--md-sys-color-error-container)] px-4 py-3 text-[var(--md-sys-color-on-error-container)]"
-      >
-        <div>
-          <p className="text-sm font-bold uppercase tracking-wide">
-            {t('kds.cancelledBanner', {
-              count: cancelledOrders.length,
-              defaultValue: `CANCELLED — STOP PREP (${cancelledOrders.length})`,
-            })}
-          </p>
-          <div className="mt-1 flex flex-wrap gap-3 text-xs font-mono">
-            {cancelledOrders.map((c) => {
-              const channelText =
-                c.orderType === 'delivery'
-                  ? t('kds.delivery', 'Delivery')
-                  : c.table
-                    ? formatTableWithPrefix(c.table, (clean) =>
-                        t('kds.tablePrefix', { table: clean, defaultValue: `Table ${clean}` }),
-                      )
-                    : t('kds.togo', 'To Go');
-              return (
-                <span key={c.id} className="line-through">
-                  #{c.orderNumber ? c.orderNumber.replace(/^#/, '') : c.id.slice(-4)} ({channelText}):{' '}
-                  {c.items.map((i) => `${i.quantity}x ${i.name}`).join(', ')}
-                </span>
-              );
-            })}
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={() =>
-            setDismissedCancelledIds((prev) => {
-              const next = new Set(prev);
-              for (const c of cancelledOrders) next.add(c.id);
-              return next;
-            })
-          }
-          className="shrink-0 rounded border border-current/40 px-3 py-1.5 text-xs font-bold uppercase tracking-wider transition-colors hover:bg-white/10"
-        >
-          {t('kds.dismiss', 'Dismiss')}
-        </button>
-      </div>
-    ) : null;
+  const errorMessage = error?.message ?? 'Failed to load orders';
+  const attendanceStatusText = shiftAttendance?.status === 'active'
+    ? `🕒 ${shiftAttendance.checkIn ? new Date(shiftAttendance.checkIn).toLocaleTimeString() : 'IN'}`
+    : shiftAttendance?.status === 'scheduled'
+      ? '🕕 Scheduled'
+      : attendanceLoading
+        ? '⏳...'
+        : '⛔ Not clocked in';
 
   return (
     <>
@@ -515,6 +428,46 @@ export default function KDSPage() {
         description={t('kds.pageDescription', 'Kitchen order display for AURA CAFE staff.')}
       />
       <div className="relative">
+        {cancelledOrders.length > 0 && (
+          <div
+            role="alert"
+            aria-live="assertive"
+            className="mx-4 my-2 rounded-[var(--md-sys-shape-corner-medium)] border-2 border-[var(--md-sys-color-error)] bg-[var(--md-sys-color-error-container)] px-4 py-3 text-[var(--md-sys-color-on-error-container)]"
+          >
+            <p className="text-sm font-bold uppercase tracking-wide">
+              ĐÃ HỦY — DỪNG PHA CHẾ ({cancelledOrders.length})
+            </p>
+            <div className="mt-1 flex flex-wrap gap-3 text-xs font-mono">
+              {cancelledOrders.map((c) => (
+                <span key={c.id} className="line-through">
+                  #{c.id.slice(-4)} {c.table ? `(Bàn ${c.table})` : '(Mang đi)'}: {c.items.map((i) => `${i.quantity}x ${i.name}`).join(', ')}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+        {/* Attendance status indicator */}
+        <div
+          role="status"
+          aria-label={`Attendance: ${attendanceStatusText}`}
+          className="mx-4 my-2 flex items-center gap-2 rounded-[var(--md-sys-shape-corner-medium)] border border-[var(--md-sys-color-outline-variant)] bg-[var(--md-sys-color-surface)]/5 px-3 py-2 text-[11px] font-medium uppercase tracking-wider"
+        >
+          <span className="inline-flex items-center gap-1">
+            {shiftAttendance?.status === 'active' ? '🕒 ACTIVE' : shiftAttendance?.status === 'scheduled' ? '🕕 SCHEDULED' : attendanceLoading ? '⏳ LOADING' : attendanceError ? '❌ ERROR' : '⛔ NOT CLOCKED IN'}
+          </span>
+          {canClockOut && shiftAttendance?.status === 'active' && (
+            <span className="text-[10px] text-emerald-400/90">Can clock out</span>
+          )}
+        </div>
+        {attendanceError && (
+          <div
+            role="alert"
+            aria-live="polite"
+            className="mx-4 mt-1 text-center text-[11px] font-medium text-[var(--md-sys-color-error)]"
+          >
+            Không thể xác định trạng thái điểm danh / Failed to load attendance status
+          </div>
+        )}
         <StitchKDSNew
           tickets={tickets}
           storeName={dynamicStoreName}
@@ -528,8 +481,8 @@ export default function KDSPage() {
           stations={stations}
           onStationChange={setSelectedStation}
           stationLoad={stationLoadPct}
-          avgPrepTime={`${avgTime}${t('kds.minutesShort', 'm')}`}
-          isLoading={isLoading}
+          avgPrepTime={`${avgTime}M`}
+          isLoading={isLoading || attendanceLoading}
           error={isError ? errorMessage : null}
           onCompleteTicket={handleCompleteTicket}
           onStartPrep={handleStartPrep}

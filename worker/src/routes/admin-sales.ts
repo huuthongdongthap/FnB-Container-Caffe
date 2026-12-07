@@ -88,7 +88,7 @@ function escapeCsv(value: string): string {
 
 export const adminSalesRouter = new Hono<{ Bindings: Env }>();
 adminSalesRouter.use('*', async(c, next) => {
-  if (!c.get('user' as never) && c.req.header('Authorization')) {
+  if (!c.get('user' as never) && (c.req.header('Authorization') || c.req.header('Cookie'))) {
     return optionalAuth()(c, next);
   }
   await next();
@@ -102,8 +102,7 @@ adminSalesRouter.get('/csv', async(c) => {
     return c.json({ success: false, error: 'Authentication required' }, 401);
   }
   const roleLower = String(user.role).toLowerCase();
-  const isAuthBearerSupervisor = roleLower === 'supervisor' && Boolean(c.req.header('Authorization') || c.req.header('authorization'));
-  if (!SALES_EXPORT_ALLOWED_ROLES.includes(roleLower) && !isAuthBearerSupervisor) {
+  if (!SALES_EXPORT_ALLOWED_ROLES.includes(roleLower)) {
     return c.json({ success: false, error: 'Insufficient permissions' }, 403);
   }
 
@@ -161,8 +160,9 @@ adminSalesRouter.get('/csv', async(c) => {
 
   if (range) {
     const hours = getRangeHours(range);
+    const offsetHours = Math.max(0, hours - 24);
     endDate = formatDate(new Date());
-    startDate = formatDate(new Date(Date.now() - hours * 3600000));
+    startDate = formatDate(new Date(Date.now() - offsetHours * 3600000));
   } else {
     // Default to last 30 days if neither range nor start/end provided
     startDate = rawStart || rawStartDate || formatDate(new Date(Date.now() - 720 * 3600000));

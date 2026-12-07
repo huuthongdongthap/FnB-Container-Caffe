@@ -29,7 +29,7 @@ export function hasCrossTenantOverride(
 
 // Allowed roles per action
 const VIEW_ROLES: string[] = ['owner', 'manager', 'supervisor', 'staff', 'kitchen', 'barista', 'chef', 'bep', 'admin', 'waiter', 'phuc_vu', 'cashier'];
-const UPDATE_ROLES: string[] = ['owner', 'manager', 'supervisor', 'staff', 'kitchen', 'barista', 'chef', 'bep', 'admin', 'waiter', 'phuc_vu', 'cashier'];
+const UPDATE_ROLES: string[] = ['owner', 'manager', 'supervisor', 'staff', 'kitchen', 'barista', 'chef', 'bep', 'admin', 'waiter', 'phuc_vu'];
 const VALID_STATUSES: string[] = ['pending', 'confirmed', 'preparing', 'ready', 'served', 'completed', 'cancelled'];
 
 function parseKdsItems(raw: unknown): unknown[] {
@@ -587,7 +587,7 @@ export async function updateKdsStatus(
 ) {
   try {
     const user = context.get('user') as { role?: string; tenantId?: string } | undefined;
-    const role = user?.role || '';
+    const role = (user?.role || '').trim().toLowerCase();
     if (!UPDATE_ROLES.includes(role)) {
       return errorResponse('Không có quyền cập nhật', 403);
     }
@@ -607,7 +607,7 @@ export async function updateKdsStatus(
       return errorResponse('Trạng thái không hợp lệ', 400);
     }
 
-    if (role === 'waiter' && body.status !== 'served' && body.status !== 'completed') {
+    if ((role === 'waiter' || role === 'phuc_vu') && body.status !== 'served' && body.status !== 'completed') {
       return errorResponse('Không có quyền cập nhật', 403);
     }
 

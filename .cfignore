@@ -1,3 +1,12 @@
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+backups/
+worker/backups/
+worker/src/
+packages/
+db/
 export.pdf
 lighthouse-report.html
 designs/export.pdf

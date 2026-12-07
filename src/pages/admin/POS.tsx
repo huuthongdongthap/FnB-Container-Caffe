@@ -18,6 +18,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { useMenu } from '@/hooks/use-menu';
 import { useCheckout, useProcessPayOS } from '@/hooks/use-checkout';
+import { usePosCheckoutRecovery } from '@/hooks/use-pos-checkout-recovery';
 import { useOfflineSync } from '@/hooks/use-offline-sync';
 import { useAuthStore } from '@/hooks/stores/use-auth-store';
 import { apiFetch, ApiClientError } from '@/lib/api-client';
@@ -101,6 +102,12 @@ function sanitizePaymentUrl(rawUrl: string | undefined | null): string | null {
 
 /* ─── Main Page Component ────────────────────────────────────────────────── */
 export default function AdminPOSPage() {
+  const user = useAuthStore((s) => s.user);
+  const sessionVersion = useAuthStore((s) => s.sessionVersion);
+  return <POSSession key={`${user?.tenantId || 'default'}:${user?.id || 'anonymous'}:${sessionVersion}`} />;
+}
+
+function POSSession() {
   /* ── Data Hooks ───────────────────────────────────────────────────── */
   const {
     data: menuData,
@@ -207,6 +214,9 @@ export default function AdminPOSPage() {
   const [cashTendered, setCashTendered] = useState('');
   const [codCollecting, setCodCollecting] = useState(false);
   const [codCollectedOrderId, setCodCollectedOrderId] = useState<string | null>(null);
+  const [deliveryErrors, setDeliveryErrors] = useState<{ address?: string; name?: string; phone?: string }>({});
+  const [firstInvalidField, setFirstInvalidField] = useState<'address' | 'name' | 'phone' | null>(null);
+  const [invalidFocusSeq, setInvalidFocusSeq] = useState(0);
   const [shiftHandoverOpen, setShiftHandoverOpen] = useState(false);
   const [shiftModalMode, setShiftModalMode] = useState<'open' | 'close' | 'auto'>('auto');
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
@@ -216,7 +226,8 @@ export default function AdminPOSPage() {
   const [payOSModalOpen, setPayOSModalOpen] = useState(false);
   const [qrMode, setQrMode] = useState<'vietqr' | 'web'>('vietqr');
   const [qrInvalidated, setQrInvalidated] = useState(false);
-  const [pendingPayOSOrder, setPendingPayOSOrder] = useState<{ orderId: string; total: number } | null>(null);
+  const { pending: pendingPayOSOrder, setPending: setPendingPayOSOrder, draftKey, clearDraft, beginCheckout, endCheckout } =
+    usePosCheckoutRecovery(`${activeTenant}:${user?.id || 'anonymous'}`);
   const [deliveryRecipientName, setDeliveryRecipientName] = useState('');
   const [deliveryRecipientPhone, setDeliveryRecipientPhone] = useState('');
   const [isRetryingPayOS, setIsRetryingPayOS] = useState(false);
@@ -226,6 +237,14 @@ export default function AdminPOSPage() {
   const [activePrintReceipt, setActivePrintReceipt] = useState<ThermalReceiptData | null>(null);
   const [isCompleting, setIsCompletingUI] = useState(false);
   const isCompletingRef = useRef(false);
+  const paymentActionRef = useRef(false);
+  const pendingOrderRef = useRef(pendingPayOSOrder);
+  pendingOrderRef.current = pendingPayOSOrder;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -236,12 +255,13 @@ export default function AdminPOSPage() {
     setDeliveryAddress('');
     setDeliveryRecipientName('');
     setDeliveryRecipientPhone('');
+    setDeliveryErrors({});
+    setFirstInvalidField(null);
     setPaymentUrl(null);
     setPaymentQrPayload(null);
     setPaymentQrDataUrl(null);
     setPayOSModalOpen(false);
     setQrInvalidated(false);
-    setPendingPayOSOrder(null);
     setCheckoutError(null);
     setCheckoutSuccess(false);
     setPendingCodOrders([]);
@@ -313,86 +333,82 @@ export default function AdminPOSPage() {
     };
   }, [paymentQrPayload, paymentUrl, qrMode, hasEmvcoQr, qrInvalidated]);
 
-  useEffect(() => {
-    if (!payOSModalOpen || !pendingPayOSOrder?.orderId) return;
-    let cancelled = false;
-    const orderId = pendingPayOSOrder.orderId;
-    const pollOrderPayment = async () => {
-      try {
-        const res = await apiFetch<{
-          order?: { status?: string; payment_status?: string; paymentStatus?: string; payment?: { status?: string }; payments?: Array<{ status?: string }> };
-          data?: { status?: string; payment_status?: string; paymentStatus?: string; payment?: { status?: string }; payments?: Array<{ status?: string }> };
-          status?: string;
-          payment_status?: string;
-          paymentStatus?: string;
-          payment?: { status?: string };
-          payments?: Array<{ status?: string }>;
-        }>(`/api/orders/${encodeURIComponent(orderId)}`);
-        if (cancelled) return;
-        const orderObj = res?.order ?? res?.data ?? res;
-        const payStatus = String(
-          orderObj?.payment_status ?? orderObj?.paymentStatus ?? ''
-        ).toLowerCase();
-        const orderStatus = String(orderObj?.status ?? '').toLowerCase();
-        const attemptStatus = String(
-          orderObj?.payment?.status ?? orderObj?.payments?.[0]?.status ?? ''
-        ).toLowerCase();
+  const finishPendingPayment = useCallback((orderId: string, paid: boolean, message?: string) => {
+    if (!mountedRef.current || pendingOrderRef.current?.orderId !== orderId) return;
+    pendingOrderRef.current = null;
+    setPendingPayOSOrder(null);
+    setPayOSModalOpen(false);
+    setPaymentUrl(null);
+    setPaymentQrPayload(null);
+    setQrInvalidated(false);
+    setCheckoutError(message || null);
+    setLastCompletedReceipt((prev) => prev?.orderId === orderId
+      ? { ...prev, paymentStatus: paid ? 'paid' : 'cancelled' } : prev);
+    void queryClient.invalidateQueries({ queryKey: ['pos-tables'] });
+    if (paid) {
+      void refetchShifts();
+      setCheckoutSuccess(true);
+      if (successTimerRef.current) clearTimeout(successTimerRef.current);
+      successTimerRef.current = setTimeout(() => {
+        setCheckoutSuccess(false);
+        successTimerRef.current = null;
+      }, 5000);
+    }
+  }, [setPendingPayOSOrder, queryClient, refetchShifts]);
 
-        if (payStatus === 'paid' || payStatus === 'completed') {
-          setPayOSModalOpen(false);
-          setPaymentUrl(null);
-          setPaymentQrPayload(null);
-          setQrInvalidated(false);
-          setPendingPayOSOrder(null);
-          setLastCompletedReceipt((prev) =>
-            prev && prev.orderId === orderId ? { ...prev, paymentStatus: 'paid' } : prev,
-          );
-          setCheckoutError(null);
-          setCartResetKey((k) => k + 1);
-          setCheckoutSuccess(true);
-          void queryClient.invalidateQueries({ queryKey: ['pos-tables'] });
-          if (successTimerRef.current) clearTimeout(successTimerRef.current);
-          successTimerRef.current = setTimeout(() => {
-            setCheckoutSuccess(false);
-            successTimerRef.current = null;
-          }, 5000);
-          return;
-        }
-        if (['cancelled', 'canceled', 'expired', 'failed'].includes(orderStatus)) {
-          setPayOSModalOpen(false);
-          setPaymentUrl(null);
-          setPaymentQrPayload(null);
-          setQrInvalidated(false);
-          setPendingPayOSOrder(null);
-          setCheckoutError('Đơn hàng đã bị hủy.');
-          void queryClient.invalidateQueries({ queryKey: ['pos-tables'] });
-          return;
-        }
-        if (['expired', 'cancelled', 'failed'].includes(attemptStatus)) {
-          setQrInvalidated(true);
-          setCheckoutError('Mã QR PayOS đã hết hạn hoặc bị hủy. Vui lòng bấm "Tạo lại QR" hoặc "Hủy đơn".');
-        }
-      } catch {
-        // Ignore transient polling failures
+  const reconcilePendingPayment = useCallback(async (orderId: string) => {
+    try {
+      type PaymentOrder = { status?: string; payment_status?: string; paymentStatus?: string;
+        payment?: { status?: string }; payments?: Array<{ status?: string }> };
+      const res = await apiFetch<PaymentOrder & { order?: PaymentOrder; data?: PaymentOrder }>(
+        `/api/orders/${encodeURIComponent(orderId)}`,
+      );
+      if (!mountedRef.current || pendingOrderRef.current?.orderId !== orderId) return;
+      const order = res?.order ?? res?.data ?? res;
+      const paymentStatus = String(order?.payment_status ?? order?.paymentStatus ?? '').toLowerCase();
+      const status = String(order?.status ?? '').toLowerCase();
+      const attempt = String(order?.payment?.status ?? order?.payments?.[0]?.status ?? '').toLowerCase();
+      if (['paid', 'completed'].includes(paymentStatus)) {
+        finishPendingPayment(orderId, true);
+      } else if (paymentStatus === 'refunded' || ['cancelled', 'canceled', 'expired', 'failed', 'rejected', 'refunded'].includes(status)) {
+        finishPendingPayment(orderId, false, 'Đơn hàng đã đóng.');
+      } else if (['expired', 'cancelled', 'failed', 'refunded'].includes(attempt)) {
+        setQrInvalidated(true);
+        setCheckoutError('Mã QR PayOS đã hết hạn hoặc bị hủy. Vui lòng bấm "Tạo lại QR" hoặc "Hủy đơn".');
       }
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status === 404) {
+        finishPendingPayment(orderId, false, 'Đơn hàng không còn tồn tại hoặc không thuộc phiên hiện tại.');
+      }
+      // Network failures retain the accepted order for retry/reconciliation.
+    }
+  }, [finishPendingPayment]);
+
+  useEffect(() => {
+    if (!pendingPayOSOrder?.orderId) return;
+    const orderId = pendingPayOSOrder.orderId;
+    let polling = false;
+    let stopped = false;
+    const poll = async () => {
+      if (stopped || polling) return;
+      polling = true;
+      try { await reconcilePendingPayment(orderId); }
+      finally { polling = false; }
     };
-    const intervalId = setInterval(() => {
-      void pollOrderPayment();
-    }, 3000);
+    void poll();
+    const intervalId = setInterval(() => { void poll(); }, 3000);
     const handleVisibilityOrFocus = () => {
-      if (document.visibilityState === 'visible') {
-        void pollOrderPayment();
-      }
+      if (document.visibilityState === 'visible') void poll();
     };
     window.addEventListener('focus', handleVisibilityOrFocus);
     document.addEventListener('visibilitychange', handleVisibilityOrFocus);
     return () => {
-      cancelled = true;
+      stopped = true;
       clearInterval(intervalId);
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
-  }, [payOSModalOpen, pendingPayOSOrder?.orderId, queryClient]);
+  }, [pendingPayOSOrder?.orderId, reconcilePendingPayment]);
 
   useEffect(() => {
     return () => {
@@ -421,7 +437,20 @@ export default function AdminPOSPage() {
   /* ── Checkout Handler ─────────────────────────────────────────────── */
   const handleCompleteOrder = useCallback(
     async (cart: POSNewCartItem[], total: number, tableId?: string) => {
-      if (isCompletingRef.current) return false;
+      if (isCompletingRef.current || paymentActionRef.current) return false;
+
+      // An accepted order must be resolved before another checkout can be created.
+      if (pendingOrderRef.current) {
+        setCheckoutError(
+          `Đơn hàng #${pendingOrderRef.current.orderId.slice(0, 8)} đang chờ thanh toán PayOS. Vui lòng thanh toán hoặc hủy đơn hiện tại trước khi tạo đơn mới.`,
+        );
+        return false;
+      }
+
+      if (!beginCheckout()) {
+        setCheckoutError('Đơn hàng đang được xử lý hoặc chờ thanh toán. Vui lòng đợi đối soát trước khi tạo đơn mới.');
+        return false;
+      }
       isCompletingRef.current = true;
 
       setIsCompletingUI(true);
@@ -429,7 +458,6 @@ export default function AdminPOSPage() {
       setCheckoutSuccess(false);
       setPaymentUrl(null);
       setPaymentQrPayload(null);
-      setPendingPayOSOrder(null);
       setCodCollectedOrderId(null);
 
       // Use tableId from POS component if provided, else fall back to state
@@ -438,26 +466,40 @@ export default function AdminPOSPage() {
       try {
         const effectiveOrderType = orderType;
         if (effectiveOrderType === 'delivery') {
+          const errors: { address?: string; name?: string; phone?: string } = {};
+          let first: 'address' | 'name' | 'phone' | null = null;
           if (!deliveryAddress.trim()) {
-            setCheckoutError('Vui lòng nhập địa chỉ giao hàng trước khi tạo đơn.');
-            return false;
+            errors.address = 'Vui lòng nhập địa chỉ giao hàng.';
+            first = 'address';
           }
           const candidateDeliveryName = (customer?.name || deliveryRecipientName).trim();
           if (!isValidPosDeliveryName(candidateDeliveryName)) {
-            setCheckoutError('Vui lòng nhập tên người nhận hợp lệ (tối thiểu 2 ký tự) trước khi tạo đơn giao hàng.');
-            return false;
+            errors.name = 'Vui lòng nhập tên người nhận hợp lệ (tối thiểu 2 ký tự).';
+            first = first ?? 'name';
           }
           const candidateDeliveryPhone = (customer?.phone || deliveryRecipientPhone).trim();
           if (!isValidPosDeliveryPhone(candidateDeliveryPhone)) {
-            setCheckoutError('Vui lòng nhập số điện thoại người nhận hợp lệ trước khi tạo đơn giao hàng.');
+            errors.phone = 'Vui lòng nhập số điện thoại người nhận hợp lệ.';
+            first = first ?? 'phone';
+          }
+          if (Object.keys(errors).length > 0) {
+            setDeliveryErrors(errors);
+            setFirstInvalidField(first);
+            setInvalidFocusSeq((seq) => seq + 1);
+            setCheckoutError('Vui lòng kiểm tra lại các trường thông tin giao hàng.');
             return false;
           }
+          setDeliveryErrors({});
+          setFirstInvalidField(null);
+        } else {
+          setDeliveryErrors({});
+          setFirstInvalidField(null);
         }
         if (effectiveOrderType === 'dine_in' && !resolvedTableId) {
           setCheckoutError('Vui lòng chọn bàn phục vụ trước khi tạo đơn.');
           return false;
         }
-        const effectiveMethod: PaymentMethod = paymentMethod;
+        const effectiveMethod: PaymentMethod = effectiveOrderType === 'delivery' ? 'payos' : paymentMethod;
         const totalQty = cart.reduce((sum, ci) => sum + ci.quantity, 0);
         const computedShippingFee = effectiveOrderType === 'delivery' && totalQty > 0 && totalQty < 2 ? 15_000 : 0;
         const subtotal = cart.reduce((acc, ci) => acc + ci.price * ci.quantity, 0);
@@ -502,7 +544,7 @@ export default function AdminPOSPage() {
         const resolvedCustomerPhone =
           customer?.phone?.trim() ||
           (effectiveOrderType === 'delivery' ? deliveryRecipientPhone.trim() : '');
-        const result = await checkoutMutation.mutateAsync({
+        const orderPayload = {
           items: cart.map((ci) => ({
             id: ci.id,
             name: ci.name,
@@ -532,9 +574,24 @@ export default function AdminPOSPage() {
             : {}),
           ...(appliedCashback > 0 ? { use_cashback: true, cashback_amount: appliedCashback } : {}),
           ...(effectiveOrderType === 'dine_in' && resolvedTableId ? { table_id: resolvedTableId } : {}),
-        });
+        };
+        const idempotencyKey = await draftKey(orderPayload);
+        if (!mountedRef.current) return false;
+        const result = await checkoutMutation.mutateAsync({ ...orderPayload, idempotency_key: idempotencyKey });
+        const acceptedId = result.order_id || result.order?.id;
+        if (!mountedRef.current) {
+          // Persist only to the originating operator's recovery scope after a session change.
+          if (result.success && acceptedId) {
+            const acceptedTotal = Math.round(result.order?.total ?? result.order?.totalAmount ?? payableTotal);
+            const status = String(result.order?.payment_status ?? result.data?.payment_status ?? '').toLowerCase();
+            if (effectiveMethod === 'payos' && acceptedTotal > 0 && !['paid', 'completed'].includes(status)) {
+              setPendingPayOSOrder({ orderId: acceptedId, total: acceptedTotal });
+            } else clearDraft();
+          }
+          return Boolean(result.success && acceptedId);
+        }
 
-        if (result.success) {
+        if (result.success && acceptedId) {
           let resolvedUrl = result.payment_url || result.checkout_url;
           let resolvedQrCode: string | null = null;
           const createdOrderId = result.order_id || result.order?.id;
@@ -575,14 +632,26 @@ export default function AdminPOSPage() {
             paymentStatus: settledNow ? 'paid' : 'pending',
             isProForma: false,
           };
+          if (createdOrderId) clearDraft();
           setLastCompletedReceipt(receiptSnapshot);
           setCashTendered('');
 
-          if (effectiveMethod === 'payos' && serverTotal > 0) {
+          if (effectiveMethod === 'payos' && !settledNow) {
             if (!createdOrderId) {
               setCheckoutError(t('adminPOS.createOrderError'));
               return false;
             }
+            const pending = { orderId: createdOrderId, total: serverTotal };
+            pendingOrderRef.current = pending;
+            setPendingPayOSOrder(pending);
+            setCartResetKey((key) => key + 1);
+            setCustomer(null);
+            setUseCashback(false);
+            setSelectedTableId(undefined);
+            setOrderType('takeaway');
+            setDeliveryAddress('');
+            setDeliveryRecipientName('');
+            setDeliveryRecipientPhone('');
             if (!resolvedUrl) {
               try {
                 const payRes = await payOSMutation.mutateAsync({
@@ -595,34 +664,30 @@ export default function AdminPOSPage() {
                 resolvedUrl = payRes.payment_url || payRes.checkout_url || payRes.checkoutUrl || payRes.data?.checkoutUrl || payRes.data?.payment_url;
                 resolvedQrCode = payRes.qrCode || payRes.qr_code || payRes.qrCodeUrl || payRes.data?.qrCode || payRes.data?.qrCodeUrl || null;
               } catch (payErr) {
-                setPendingPayOSOrder({ orderId: createdOrderId, total: serverTotal });
+                if (!mountedRef.current || pendingOrderRef.current?.orderId !== createdOrderId) return true;
+                if (payErr instanceof ApiClientError && payErr.code === 'ORDER_ALREADY_PAID') {
+                  finishPendingPayment(createdOrderId, true);
+                  return true;
+                }
                 setCheckoutError(
                   payErr instanceof Error
                     ? payErr.message
                     : 'Không thể tạo mã QR PayOS. Vui lòng thử tạo lại hoặc hủy đơn.'
                 );
-                return false;
+                return true;
               }
             }
+            if (!mountedRef.current || pendingOrderRef.current?.orderId !== createdOrderId) return true;
             const safeUrl = sanitizePaymentUrl(resolvedUrl);
             if (!safeUrl) {
-              setPendingPayOSOrder({ orderId: createdOrderId, total: serverTotal });
               setCheckoutError('Không nhận được liên kết thanh toán PayOS hợp lệ. Vui lòng thử lại.');
-              return false;
+              return true;
             }
-            setPendingPayOSOrder({ orderId: createdOrderId, total: serverTotal });
             setPaymentQrPayload(resolvedQrCode);
             setPaymentUrl(safeUrl);
             setQrMode(resolvedQrCode ? 'vietqr' : 'web');
             setQrInvalidated(false);
             setPayOSModalOpen(true);
-            setCustomer(null);
-            setUseCashback(false);
-            setSelectedTableId(undefined);
-            setOrderType('takeaway');
-            setDeliveryAddress('');
-            setDeliveryRecipientName('');
-            setDeliveryRecipientPhone('');
             if (resolvedTableId) {
               void queryClient.invalidateQueries({ queryKey: ['pos-tables'] });
             }
@@ -673,16 +738,18 @@ export default function AdminPOSPage() {
           return false;
         }
       } catch (err) {
+        if (!mountedRef.current) return false;
         setCheckoutError(
           err instanceof Error ? err.message : t('adminPOS.createOrderError'),
         );
         return false;
       } finally {
+        endCheckout();
         isCompletingRef.current = false;
-        setIsCompletingUI(false);
+        if (mountedRef.current) setIsCompletingUI(false);
       }
     },
-    [paymentMethod, orderType, deliveryAddress, deliveryRecipientName, deliveryRecipientPhone, cashTendered, activeShift, refetchShifts, checkoutMutation.mutateAsync, payOSMutation.mutateAsync, customer, useCashback, selectedTableId, tables, user?.name, user?.email, canCollectCod, queryClient, t, navigate],
+    [paymentMethod, orderType, deliveryAddress, deliveryRecipientName, deliveryRecipientPhone, cashTendered, activeShift, refetchShifts, checkoutMutation.mutateAsync, payOSMutation.mutateAsync, customer, useCashback, selectedTableId, tables, user?.name, user?.email, canCollectCod, queryClient, t, draftKey, clearDraft, beginCheckout, endCheckout, setPendingPayOSOrder, finishPendingPayment],
   );
 
   const handlePrintReceipt = useCallback(
@@ -693,6 +760,16 @@ export default function AdminPOSPage() {
           ? tables.find((tbl) => tbl.id === selectedTableId)
           : undefined;
         const effectiveType = selectedTableId ? 'dine_in' : orderType;
+        const totalItemQuantity = cartSnapshot.items.reduce((sum, ci) => sum + ci.quantity, 0);
+        const shippingFee = effectiveType === 'delivery' && totalItemQuantity > 0 && totalItemQuantity < 2 ? 15_000 : 0;
+        const subtotalWithShipping = Math.max(0, Math.round(cartSnapshot.total) + shippingFee);
+        const effectiveMethod = effectiveType === 'delivery' ? 'payos' : paymentMethod;
+        const rawCashbackDeduction = useCashback && customer && customer.cashback_balance > 0
+          ? Math.min(Math.floor(customer.cashback_balance), subtotalWithShipping)
+          : 0;
+        const cashbackDeduction = effectiveMethod === 'payos' && rawCashbackDeduction > 0 && subtotalWithShipping - rawCashbackDeduction > 0 && subtotalWithShipping - rawCashbackDeduction < 1000
+          ? Math.max(0, subtotalWithShipping - 1000)
+          : rawCashbackDeduction;
         const proFormaName =
           customer?.name?.trim() ||
           (effectiveType === 'delivery'
@@ -719,8 +796,10 @@ export default function AdminPOSPage() {
             price: ci.price,
           })),
           subtotal: cartSnapshot.subtotal,
-          total: cartSnapshot.total,
-          paymentMethod,
+          shippingFee,
+          cashbackUsed: cashbackDeduction,
+          total: Math.max(0, subtotalWithShipping - cashbackDeduction),
+          paymentMethod: effectiveMethod,
           paymentStatus: 'pending',
           isProForma: true,
         };
@@ -740,7 +819,7 @@ export default function AdminPOSPage() {
       setCheckoutError(null);
       setActivePrintReceipt({ ...receiptToPrint });
     },
-    [selectedTableId, tables, customer, orderType, deliveryAddress, deliveryRecipientName, deliveryRecipientPhone, user?.name, user?.email, paymentMethod, lastCompletedReceipt, t],
+    [selectedTableId, tables, customer, useCashback, orderType, deliveryAddress, deliveryRecipientName, deliveryRecipientPhone, user?.name, user?.email, paymentMethod, lastCompletedReceipt, t],
   );
 
   useEffect(() => {
@@ -753,18 +832,21 @@ export default function AdminPOSPage() {
   }, [activePrintReceipt]);
 
   const handleRetryPayOSLink = useCallback(async () => {
-    if (!pendingPayOSOrder || isRetryingPayOS) return;
+    const pending = pendingOrderRef.current;
+    if (!pending || paymentActionRef.current || isCompletingRef.current) return;
+    paymentActionRef.current = true;
     setIsRetryingPayOS(true);
     setCheckoutError(null);
+    const isCurrent = () => mountedRef.current && pendingOrderRef.current?.orderId === pending.orderId;
     try {
       const payRes = await payOSMutation.mutateAsync({
-        order_id: pendingPayOSOrder.orderId,
-        total: pendingPayOSOrder.total,
+        order_id: pending.orderId,
+        total: pending.total,
         cancel_url: window.location.href,
         return_url: window.location.href,
-        description: `POS #${pendingPayOSOrder.orderId.slice(0, 8)}`,
-        regenerate: true,
-      } as Parameters<typeof payOSMutation.mutateAsync>[0]);
+        description: `POS #${pending.orderId.slice(0, 8)}`,
+      });
+      if (!isCurrent()) return;
       const resolvedUrl = payRes.payment_url || payRes.checkout_url || payRes.checkoutUrl || payRes.data?.checkoutUrl || payRes.data?.payment_url;
       const resolvedQrCode = payRes.qrCode || payRes.qr_code || payRes.qrCodeUrl || payRes.data?.qrCode || payRes.data?.qrCodeUrl || null;
       const safeUrl = sanitizePaymentUrl(resolvedUrl);
@@ -777,64 +859,56 @@ export default function AdminPOSPage() {
       setQrMode(resolvedQrCode ? 'vietqr' : 'web');
       setQrInvalidated(false);
       setPayOSModalOpen(true);
-      setCustomer(null);
-      setUseCashback(false);
-      setSelectedTableId(undefined);
-      setOrderType('takeaway');
-      setDeliveryAddress('');
-      setDeliveryRecipientName('');
-      setDeliveryRecipientPhone('');
-      void queryClient.invalidateQueries({ queryKey: ['pos-tables'] });
-      setCartResetKey((k) => k + 1);
     } catch (err) {
+      if (!isCurrent()) return;
       if (err instanceof ApiClientError && err.code === 'ORDER_ALREADY_PAID') {
-        setPayOSModalOpen(false);
-        setPaymentUrl(null);
-        setPaymentQrPayload(null);
-        setQrInvalidated(false);
-        setPendingPayOSOrder(null);
-        setCheckoutError(null);
-        setCheckoutSuccess(true);
-        void queryClient.invalidateQueries({ queryKey: ['pos-tables'] });
-        if (successTimerRef.current) clearTimeout(successTimerRef.current);
-        successTimerRef.current = setTimeout(() => {
-          setCheckoutSuccess(false);
-          successTimerRef.current = null;
-        }, 5000);
+        finishPendingPayment(pending.orderId, true);
         return;
       }
-      if (err instanceof ApiClientError && err.status === 409) {
-        setQrInvalidated(true);
-        setCheckoutError('Phiên thanh toán PayOS đã đóng hoặc cần đối soát. Vui lòng thử tạo lại QR hoặc hủy đơn.');
+      if (err instanceof ApiClientError && err.status === 404) {
+        finishPendingPayment(pending.orderId, false, 'Đơn hàng không còn tồn tại hoặc không thuộc phiên hiện tại.');
         return;
       }
+      setQrInvalidated(true);
       setCheckoutError(err instanceof Error ? err.message : 'Thử tạo lại mã QR PayOS thất bại.');
+      if (err instanceof ApiClientError && err.status === 409) {
+        await reconcilePendingPayment(pending.orderId);
+      }
     } finally {
-      setIsRetryingPayOS(false);
+      paymentActionRef.current = false;
+      if (mountedRef.current) setIsRetryingPayOS(false);
     }
-  }, [pendingPayOSOrder, isRetryingPayOS, payOSMutation, queryClient]);
+  }, [payOSMutation.mutateAsync, finishPendingPayment, reconcilePendingPayment]);
 
   const handleCancelPendingOrder = useCallback(async () => {
-    if (!pendingPayOSOrder || isCancellingOrder) return;
+    const pending = pendingOrderRef.current;
+    if (!pending || paymentActionRef.current || isCompletingRef.current) return;
+    paymentActionRef.current = true;
     setIsCancellingOrder(true);
     try {
-      await apiFetch(`/api/orders/${encodeURIComponent(pendingPayOSOrder.orderId)}/status`, {
+      const response = await apiFetch<{ success?: boolean; error?: string }>(`/api/orders/${encodeURIComponent(pending.orderId)}/status`, {
         method: 'PATCH',
         body: JSON.stringify({ status: 'cancelled' }),
       });
-      setPayOSModalOpen(false);
-      setPaymentUrl(null);
-      setPaymentQrPayload(null);
-      setQrInvalidated(false);
-      setPendingPayOSOrder(null);
-      setCheckoutError(null);
-      void queryClient.invalidateQueries({ queryKey: ['pos-tables'] });
+      if (response?.success !== true) throw new Error(response?.error || 'Máy chủ chưa xác nhận hủy đơn.');
+      finishPendingPayment(pending.orderId, false);
     } catch (err) {
+      if (!mountedRef.current || pendingOrderRef.current?.orderId !== pending.orderId) return;
+      if (err instanceof ApiClientError && err.code === 'ORDER_ALREADY_PAID') {
+        finishPendingPayment(pending.orderId, true);
+        return;
+      }
+      if (err instanceof ApiClientError && err.status === 404) {
+        finishPendingPayment(pending.orderId, false, 'Đơn hàng không còn tồn tại hoặc không thuộc phiên hiện tại.');
+        return;
+      }
       setCheckoutError(err instanceof Error ? err.message : 'Không thể hủy đơn hàng.');
+      if (err instanceof ApiClientError && [400, 409].includes(err.status)) await reconcilePendingPayment(pending.orderId);
     } finally {
-      setIsCancellingOrder(false);
+      paymentActionRef.current = false;
+      if (mountedRef.current) setIsCancellingOrder(false);
     }
-  }, [pendingPayOSOrder, isCancellingOrder, queryClient]);
+  }, [finishPendingPayment, reconcilePendingPayment]);
 
   /* ── Render ───────────────────────────────────────────────────────── */
   return (
@@ -856,16 +930,34 @@ export default function AdminPOSPage() {
         orderType={orderType}
         onOrderTypeChange={(nextType) => {
           setOrderType(nextType);
+          setDeliveryErrors({});
+          setFirstInvalidField(null);
           if (nextType !== 'dine_in') {
             setSelectedTableId(undefined);
           }
+          // Delivery uses the same payment method in the UI and submitted payload.
+          if (nextType === 'delivery') {
+            setPaymentMethod('payos');
+          }
         }}
         deliveryAddress={deliveryAddress}
-        onDeliveryAddressChange={setDeliveryAddress}
+        onDeliveryAddressChange={(value) => {
+          setDeliveryAddress(value);
+          setDeliveryErrors((errors) => ({ ...errors, address: undefined }));
+          setFirstInvalidField(null);
+        }}
         deliveryRecipientName={deliveryRecipientName}
-        onDeliveryRecipientNameChange={setDeliveryRecipientName}
+        onDeliveryRecipientNameChange={(value) => {
+          setDeliveryRecipientName(value);
+          setDeliveryErrors((errors) => ({ ...errors, name: undefined }));
+          setFirstInvalidField(null);
+        }}
         deliveryRecipientPhone={deliveryRecipientPhone}
-        onDeliveryRecipientPhoneChange={setDeliveryRecipientPhone}
+        onDeliveryRecipientPhoneChange={(value) => {
+          setDeliveryRecipientPhone(value);
+          setDeliveryErrors((errors) => ({ ...errors, phone: undefined }));
+          setFirstInvalidField(null);
+        }}
         cashTendered={cashTendered}
         onCashTenderedChange={setCashTendered}
         taxRate={0}
@@ -902,6 +994,9 @@ export default function AdminPOSPage() {
         }}
         cartResetKey={cartResetKey}
         isCompleting={isCompleting}
+        deliveryErrors={deliveryErrors}
+        firstInvalidField={firstInvalidField}
+        invalidFocusSeq={invalidFocusSeq}
       />
 
       <div className="print:hidden no-print">
@@ -1041,7 +1136,7 @@ export default function AdminPOSPage() {
           </button>
           <button
             type="button"
-            disabled={isCancellingOrder}
+            disabled={isRetryingPayOS || isCancellingOrder || isCompleting}
             onClick={() => void handleCancelPendingOrder()}
             className="px-2.5 py-1 rounded-full bg-red-500/25 text-red-200 font-semibold cursor-pointer hover:bg-red-500/40 disabled:opacity-50"
           >
@@ -1066,7 +1161,7 @@ export default function AdminPOSPage() {
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                disabled={isRetryingPayOS}
+                disabled={isRetryingPayOS || isCancellingOrder || isCompleting}
                 onClick={() => void handleRetryPayOSLink()}
                 className="px-2.5 py-1 rounded bg-white/20 hover:bg-white/30 text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
@@ -1074,7 +1169,7 @@ export default function AdminPOSPage() {
               </button>
               <button
                 type="button"
-                disabled={isCancellingOrder}
+                disabled={isRetryingPayOS || isCancellingOrder || isCompleting}
                 onClick={() => void handleCancelPendingOrder()}
                 className="px-2.5 py-1 rounded bg-black/25 hover:bg-black/40 text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
@@ -1212,7 +1307,7 @@ export default function AdminPOSPage() {
               <div className="flex items-center gap-2 mt-1">
                 <button
                   type="button"
-                  disabled={isRetryingPayOS}
+                  disabled={isRetryingPayOS || isCancellingOrder || isCompleting}
                   onClick={() => void handleRetryPayOSLink()}
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-xs font-semibold text-white cursor-pointer disabled:opacity-50"
                 >
@@ -1221,7 +1316,7 @@ export default function AdminPOSPage() {
                 </button>
                 <button
                   type="button"
-                  disabled={isCancellingOrder}
+                  disabled={isRetryingPayOS || isCancellingOrder || isCompleting}
                   onClick={() => void handleCancelPendingOrder()}
                   className="px-3 py-1.5 rounded-full bg-red-500/20 hover:bg-red-500/35 text-xs font-semibold text-red-200 cursor-pointer disabled:opacity-50"
                 >

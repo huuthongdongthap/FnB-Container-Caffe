@@ -228,7 +228,7 @@ describe('Inventory / Recipe Contract', () => {
           all: async () => {
             if (sql.includes('FROM inventory_transactions')) return { results: [] };
             if (sql.includes("FROM stock_movements WHERE reference_id = ? AND type = 'out'")) return { results: [] };
-            if (sql.includes("FROM stock_movements") && sql.includes("type = 'consumption'")) {
+            if (sql.includes("FROM stock_movements") && (sql.includes("type = 'consumption'") || sql.includes("'consumption'"))) {
               return { results: [{ id: 'sm_1', ingredient_id: 'ing_coffee', quantity: -20 }] };
             }
             return { results: [] };

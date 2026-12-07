@@ -4,11 +4,27 @@ import type { JwtPayload } from '../types/api';
 import { generateJWT } from './jwt';
 
 export const STAFF_SESSION_MAX_AGE_SECONDS = 28_800;
-// The domain's UI role list has four entries; operational sessions support all staff/kitchen/delivery aliases.
-export const STAFF_SESSION_ROLES = ['owner', 'admin', 'manager', 'supervisor', 'staff', 'waiter', 'cashier', 'kitchen', 'barista', 'chef', 'bep', 'shipper', 'rider'];
-export const isStaffRole = (role: unknown): role is string => typeof role === 'string' && STAFF_SESSION_ROLES.includes(role);
-export const isStaffIdentity = (claims: Partial<StaffSession>) =>
-  (claims.role !== 'customer' && claims.role !== 'vendor') || Boolean(claims.sessionType);
+// The domain's UI role list has four entries; operational sessions support all nine.
+export const STAFF_SESSION_ROLES = [
+  'owner',
+  'admin',
+  'manager',
+  'supervisor',
+  'warehouse',
+  'staff',
+  'waiter',
+  'cashier',
+  'kitchen',
+  'barista',
+  'chef',
+  'shipper',
+];
+const normalizeStaffRole = (role: unknown): string => (typeof role === 'string' ? role.trim().toLowerCase() : '');
+export const isStaffRole = (role: unknown): role is string => {
+  const normalized = normalizeStaffRole(role);
+  return normalized.length > 0 && STAFF_SESSION_ROLES.includes(normalized);
+};
+export const isStaffIdentity = (claims: Partial<StaffSession>) => normalizeStaffRole(claims.role) !== 'customer' || Boolean(claims.sessionType);
 
 export interface StaffAccount {
   id: string; name: string; phone: string | null; role: string;
@@ -72,10 +88,12 @@ export function evaluateStaffSession(
   if (!isAccountActive(account)) return { valid: false, code: 'STAFF_ACCOUNT_INACTIVE' };
   const claimTenantRaw = (claims.tenantId ? String(claims.tenantId).trim() : '') || 'default';
   const accountTenantRaw = staffTenant(account);
-  const isHqRole = account.role === 'owner' || account.role === 'admin';
+  const normalizedAccountRole = normalizeStaffRole(account.role);
+  const normalizedClaimRole = normalizeStaffRole(claims.role);
+  const isHqRole = normalizedAccountRole === 'owner' || normalizedAccountRole === 'admin';
   const claimTenant = isHqRole && (claimTenantRaw.toLowerCase() === 'hq' || claimTenantRaw === '*') ? '*' : claimTenantRaw;
   const accountTenant = isHqRole && (accountTenantRaw.toLowerCase() === 'hq' || accountTenantRaw === '*') ? '*' : accountTenantRaw;
-  if (!isStaffRole(account.role) || claims.id !== account.id || claims.role !== account.role
+  if (!isStaffRole(account.role) || claims.id !== account.id || normalizedClaimRole !== normalizedAccountRole
     || claimTenant !== accountTenant || !Number.isSafeInteger(claims.authVersion)
     || claims.authVersion !== account.auth_version || !Number.isSafeInteger(claims.authTime)
     || claims.authTime! > now || claims.authTime! < 0
@@ -93,11 +111,11 @@ export async function validateStaffSession(db: D1Database, claims: Partial<Staff
   const result = evaluateStaffSession(claims, account);
   if (!result.valid) throw new StaffSessionError(result.code);
   if (claims.sessionType === 'staff-mobile') {
-    let device;
+    let device: { staff_id: string; is_active?: number | null } | null = null;
     try {
-      device = await db.prepare('SELECT id, staff_id FROM staff_devices WHERE id = ?').bind(claims.deviceId).first<{ staff_id: string }>();
+      device = await db.prepare('SELECT * FROM staff_devices WHERE id = ?').bind(claims.deviceId).first<{ staff_id: string; is_active?: number | null }>();
     } catch { throw new SessionUnavailableError(); }
-    if (!device || device.staff_id !== account.id) throw new StaffSessionError('DEVICE_REVOKED');
+    if (!device || device.is_active === 0 || device.staff_id !== account.id) throw new StaffSessionError('DEVICE_REVOKED');
   }
   return account;
 }
