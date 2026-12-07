@@ -8,51 +8,51 @@ const catalog = JSON.parse(await fs.readFile('public/data/menu-data.json', 'utf8
 const imageMap = MENU_DRINK_IMAGES;
 const cleanName = (value) => value.replace(/\s*\([^)]*\)/g, '').trim();
 const escapeHtml = (value) => value.replace(/[&<>"']/g, (character) => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;',
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', '\'': '&#39;',
 })[character]);
 const categories = catalog.categories.map((category) => ({
-  id: category.id,
-  name: cleanName(category.name),
+    id: category.id,
+    name: cleanName(category.name),
 }));
 const items = [];
 for (const item of catalog.items) {
-  const image = imageMap[item.id];
-  if (!image) {
-    throw new Error(`Missing image mapping: ${item.id}`);
-  }
-  const filePath = `public${image}`;
-  const metadata = await sharp(filePath).metadata();
-  const packshots = resolveMenuDrinkPackshots(item.id, image);
-  if (!packshots && (metadata.width !== 1200 || metadata.height !== 900)) {
-    throw new Error(`Invalid dimensions: ${filePath}`);
-  }
-  const brandImages = [];
-  for (const packshot of packshots ?? []) {
-    const details = await sharp(`public${packshot.src}`).metadata();
-    if (details.format !== 'webp' || !details.width || !details.height) {
-      throw new Error(`Invalid packshot: ${packshot.src}`);
+    const image = imageMap[item.id];
+    if (!image) {
+        throw new Error(`Missing image mapping: ${item.id}`);
     }
-    brandImages.push({ ...packshot, width: details.width, height: details.height });
-  }
-  const stats = await fs.stat(filePath);
-  items.push({id: item.id, name: cleanName(item.name), category: item.category, image, bytes: stats.size,
-    ...(packshots ? {packshots: brandImages, source: 'official-brand-packshot'} : {source: 'ai-illustration'})});
+    const filePath = `public${image}`;
+    const metadata = await sharp(filePath).metadata();
+    const packshots = resolveMenuDrinkPackshots(item.id, image);
+    if (!packshots && (metadata.width !== 1200 || metadata.height !== 900)) {
+        throw new Error(`Invalid dimensions: ${filePath}`);
+    }
+    const brandImages = [];
+    for (const packshot of packshots ?? []) {
+        const details = await sharp(`public${packshot.src}`).metadata();
+        if (details.format !== 'webp' || !details.width || !details.height) {
+            throw new Error(`Invalid packshot: ${packshot.src}`);
+        }
+        brandImages.push({ ...packshot, width: details.width, height: details.height });
+    }
+    const stats = await fs.stat(filePath);
+    items.push({id: item.id, name: cleanName(item.name), category: item.category, image, bytes: stats.size,
+        ...(packshots ? {packshots: brandImages, source: 'official-brand-packshot'} : {source: 'ai-illustration'})});
 }
 if (items.length !== 49 || new Set(items.map((item) => item.image)).size !== 49) {
-  throw new Error('Expected 49 distinct menu photographs');
+    throw new Error('Expected 49 distinct menu photographs');
 }
 await fs.writeFile(`${assetDirectory}/collection.json`, JSON.stringify({categories, items}, null, 2));
 const buttons = categories.map((category) => `<button type="button" data-category="${category.id}" aria-pressed="false">${escapeHtml(category.name)}</button>`).join('\n');
 const cards = items.map((item) => {
-  const category = categories.find((entry) => entry.id === item.category);
-  const image = item.image.split('/').at(-1);
-  const photo = item.packshots
-    ? `<div class="photo packshots">${item.packshots.map((packshot) => `<a href="${packshot.src.split('/').at(-1)}" target="_blank" rel="noopener"><img src="${packshot.src.split('/').at(-1)}" alt="${escapeHtml(packshot.alt)}" width="${packshot.width}" height="${packshot.height}" loading="lazy"></a>`).join('')}</div>`
-    : `<a class="photo" href="${image}" target="_blank" rel="noopener"><img src="${image}" alt="${escapeHtml(item.name)} — ảnh minh họa" width="1200" height="900" loading="lazy"></a>`;
-  const download = item.packshots
-    ? item.packshots.map((packshot) => `<a href="${packshot.src.split('/').at(-1)}" download>Tải ${escapeHtml(packshot.alt.split(' — ')[0])}</a>`).join(' · ')
-    : `<a href="${image}" download>Tải ảnh WebP</a>`;
-  return `<article data-category="${item.category}" data-name="${escapeHtml(item.name)}">
+    const category = categories.find((entry) => entry.id === item.category);
+    const image = item.image.split('/').at(-1);
+    const photo = item.packshots
+        ? `<div class="photo packshots">${item.packshots.map((packshot) => `<a href="${packshot.src.split('/').at(-1)}" target="_blank" rel="noopener"><img src="${packshot.src.split('/').at(-1)}" alt="${escapeHtml(packshot.alt)}" width="${packshot.width}" height="${packshot.height}" loading="lazy"></a>`).join('')}</div>`
+        : `<a class="photo" href="${image}" target="_blank" rel="noopener"><img src="${image}" alt="${escapeHtml(item.name)} — ảnh minh họa" width="1200" height="900" loading="lazy"></a>`;
+    const download = item.packshots
+        ? item.packshots.map((packshot) => `<a href="${packshot.src.split('/').at(-1)}" download>Tải ${escapeHtml(packshot.alt.split(' — ')[0])}</a>`).join(' · ')
+        : `<a href="${image}" download>Tải ảnh WebP</a>`;
+    return `<article data-category="${item.category}" data-name="${escapeHtml(item.name)}">
     ${photo}
     <div class="details"><span class="category">${escapeHtml(category.name)}</span><h2>${escapeHtml(item.name)}</h2>${download}</div>
   </article>`;
@@ -80,15 +80,15 @@ input.addEventListener('input',filter);
 </script></body></html>`;
 await fs.writeFile(`${assetDirectory}/preview.html`, html);
 for (let start = 0; start < items.length; start += 16) {
-  const group = items.slice(start, start + 16);
-  const tiles = [];
-  for (const [index, item] of group.entries()) {
-    const caption = Buffer.from(`<svg width="360" height="32"><rect width="360" height="32" fill="#10201b"/><text x="10" y="21" font-size="13" fill="white" font-family="sans-serif">${escapeHtml(item.name)}</text></svg>`);
-    const input = await sharp(`public${item.image}`).resize(360, 270, {fit:'contain', background: item.packshots ? '#efe9dc' : '#10201b'}).extend({bottom:32, background:'#10201b'}).composite([{input:caption, left:0, top:270}]).png().toBuffer();
-    tiles.push({input, left:(index % 4) * 360, top:Math.floor(index / 4) * 302});
-  }
-  await sharp({create:{width:1440, height:Math.ceil(group.length / 4) * 302, channels:3, background:'#10201b'}})
-    .composite(tiles).jpeg({quality:90}).toFile(`${planDirectory}/contact-sheet-${Math.floor(start / 16) + 1}.jpg`);
+    const group = items.slice(start, start + 16);
+    const tiles = [];
+    for (const [index, item] of group.entries()) {
+        const caption = Buffer.from(`<svg width="360" height="32"><rect width="360" height="32" fill="#10201b"/><text x="10" y="21" font-size="13" fill="white" font-family="sans-serif">${escapeHtml(item.name)}</text></svg>`);
+        const input = await sharp(`public${item.image}`).resize(360, 270, {fit:'contain', background: item.packshots ? '#efe9dc' : '#10201b'}).extend({bottom:32, background:'#10201b'}).composite([{input:caption, left:0, top:270}]).png().toBuffer();
+        tiles.push({input, left:(index % 4) * 360, top:Math.floor(index / 4) * 302});
+    }
+    await sharp({create:{width:1440, height:Math.ceil(group.length / 4) * 302, channels:3, background:'#10201b'}})
+        .composite(tiles).jpeg({quality:90}).toFile(`${planDirectory}/contact-sheet-${Math.floor(start / 16) + 1}.jpg`);
 }
 await fs.writeFile(`${planDirectory}/asset-checks.json`, JSON.stringify({count:items.length, distinct:49, totalBytes:items.reduce((total,item)=>total+item.bytes,0), items}, null, 2));
 console.log(`Built full preview: ${items.length} distinct menu images; official brand packshots retain their original proportions`);
