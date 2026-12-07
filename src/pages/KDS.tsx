@@ -78,7 +78,7 @@ export default function KDSPage() {
   const [shiftBusy, setShiftBusy] = useState(false);
   const [shiftMsg, setShiftMsg] = useState<string | null>(null);
   const [activeShiftId, setActiveShiftId] = useState<string | null>(null);
-  const [dismissedCancelledIds, setDismissedCancelledIds] = useState<Set<string>>(() => new Set());
+  const [dismissedCancelledIds, _setDismissedCancelledIds] = useState<Set<string>>(() => new Set());
 
   const { data: stationList = [] } = useQuery<KitchenStationDto[]>({
     queryKey: ['kds-kitchen-stations', sessionVersion, user?.tenantId ?? 'default'],

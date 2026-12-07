@@ -1,4 +1,5 @@
 import type { Hono } from 'hono';
+import { z } from 'zod';
 import type { Env } from '../../types/env';
 import { sendEmail } from '../../lib/email';
 import { sendSMS } from '../../lib/speedsms-client';
@@ -12,7 +13,7 @@ import { segmentSQL, type BroadcastCustomer } from './types';
 
 const log = createLogger({ route: 'broadcast' });
 const BROADCAST_ADMIN_ROLES = ['owner', 'manager', 'supervisor', 'admin'];
-const MAX_DELIVERIES_PER_REQUEST = 200;
+const _MAX_DELIVERIES_PER_REQUEST = 200;
 const DELIVERY_BATCH_CONCURRENCY = 10;
 const IDEMPOTENCY_IN_PROGRESS_TTL_SECONDS = 120;
 const IDEMPOTENCY_COMPLETED_TTL_SECONDS = 86_400;
@@ -137,7 +138,9 @@ export function registerSendHandler(router: Hono<{ Bindings: Env }>): void {
       return c.json({ success: false, error: 'Authentication required' }, 401);
     }
 
-    const parsed = broadcastSendSchema.safeParse(raw);
+    const parsed = broadcastSendSchema.extend({
+      idempotency_key: z.string().optional(),
+    }).safeParse(raw);
     if (!parsed.success) {
       return zodErrorResponse(c, parsed.error);
     }

@@ -50,12 +50,12 @@ export async function handleScheduled(
     );
   };
 
-  safeWait(checkOverdueOrders(primaryEnv as unknown as Record<string, unknown>, '*'));
-  safeWait(checkInventoryAlerts(primaryEnv as unknown as Record<string, unknown>, '*'));
-  safeWait(runPaymentReconciliation(primaryEnv as unknown as Record<string, unknown>));
-  safeWait(pruneOldMetrics(primaryDb, 7));
-  safeWait(processErpnextRetryQueue(primaryEnv as unknown as Record<string, unknown>, '*'));
-  safeWait((async () => {
+  safeWait('checkOverdueOrders', checkOverdueOrders(primaryEnv as unknown as Record<string, unknown>, '*'));
+  safeWait('checkInventoryAlerts', checkInventoryAlerts(primaryEnv as unknown as Record<string, unknown>, '*'));
+  safeWait('runPaymentReconciliation', runPaymentReconciliation(primaryEnv as unknown as Record<string, unknown>));
+  safeWait('pruneOldMetrics', pruneOldMetrics(primaryDb, 7));
+  safeWait('processErpnextRetryQueue', processErpnextRetryQueue(primaryEnv as unknown as Record<string, unknown>, '*'));
+  safeWait('syncMauticContactsAndRetention', (async () => {
     try {
       await syncMauticContacts(primaryEnv as unknown as Record<string, unknown>);
     } catch (error: unknown) {

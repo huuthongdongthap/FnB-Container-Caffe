@@ -463,6 +463,7 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
       const ledgerWaste = bomWaste > 0 ? bomWaste : invWaste;
       const wasteCost = ledgerWaste > 0 ? ledgerWaste : logWaste;
       const grossProfit = grossSales - discounts - refunds - cogs - wasteCost;
+      const operatingProfit = grossProfit - cashPayouts;
       const grossMarginPct =
         netRevenue > 0 ? Math.round((grossProfit / netRevenue) * 10000) / 100 : 0;
 

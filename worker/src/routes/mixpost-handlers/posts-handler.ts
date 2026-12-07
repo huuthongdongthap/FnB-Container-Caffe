@@ -232,7 +232,7 @@ export function registerPostsHandler(router: Hono<{ Bindings: MixpostEnv }>): vo
       return c.json({ success: false, error: 'Mixpost not configured' }, 503);
     }
 
-    const accountPolicy = await resolveTenantMixpostAccountPolicy(env, tenantId);
+    await resolveTenantMixpostAccountPolicy(env, tenantId);
 
     try {
       const rawAccounts = await client.listAccounts();

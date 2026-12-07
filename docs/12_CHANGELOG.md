@@ -4,6 +4,14 @@ Tất cả các thay đổi đáng kể của dự án F&B Caffe Container đư�
 
 ## [Unreleased]
 
+### CI lint, inventory compile/runtime repairs — local only (2026-12-07)
+
+- **fix(lint)** — Resolve unused bindings without relaxing the zero-warning gate. Local `npm run --silent lint` passes with zero warnings.
+- **fix(inventory)** — Wire schema-adapter expressions into ingredient fallback queries, explicitly type optional KPI summary, restore response summary aliases and retain tenant-verified filtered rows. Correct non-batch stock-movement INSERT bindings to use the current loop entry (`e`).
+- **fix(cron)** — Supply job names to six scheduled `safeWait` calls.
+- **fix(inventory-compilation)** — Remove duplicate `buildPutStmts`/`putAttempts` blocks and local declarations in `inventory-recipe-policy.ts` and `inventory-crud.ts` that blocked test compilation.
+- **Verification boundary:** Coordinator reports all-project typecheck exit 0 (clean HEAD: exit 2), lint exit 0 with zero warnings, and full tests **6,999 passed / 68 failed** (clean HEAD: 6,920 passed / 147 failed; 79 fewer failures). Remaining inventory-integrity failures (#242, #243, deep-audit scenarios 6–7) were reproduced on clean HEAD and are not regressions from these repairs; the full suite remains failing. Build and readiness-gate results are not established here. Repairs exist only in the current `feat/inventory-integrity-wip` checkout; PR #309's failed run `47745830346` used head `027c1c0f` on `fix/managemenu-redesign-md3-issue212` via a synthetic merge. Local results do not establish PR #309 CI success. No commit, push or deployment performed.
+
 ### POS checkout recovery & migration integrity — local branch (2026-12-06)
 
 - **fix(pos, high)** — Separate accepted orders from payment-link creation. Consume the accepted cart once, persist only tenant/operator-scoped opaque order references and draft hashes, and reuse the order-create `Idempotency-Key` after uncertain network outcomes. Missing WebCrypto blocks submission instead of sending an unprotected order.

@@ -5,7 +5,6 @@ import {
   SuccessResponseSchema,
   ErrorResponseSchema,
   DateTimeSchema,
-  QueryBooleanSchema,
 } from '../common';
 import { IdParamsSchema } from './common';
 

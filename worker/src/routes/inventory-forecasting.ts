@@ -264,7 +264,7 @@ async function queryTenantInventoryItems(
   const unitCol = includeUnit ? ', unit' : '';
   let items: InventoryRow[] = [];
   let hasTenantCol = true;
-  let needsIngredientsFallback = false;
+  let _needsIngredientsFallback = false;
 
   try {
     const res = await db.prepare(`
@@ -287,7 +287,7 @@ async function queryTenantInventoryItems(
     `).bind(tenantId, tenantId).all<InventoryRow>();
     items = (res.results || []).filter((r) => matchesTenantRow(r as unknown as Record<string, unknown>, tenantId));
   } catch {
-    needsIngredientsFallback = true;
+    _needsIngredientsFallback = true;
     try {
       const res = await db.prepare(`
         SELECT id, sku, name, current_stock, min_stock, max_stock${unitCol}, tenant_id

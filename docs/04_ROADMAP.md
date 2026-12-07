@@ -15,6 +15,16 @@ status: stable
 
 ---
 
+## Local CI repair follow-up — 2026-12-07
+
+**Status:** Local implementation complete on `feat/inventory-integrity-wip`; coordinator reports lint exit 0 (zero warnings) and all-project typecheck exit 0 (clean HEAD: exit 2). Full tests remain failing: **6,999 passed / 68 failed**, versus clean HEAD **6,920 passed / 147 failed** (79 fewer failures). Remaining inventory-integrity failures (#242, #243, deep-audit scenarios 6–7) were reproduced on clean HEAD, not introduced by these repairs. Build and readiness-gate results are not established here. No milestone or production-release status change.
+
+- Inventory compile/runtime repair: remove duplicate `buildPutStmts`/`putAttempts` blocks and local declarations that blocked test compilation; preserve schema-aware ingredient fallback expressions, optional typed KPI summary and response aliases, retained tenant-verified rows, and corrected non-batch stock-movement loop bindings. Scheduled `safeWait` calls now include job names.
+- PR #309 branch mismatch: failed run `47745830346` belongs to `fix/managemenu-redesign-md3-issue212` at `027c1c0f` (synthetic merge into `63d38c39`), not the current working branch. Local validation does not update or certify that PR's CI.
+- **Delivery boundary:** No commit, push or deployment performed. Await remaining local verification and an explicit decision about the intended delivery branch.
+
+---
+
 ## POS checkout recovery & migration integrity — 2026-12-06
 
 **Status:** Implemented and locally verified on `feat/inventory-integrity-wip`; repository rerun after D1 CLI hardening: 637 files/6,511 tests; final Worker-specific suite: 336 files/3,730 tests. Final lint/typecheck/migration lint/build all pass. POS/migration independent re-review: zero remaining confirmed findings; D1 CLI review tracked separately. Not deployed.
