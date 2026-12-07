@@ -294,12 +294,13 @@ describe('D1 primary session pinning and guest_token_hash verification', () => {
         headers: {
           Origin: 'https://auraspace.cafe',
           'Access-Control-Request-Method': 'POST',
-          'Access-Control-Request-Headers': 'Content-Type, X-Order-Token, X-Local-ID',
+          'Access-Control-Request-Headers': 'Content-Type, X-Order-Token, X-Local-ID, If-Match',
         },
       }),
       created.env as any,
     );
     expect(preflight.headers.get('Access-Control-Allow-Headers') || '').toContain('X-Order-Token');
+    expect(preflight.headers.get('Access-Control-Allow-Headers') || '').toContain('If-Match');
 
     const syncRes = await app.fetch(
       new Request('https://test.aura/api/orders/sync', {
