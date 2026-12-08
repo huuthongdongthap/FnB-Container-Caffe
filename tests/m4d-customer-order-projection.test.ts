@@ -148,6 +148,17 @@ describe('M4-D: Customer Order Projection (formatCustomerOrder)', () => {
     expect((item1 as any).order_id).toBeUndefined();
   });
 
+  it('keeps separate instructions for identical purchased variants and redacts both on public reads', () => {
+    const purchased = { menuItemId: 'coffee', quantity: 2, price: 25000, modifiers: [{ name: 'Extra', price_delta: 5000 }] };
+    const order = { ...RAW_ORDER_ROW, items: JSON.stringify(['An', 'Bình'].map(notes => ({ ...purchased, notes }))) };
+    const row = { menu_item_id: 'coffee', quantity: 2, subtotal: 50000, modifiers: purchased.modifiers };
+    const rows = [{ ...row, status: 'ready' }, { ...row, status: 'pending' }];
+    expect(formatCustomerOrder(order, rows).items.map(i => [i.notes, i.status, i.unitPriceCents]))
+      .toEqual([['An', 'ready', 25000], ['Bình', 'pending', 25000]]);
+    expect(formatCustomerOrder(order, rows, { includeNotes: false }).items.map(i => i.notes)).toEqual([null, null]);
+    expect(formatCustomerOrder(order, [{ ...row, quantity: 3 }]).items[0].notes).toBeNull();
+  });
+
   it('validates strictly against CustomerOrderResponseSchema', () => {
     const projection = formatCustomerOrder(RAW_ORDER_ROW, RAW_ITEMS_ROWS);
     const parsed = CustomerOrderResponseSchema.safeParse(projection);

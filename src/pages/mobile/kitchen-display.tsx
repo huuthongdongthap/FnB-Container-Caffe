@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { apiFetch } from '@/lib/api-client';
 import { formatTableWithPrefix } from '@/hooks/kds-order';
+import { useShiftAttendance } from '@/hooks/use-shift-attendance';
 import { OVERDUE_THRESHOLD_MIN, WARNING_THRESHOLD_MIN, MAX_METRIC_AGE_SECONDS, parseKdsTimestampMs } from '@/pages/kds-types';
 import { isSameSessionSnapshot, readSessionSnapshot, subscribeSessionChange } from '@/lib/client-session';
 import { KitchenOrder, KitchenStation } from './kitchen-display-types';
@@ -143,7 +144,8 @@ export default function KitchenDisplay() {
   const [showShiftModal, setShowShiftModal] = useState(false);
   const [shiftBusy, setShiftBusy] = useState(false);
   const [shiftStatusMsg, setShiftStatusMsg] = useState<string | null>(null);
-  const [activeShiftId, setActiveShiftId] = useState<string | null>(null);
+  const { activeShiftId, isLoading: attendanceLoading, error: attendanceError, fetchAttendance } = useShiftAttendance(showShiftModal);
+  const clockUnavailable = shiftBusy || attendanceLoading || Boolean(attendanceError);
   const [sessionRole, setSessionRole] = useState<string | undefined>(() => readSessionSnapshot().role);
   const [dismissedCancelledIds, setDismissedCancelledIds] = useState<Set<string>>(() => new Set());
   const pollRef = useRef<ReturnType<typeof setInterval>>(null);
@@ -328,49 +330,37 @@ export default function KitchenDisplay() {
     }
   }, [fetchOrders, t]);
 
-  const openShiftDialog = useCallback(async () => {
+  const openShiftDialog = useCallback(() => {
     setShowShiftModal(true);
     setShiftStatusMsg(null);
-    const snap = readSessionSnapshot();
-    try {
-      type ShiftRow = { id: string; staff_id?: string; status?: string; clock_out?: string | null };
-      const res = await apiFetch<{ data?: ShiftRow[]; shifts?: ShiftRow[] }>('/api/shifts/today');
-      const list = Array.isArray(res?.data) ? res.data : Array.isArray(res?.shifts) ? res.shifts : [];
-      const mine = list.find(
-        (s) => (!snap.userId || s.staff_id === snap.userId) && s.status !== 'closed' && !s.clock_out,
-      );
-      setActiveShiftId(mine?.id ?? null);
-    } catch {
-      setActiveShiftId(null);
-    }
   }, []);
 
   const handleClockAction = useCallback(async (mode: 'in' | 'out') => {
+    const snap = readSessionSnapshot();
+    if (!snap.userId || clockUnavailable || (mode === 'out') !== Boolean(activeShiftId)) return;
     setShiftBusy(true);
     setShiftStatusMsg(null);
-    const snap = readSessionSnapshot();
     try {
       if (mode === 'in') {
-        const res = await apiFetch<{ data?: { id?: string }; shift?: { id?: string } }>('/api/shifts/clock-in', {
+        await apiFetch('/api/shifts/clock-in', {
           method: 'POST',
           body: JSON.stringify({ ...(snap.userId ? { staff_id: snap.userId } : {}) }),
         });
-        setActiveShiftId(res?.data?.id ?? res?.shift?.id ?? null);
         setShiftStatusMsg(t('kds.clockInSuccess', 'Đã chấm công vào ca'));
       } else {
         await apiFetch('/api/shifts/clock-out', {
           method: 'POST',
           body: JSON.stringify({ ...(snap.userId ? { staff_id: snap.userId } : {}) }),
         });
-        setActiveShiftId(null);
         setShiftStatusMsg(t('kds.clockOutSuccess', 'Đã kết ca'));
       }
     } catch (err) {
       setShiftStatusMsg(err instanceof Error ? err.message : t('kds.updateFailed', 'Không thể cập nhật'));
     } finally {
+      await fetchAttendance();
       setShiftBusy(false);
     }
-  }, [t]);
+  }, [t, clockUnavailable, activeShiftId, fetchAttendance]);
 
   const stations = useMemo(() => {
     if (apiStations.length === 0) return DEFAULT_STATIONS;
@@ -716,13 +706,15 @@ export default function KitchenDisplay() {
                 ✕
               </button>
             </div>
+            {attendanceLoading && <p>{t('kds.attendanceLoading', 'Đang tải dữ liệu chấm công...')}</p>}
+            {attendanceError && <p role="alert">{attendanceError.message} <button type="button" onClick={() => void fetchAttendance()}>{t('common.retry', 'Thử lại')}</button></p>}
             {shiftStatusMsg && (
               <div style={{ marginBottom: 12, fontSize: 12, color: '#93C5FD' }}>{shiftStatusMsg}</div>
             )}
             <div style={{ display: 'flex', gap: 10 }}>
               <button
                 type="button"
-                disabled={shiftBusy || Boolean(activeShiftId)}
+                disabled={clockUnavailable || Boolean(activeShiftId)}
                 onClick={() => { void handleClockAction('in'); }}
                 style={{
                   flex: 1,
@@ -741,7 +733,7 @@ export default function KitchenDisplay() {
               </button>
               <button
                 type="button"
-                disabled={shiftBusy || !activeShiftId}
+                disabled={clockUnavailable || !activeShiftId}
                 onClick={() => { void handleClockAction('out'); }}
                 style={{
                   flex: 1,

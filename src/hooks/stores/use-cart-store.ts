@@ -25,7 +25,7 @@ interface CartState {
   items: CartItem[];
   tableId: string | null;
   appliedPromo: string | null;
-  addItem: (item: Omit<CartItem, 'quantity'>) => void;
+  addItem: (item: Omit<CartItem, 'quantity'>, quantity?: number) => void;
   removeItem: (id: string) => void;
   updateQuantity: (id: string, quantity: number) => void;
   clearCart: () => void;
@@ -163,13 +163,14 @@ export const useCartStore = create<CartState>((set, get) => ({
   tableId: getInitialTableId(),
   appliedPromo: null,
 
-  addItem: (item) =>
+  addItem: (item, quantity = 1) =>
     set((state) => {
-      const sanitized = sanitizeCartItem({ ...item, quantity: 1 });
+      if (!Number.isSafeInteger(quantity) || quantity < 1) return state;
+      const sanitized = sanitizeCartItem({ ...item, quantity });
       const existing = state.items.find((i) => i.id === sanitized.id);
       const next = existing
         ? state.items.map((i) =>
-            i.id === sanitized.id ? { ...i, quantity: i.quantity + 1 } : i,
+            i.id === sanitized.id ? { ...i, quantity: i.quantity + quantity } : i,
           )
         : [...state.items, sanitized];
       persistItems(next);
@@ -216,13 +217,12 @@ export const useCartStore = create<CartState>((set, get) => ({
 
 // Reset cart state and storage whenever the active user or tenant session changes
 // so cart items, table context, and promo state never bleed across accounts.
-// Exception: during active checkout, cart must be preserved for guest-login-during-checkout.
+// Note: clearWalletCartTransfer() is now called explicitly after claiming or on logout,
+// NOT on session change, to avoid race conditions during wallet CTA login flow.
 if (typeof window !== 'undefined') {
   subscribeSessionChange((next, previous) => {
     if (!isSameAccountScope(next, previous)) {
-      // Preserve cart during active checkout so guest login doesn't lose items.
-      const hasActiveCheckoutIntent = typeof sessionStorage !== 'undefined' && sessionStorage.getItem('aura_checkout_intent_v1');
-      if (!hasActiveCheckoutIntent) useCartStore.getState().clearCart();
+      useCartStore.getState().clearCart();
     }
   });
 }

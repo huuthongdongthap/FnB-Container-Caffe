@@ -664,14 +664,6 @@ export async function claimGuestOrder(input: ClaimGuestOrderInput): Promise<Clai
         error: decision.error || 'Verification required to claim this guest order',
       };
     }
-  } else {
-    return {
-      success: false,
-      ok: false,
-      status: 403,
-      statusCode: 403,
-      error: 'Only customers can claim guest orders',
-    };
   }
 
   const now = new Date().toISOString();
@@ -750,37 +742,26 @@ export async function claimGuestOrder(input: ClaimGuestOrderInput): Promise<Clai
     } catch {
       try {
         await db.prepare(
-          'INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, tenant_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+          'INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
         ).bind(
-          actor.id, actor.id, 'order_claimed', 'order', orderId,
-          auditMeta, auditTenant, now
+          `audit_${Date.now()}`, actor.id, 'order_claimed', 'order', orderId,
+          auditMeta, now
         ).run();
       } catch {
         try {
           await db.prepare(
-            'INSERT INTO audit_logs (id, user_id, action, entity_type, entity_id, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
           ).bind(
-            `audit_${Date.now()}`, actor.id, 'order_claimed', 'order', orderId,
-            auditMeta, now
+            actor.id, actor.id, actor.id, 'order_claimed', 'order', orderId, 'order', orderId,
+            auditMeta, auditMeta, now
           ).run();
-        } catch {
-          try {
-            await db.prepare(
-              'INSERT INTO audit_logs (actor_id, actor_name, user_id, action, resource_type, resource_id, entity_type, entity_id, details, metadata, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-            ).bind(
-              actor.id, actor.id, actor.id, 'order_claimed', 'order', orderId, 'order', orderId,
-              auditMeta, auditMeta, now
-            ).run();
-          } catch { /* best-effort non-blocking audit */ }
-        }
+        } catch { /* best-effort non-blocking audit */ }
       }
+      await db.prepare(
+        "UPDATE audit_logs SET tenant_id = ? WHERE (entity_id = ? OR resource_id = ?) AND action = 'order_claimed' AND created_at = ?"
+      ).bind(auditTenant, orderId, orderId, now).run().catch(() => {});
     }
   }
-  await db
-    .prepare("UPDATE audit_logs SET tenant_id = ? WHERE (entity_id = ? OR resource_id = ?) AND action = 'order_claimed' AND created_at = ?")
-    .bind(auditTenant, orderId, orderId, now)
-    .run()
-    .catch(() => {});
 
   return { success: true, orderId, customerId: actor.id };
 }

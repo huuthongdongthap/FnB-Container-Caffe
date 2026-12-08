@@ -1,14 +1,17 @@
 /**
  * Not-logged-in state for Account page with self-service Customer Phone OTP & Email Login.
  */
-import { useState, useEffect, type FormEvent } from 'react';
+import { useState, useEffect, type FormEvent, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { User, ArrowRight, Phone, Mail, KeyRound } from 'lucide-react';
 import { HelmetHead } from '@/components/seo/HelmetHead';
-import { useAuthStore } from '@/hooks/stores/use-auth-store';
-import { saveClientSession } from '@/lib/client-session';
+import { useAuthStore, type AuthUser } from '@/hooks/stores/use-auth-store';
+import { readSessionSnapshot, saveClientSession } from '@/lib/client-session';
+import { clearGuestOrderTokens } from '@/lib/guest-order-token';
 import { apiFetch } from '@/lib/api-client';
+import { claimWalletCartTransfer } from '@/lib/wallet-transfer';
+import { useCartStore } from '@/hooks/stores/use-cart-store';
 
 interface OtpRequestResult {
   success?: boolean;
@@ -142,6 +145,7 @@ export function AccountNotLoggedIn() {
           loading: false,
           error: null,
         }));
+        handleWalletTransferAfterLogin();
       }
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'Đăng ký số điện thoại thất bại');
@@ -182,6 +186,7 @@ export function AccountNotLoggedIn() {
           loading: false,
           error: null,
         }));
+        handleWalletTransferAfterLogin();
       }
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'Xác thực OTP thất bại');
@@ -190,6 +195,26 @@ export function AccountNotLoggedIn() {
     }
   };
 
+  const handleWalletTransferAfterLogin = useCallback(() => {
+    const searchParams = new URLSearchParams(window.location.search);
+    const walletToken = searchParams.get('walletCart');
+    if (!walletToken) return false;
+
+    const user = useAuthStore.getState().user;
+    if (!user || user.role !== 'customer') return false;
+
+    const claimed = claimWalletCartTransfer(walletToken);
+    if (!claimed) return false;
+
+    const { items } = claimed;
+    const session = readSessionSnapshot();
+    if (!items?.length || !session.token || session.userId !== user.id || session.tenantId !== claimed.tenantId) return false;
+    clearGuestOrderTokens();
+    for (const item of items) useCartStore.getState().addItem(item, item.quantity);
+    navigate('/checkout', { replace: true });
+    return true;
+  }, [navigate]);
+
   const handleEmailSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setLocalError(null);
@@ -197,6 +222,7 @@ export function AccountNotLoggedIn() {
     if (emailAction === 'login') {
       try {
         await loginWithEmail(email.trim(), password);
+        handleWalletTransferAfterLogin();
       } catch {
         /* error managed in store */
       }
@@ -211,12 +237,13 @@ export function AccountNotLoggedIn() {
     setSubmitting(true);
     try {
       if (typeof registerWithEmail === 'function') {
-        await registerWithEmail(
+        const registered = await registerWithEmail(
           regName.trim() || 'Thành viên',
           email.trim(),
           regPhone.trim(),
           password,
         );
+        if (registered?.authenticated) handleWalletTransferAfterLogin();
       } else {
         const res = await apiFetch<EmailRegisterResult>('/api/auth/register', {
           method: 'POST',
@@ -230,13 +257,16 @@ export function AccountNotLoggedIn() {
         const token = res?.token || res?.data?.tokens?.accessToken;
         const createdUser = res?.user || res?.data?.user;
         if (token && createdUser) {
-          saveClientSession(token, {
+          const sessionUser = {
             id: createdUser.id,
             name: createdUser.name,
             email: createdUser.email,
             phone: createdUser.phone,
-            role: createdUser.role || 'customer',
-          });
+            role: (createdUser.role ?? 'customer') as AuthUser['role'],
+          };
+          saveClientSession(token, sessionUser);
+          useAuthStore.setState((s) => ({ ...s, user: sessionUser, loading: false, error: null }));
+          handleWalletTransferAfterLogin();
         } else {
           setRegisterSuccess('Đăng ký thành công! Bạn có thể đăng nhập ngay.');
           setEmailAction('login');

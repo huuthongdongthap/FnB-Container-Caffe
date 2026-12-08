@@ -5,6 +5,7 @@ import { clearCheckoutIntent } from '../checkout-intent';
 import { useOrderStore } from '@/hooks/stores/use-order-store';
 import { usePaymentStore } from '@/hooks/stores/use-payment-store';
 import { useAuthStore } from '@/hooks/stores/use-auth-store';
+import { useCartStore } from '@/hooks/stores/use-cart-store';
 import type { CheckoutNewFormData } from '@/components/stitch/StitchCheckoutNew';
 
 const mock = vi.hoisted(() => ({ api: vi.fn(), navigate: vi.fn(), pay: vi.fn(), clear: vi.fn(),
@@ -15,8 +16,7 @@ vi.mock('react-router-dom', () => ({ useNavigate: () => mock.navigate, useSearch
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, fallback?: string) => fallback ?? key }) }));
 vi.mock('@/components/seo/HelmetHead', () => ({ HelmetHead: () => null }));
 vi.mock('@/components/stitch/StitchCheckoutNew', () => ({ StitchCheckoutNew: ({ onPlaceOrder }: any) => { mock.submit = onPlaceOrder; return null; } }));
-vi.mock('@/hooks/use-cart', () => ({ useCart: () => ({ ...mock.cart, deliveryFee: 15000, qualifiesForFreeDelivery: false,
-  clearCart: mock.clear, updateQuantity: vi.fn(), removeItem: vi.fn() }) }));
+function addCoffee() { useCartStore.getState().addItem(mock.cart.items[0]!); }
 
 const form = { fullName: 'Local Customer', phone: '0901234567', address: '', tableNumber: '', notes: '',
   orderType: 'takeaway', paymentMethod: 'payos' } as CheckoutNewFormData;
@@ -30,7 +30,7 @@ async function submit(data = form) {
 const creates = () => mock.api.mock.calls.filter(([path, options]) => path === '/api/orders' && options?.method === 'POST');
 
 beforeEach(() => {
-  clearCheckoutIntent(); sessionStorage.clear(); localStorage.clear(); mock.api.mockReset(); mock.pay.mockReset(); mock.clear.mockReset();
+  clearCheckoutIntent(); sessionStorage.clear(); localStorage.clear(); mock.api.mockReset(); mock.pay.mockReset(); useCartStore.getState().clearCart(); addCoffee();
   mock.navigate.mockReset(); orders = new Map(); loseResponse = false;
   Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
   useAuthStore.setState({ user: null }); useOrderStore.setState({ currentOrder: null, error: null, queuedOffline: false });
@@ -80,14 +80,37 @@ describe('Checkout submit retries use one durable order intent', () => {
     await submit();
     expect(orders.size).toBe(1); expect(creates()).toHaveLength(1); expect(mock.pay).toHaveBeenCalledTimes(1);
     expect(mock.navigate).toHaveBeenCalledWith('/order-success?order_id=ORDER_1');
-    mounted.unmount(); render(<CheckoutPage />); await submit();
+    expect(useCartStore.getState().items).toHaveLength(0);
+    mounted.unmount(); addCoffee(); render(<CheckoutPage />); await submit();
     expect(orders.size).toBe(2); expect(mock.pay.mock.calls[1]?.[0]).toBe('ORDER_2');
   });
   it('clears an acknowledged COD intent so a subsequent purchase has a new key', async () => {
     const mounted = render(<CheckoutPage />); await submit({ ...form, paymentMethod: 'cod' });
     expect(mock.navigate).toHaveBeenCalledWith('/order-success?order_id=ORDER_1'); expect(mock.pay).not.toHaveBeenCalled();
-    mounted.unmount(); render(<CheckoutPage />); await submit({ ...form, paymentMethod: 'cod' });
-    expect(orders.size).toBe(2); expect(mock.clear).toHaveBeenCalledTimes(2);
+    expect(useCartStore.getState().items).toHaveLength(0);
+    mounted.unmount(); addCoffee(); render(<CheckoutPage />); await submit({ ...form, paymentMethod: 'cod' });
+    expect(orders.size).toBe(2); expect(useCartStore.getState().items).toHaveLength(0);
+  });
+  it('preserves a new equal-priced cart and draft while COD creation is in flight', async () => {
+    localStorage.setItem('aura_checkout_form', 'original draft');
+    const create = mock.api.getMockImplementation()!;
+    mock.api.mockImplementationOnce(async (...args) => {
+      const response = await create(...args);
+      useCartStore.getState().clearCart();
+      useCartStore.getState().addItem({ id: 'tea', name: 'Tea', price: 20000 });
+      localStorage.setItem('aura_checkout_form', 'new draft');
+      return response;
+    });
+    render(<CheckoutPage />); expect(await submit({ ...form, paymentMethod: 'cod' })).toBeUndefined();
+    expect(useCartStore.getState().items[0]?.id).toBe('tea');
+    expect(localStorage.getItem('aura_checkout_form')).toBe('new draft');
+    expect(mock.navigate).toHaveBeenCalledWith('/order-success?order_id=ORDER_1');
+  });
+  it('keeps the draft and booking across a failed payment link and remount', async () => {
+    localStorage.setItem('aura_checkout_form', 'original draft'); localStorage.setItem('aura_active_booking', 'reservation');
+    const mounted = render(<CheckoutPage />); await submit(); mounted.unmount(); render(<CheckoutPage />); await submit();
+    expect(localStorage.getItem('aura_checkout_form')).toBe('original draft');
+    expect(localStorage.getItem('aura_active_booking')).toBe('reservation'); expect(orders.size).toBe(1);
   });
   it('fails closed on invalid dine-in table codes instead of changing to takeaway', async () => {
     render(<CheckoutPage />);

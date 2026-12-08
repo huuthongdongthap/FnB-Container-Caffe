@@ -7,7 +7,8 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { clsx } from 'clsx';
 import { Coffee, RotateCcw, Croissant, IceCream, CupSoda } from 'lucide-react';
-import { useCartStore } from '@/hooks/stores/use-cart-store';
+import { reorderItems } from '@/hooks/stores/cart-reorder-helper';
+import { useToast } from '@/components/ui/toast';
 import type { DashOrderItem } from './StitchAccountDashNew-types';
 import { BODY_FONT } from './StitchAccountDashNew-constants';
 
@@ -53,6 +54,7 @@ function OrderDashStatusBadge({ status }: { status: DashOrderItem['status'] | 'c
 /* ─── Reorder Logic ────────────────────────────────────────── */
 function useReorder() {
   const navigate = useNavigate();
+  const { showToast } = useToast();
 
   return (order: DashOrderItem) => {
     const parsedRawItems: NonNullable<DashOrderItem['items']> =
@@ -69,33 +71,9 @@ function useReorder() {
           ? order.rawItems
           : [];
     const items = order.items?.length ? order.items : parsedRawItems;
-    if (items.length === 0) return;
-
-    const { clearCart, addItem } = useCartStore.getState();
-
-    clearCart();
-    for (const item of items) {
-      const rawItem = item as unknown as Record<string, unknown>;
-      const resolvedProductId = String(
-        rawItem.menuItemId ??
-          rawItem.menu_item_id ??
-          rawItem.product_id ??
-          rawItem.productId ??
-          rawItem.id ??
-          item.name,
-      ).trim();
-      const modifierNames = (item.modifiers ?? []).map((m) => String(m.name ?? m));
-      const priceCents = item.unitPriceCents ?? Number(rawItem.unit_price ?? rawItem.price ?? 0);
-      for (let i = 0; i < item.quantity; i++) {
-        addItem({
-          id: `${resolvedProductId}${modifierNames.join('-')}`,
-          ...(resolvedProductId ? { productId: resolvedProductId } : {}),
-          name: item.name || 'Item',
-          price: priceCents,
-          modifiers: modifierNames,
-          notes: item.notes ?? undefined,
-        });
-      }
+    if (!reorderItems(items)) {
+      showToast('Không thể đặt lại đơn này. Giỏ hàng chưa thay đổi.', 'error');
+      return;
     }
     navigate('/checkout');
   };

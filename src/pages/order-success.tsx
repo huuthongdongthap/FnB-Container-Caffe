@@ -24,13 +24,13 @@ import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useEffect, useCallback, useMemo, useState } from 'react';
 import { HelmetHead } from '@/components/seo/HelmetHead';
 import { useOrderObservation } from '@/hooks/use-order-observation';
-import { useCartStore } from '@/hooks/stores/use-cart-store';
+import { reorderItems } from '@/hooks/stores/cart-reorder-helper';
 import { useToast } from '@/components/ui/toast';
 import { StitchOrderSuccessNew, type OrderSuccessNewData } from '@/components/stitch/StitchOrderSuccessNew';
 import { apiFetch } from '@/lib/api-client';
 import { isAllowedPaymentUrl } from '@/lib/safe-redirect';
 import { getGuestOrderToken, rememberGuestOrderToken, stripOrderTokenFromBrowserUrl } from '@/lib/guest-order-token';
-import { acknowledgeCheckoutOrder } from './checkout-intent';
+import { completeCheckout } from './checkout-intent';
 
 /* ---- Types --------------------------------------------------------- */
 
@@ -57,7 +57,7 @@ export function OrderSuccessPage(_props: Readonly<OrderSuccessPageProps>) {
   }, [orderId, queryOrderToken]);
   const POLL_TIMEOUT_MS = 10 * 60 * 1000; // 10 min
 
-  const { currentOrder, matchedOrder, loading, error, refresh: handleRetry } =
+  const { matchedOrder, loading, error, refresh: handleRetry } =
     useOrderObservation(orderId, {
       timeoutMs: POLL_TIMEOUT_MS,
       orderToken: queryOrderToken,
@@ -70,6 +70,7 @@ export function OrderSuccessPage(_props: Readonly<OrderSuccessPageProps>) {
     const normalizedPaymentStatus = String(matchedOrder.paymentStatus ?? '').toLowerCase();
     const isPaymentConfirmed = ['paid', 'completed', 'refunded', 'partially_refunded'].includes(normalizedPaymentStatus);
     const isCodConfirmed = String(matchedOrder.paymentMethod ?? '').toLowerCase() === 'cod';
+<<<<<<< HEAD
     if (isPaymentConfirmed || isCodConfirmed) {
       acknowledgeCheckoutOrder(orderId);
       try {
@@ -82,6 +83,9 @@ export function OrderSuccessPage(_props: Readonly<OrderSuccessPageProps>) {
       // so unrelated cart items from other sessions are not wiped.
       useCartStore.getState().clearCart();
     }
+=======
+    if ((isPaymentConfirmed || isCodConfirmed) && matchedOrder.id === orderId) void completeCheckout(orderId);
+>>>>>>> dfd834c3 (fix: preserve customer checkout state and correct staff reporting)
   }, [orderId, matchedOrder]);
 
   // Navigation callbacks for StitchOrderSuccessNew
@@ -100,9 +104,9 @@ export function OrderSuccessPage(_props: Readonly<OrderSuccessPageProps>) {
   }, [navigate, orderId]);
 
   // Quick Reorder: load previous order items into cart and go to menu
-  const { clearCart, addItem } = useCartStore.getState();
   const { showToast } = useToast();
   const handleReorder = useCallback(() => {
+<<<<<<< HEAD
     if (!currentOrder?.items?.length) return;
     clearCart();
     currentOrder.items.forEach((item) => {
@@ -124,9 +128,15 @@ export function OrderSuccessPage(_props: Readonly<OrderSuccessPageProps>) {
         });
       }
     });
+=======
+    if (!matchedOrder || !reorderItems(matchedOrder.items)) {
+      showToast('Không thể đặt lại đơn này. Giỏ hàng chưa thay đổi.', 'error');
+      return;
+    }
+>>>>>>> dfd834c3 (fix: preserve customer checkout state and correct staff reporting)
     showToast('Đã thêm lại vào giỏ hàng', 'success');
     navigate('/menu');
-  }, [currentOrder, clearCart, addItem, showToast, navigate]);
+  }, [matchedOrder, showToast, navigate]);
 
   const handleRetryPayment = useCallback(async () => {
     if (!matchedOrder?.id || isRetryingPayment) return;

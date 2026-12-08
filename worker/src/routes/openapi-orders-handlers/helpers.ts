@@ -182,12 +182,12 @@ export function formatCustomerOrderItem(
     item.menu_item_id !== undefined ||
     item.menuItemId !== undefined ||
     item.product_slug !== undefined;
-  const resolvedProductId = item.product_id ?? item.menu_item_id ?? item.menuItemId ?? item.id ?? null;
+  const resolvedProductId = item.menuItemId ?? item.menu_item_id ?? item.product_id ?? null;
 
   return {
     ...(includeCatalogRef
       ? {
-          menuItemId: item.product_id ?? item.menu_item_id ?? item.id ?? null,
+          menuItemId: resolvedProductId,
           product_id: resolvedProductId,
         }
       : {}),
@@ -218,9 +218,8 @@ export function formatOrder(order: Row, items: Row[], payments: Row[]) {
       fallbackItems = [];
     }
   }
-  const { guest_token_hash: _guestTokenHash, ...safeOrder } = order;
   return {
-    ...safeOrder,
+    ...order,
     notes: sanitizeOrderNotes(order.notes),
     table: order.table_id ? { id: order.table_id, name: order.table_name } : null,
     items: items.length > 0 ? items.map(formatOrderItem) : fallbackItems,
@@ -254,21 +253,27 @@ export function formatCustomerOrder(
   items: Row[],
   options: { includeNotes?: boolean } = {},
 ) {
-  let rawFallbackItems: unknown[] = [];
-  if (items.length === 0 && order.items) {
-    try {
-      const parsed = typeof order.items === 'string' ? JSON.parse(order.items) : order.items;
-      rawFallbackItems = Array.isArray(parsed) ? parsed : [];
-    } catch {
-      rawFallbackItems = [];
-    }
+  const snapshot = parseModifiers(order.items)
+    .filter((item): item is Row => typeof item === 'object' && item !== null && !Array.isArray(item))
+    .map(item => formatCustomerOrderItem(item, options));
+  // Normalized rows own fulfillment status; customer instructions live in the
+  // priced snapshot. Match full variants, using insertion order for duplicates.
+  const key = (line: CustomerOrderItem) => JSON.stringify([
+    line.menuItemId, line.quantity, line.subtotalCents, line.modifiers ?? [],
+  ]);
+  const instructions = new Map<string, Array<string | null>>();
+  for (const line of snapshot) {
+    if (!line.menuItemId) continue;
+    const k = key(line);
+    const queue = instructions.get(k) ?? [];
+    queue.push(line.notes ?? null);
+    instructions.set(k, queue);
   }
-  const safeItems =
-    items.length > 0
-      ? items.map((item) => formatCustomerOrderItem(item, options))
-      : rawFallbackItems
-          .filter((item): item is Row => Boolean(item && typeof item === 'object'))
-          .map((item) => formatCustomerOrderItem(item, options));
+  const safeItems = items.length ? items.map(item => {
+    const line = formatCustomerOrderItem(item, options);
+    const note = instructions.get(key(line))?.shift();
+    return { ...line, notes: line.notes ?? note ?? null };
+  }) : snapshot;
   const discountAmount = order.discount_amount ?? order.discount ?? 0;
   const totalAmount = order.total_amount ?? order.total ?? 0;
   const subtotal = order.subtotal ?? Number(totalAmount) + Number(discountAmount);
@@ -318,7 +323,7 @@ export async function fetchOrderItemsAndPayments(db: D1Database, orderId: string
              FROM order_items oi
              LEFT JOIN products p ON oi.product_id = p.id AND COALESCE(NULLIF(TRIM(p.tenant_id), ''), 'default') = ?
              LEFT JOIN menu_items mi ON oi.product_id = mi.id AND COALESCE(NULLIF(TRIM(mi.tenant_id), ''), 'default') = ?
-             WHERE oi.order_id = ? AND COALESCE(NULLIF(TRIM(oi.tenant_id), ''), 'default') = ?`
+             WHERE oi.order_id = ? AND COALESCE(NULLIF(TRIM(oi.tenant_id), ''), 'default') = ? ORDER BY oi.rowid`
           ).bind(scopedTenant, scopedTenant, orderId, scopedTenant).all();
         } catch {
           try {
@@ -326,7 +331,7 @@ export async function fetchOrderItemsAndPayments(db: D1Database, orderId: string
               `SELECT oi.*, p.name as product_name, p.slug as product_slug, oi.product_id as menu_item_id
                FROM order_items oi
                LEFT JOIN products p ON oi.product_id = p.id
-               WHERE oi.order_id = ? AND COALESCE(NULLIF(TRIM(oi.tenant_id), ''), 'default') = ?`
+               WHERE oi.order_id = ? AND COALESCE(NULLIF(TRIM(oi.tenant_id), ''), 'default') = ? ORDER BY oi.rowid`
             ).bind(orderId, scopedTenant).all();
           } catch {
             if (scopedTenant !== 'default') {
@@ -334,7 +339,7 @@ export async function fetchOrderItemsAndPayments(db: D1Database, orderId: string
                 `SELECT oi.*, p.name as product_name, p.slug as product_slug, oi.product_id as menu_item_id
                  FROM order_items oi
                  LEFT JOIN products p ON oi.product_id = p.id
-                 WHERE oi.order_id = ?`
+                 WHERE oi.order_id = ? ORDER BY oi.rowid`
               ).bind(orderId).all().catch(() => ({ results: [] }));
               return { results: filterRowsByTenant((fallbackRes.results || []) as Row[]) };
             }
@@ -347,14 +352,14 @@ export async function fetchOrderItemsAndPayments(db: D1Database, orderId: string
            FROM order_items oi
            LEFT JOIN products p ON oi.product_id = p.id
            LEFT JOIN menu_items mi ON oi.product_id = mi.id
-           WHERE oi.order_id = ?`
+           WHERE oi.order_id = ? ORDER BY oi.rowid`
         ).bind(orderId).all();
       } catch {
         return await db.prepare(
           `SELECT oi.*, p.name as product_name, p.slug as product_slug, oi.product_id as menu_item_id
            FROM order_items oi
            LEFT JOIN products p ON oi.product_id = p.id
-           WHERE oi.order_id = ?`
+           WHERE oi.order_id = ? ORDER BY oi.rowid`
         ).bind(orderId).all().catch(() => ({ results: [] }));
       }
     };

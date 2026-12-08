@@ -224,8 +224,10 @@ for name in "${SELECTED_FILES[@]}"; do
     echo "  ✗ ${name} FAILED" >&2
     echo "$output" | tail -10 >&2
     FAIL_COUNT=$((FAIL_COUNT + 1))
-    echo "Stopping remaining migrations after failure in ${name}." >&2
-    break
+    if [[ "${RESUME_EXISTING}" -eq 1 ]]; then
+      echo "Stopping remaining migrations after failure in ${name}." >&2
+      break
+    fi
   fi
 done
 

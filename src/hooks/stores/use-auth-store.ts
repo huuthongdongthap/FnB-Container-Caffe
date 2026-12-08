@@ -64,7 +64,7 @@ interface AuthState {
   loading: boolean;
   error: string | null;
 
-  login: (loginId: string, password: string) => Promise<void>;
+  login: (email: string, password: string) => Promise<void>;
   register: (name: string, email: string, phone: string, password: string) => Promise<RegisterOutcome>;
   logout: () => Promise<void>;
   fetchMe: () => Promise<void>;
@@ -81,22 +81,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   loading: false,
   error: null,
 
-  login: async (loginId, password) => {
+  login: async (email, password) => {
     const attempt = beginClientLogin();
     set({ loading: true, error: null });
     try {
       const res = await apiFetch<AuthResponse>('/api/auth/login', {
         method: 'POST',
-        body: JSON.stringify({ email: loginId.trim(), password }),
+        body: JSON.stringify({ email, password }),
       });
 
       if (!isCurrentLogin(attempt)) return;
-      if (res?.token && typeof window !== 'undefined') {
-        try {
-          localStorage.setItem(AUTH_TOKEN_KEY, res.token);
-        } catch { /* storage quota or restricted */ }
-      }
-
       const resolvedUser = res?.user || res?.data?.user;
       if (resolvedUser) {
         if (res?.token) saveClientSession(res.token, resolvedUser);
@@ -107,6 +101,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         }
         set(state => ({ user: resolvedUser, loading: false, error: null, sessionVersion: state.sessionVersion + 1 }));
       } else {
+        if (res?.token) { try { localStorage.setItem(AUTH_TOKEN_KEY, res.token); } catch { /* restricted storage */ } }
         await get().fetchMe();
       }
     } catch (err) {

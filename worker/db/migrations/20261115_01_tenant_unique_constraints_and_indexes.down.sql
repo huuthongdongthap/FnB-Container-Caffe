@@ -46,37 +46,12 @@ ALTER TABLE consents DROP COLUMN channel;
 DROP INDEX IF EXISTS idx_consents_tenant_id;
 ALTER TABLE consents DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_erpnext_mappings_tenant_id;
-DROP INDEX IF EXISTS idx_erpnext_mappings_tenant_local;
-DROP INDEX IF EXISTS idx_erpnext_mappings_tenant_erpnext;
-DROP TABLE IF EXISTS _rb_erpnext_mappings;
-CREATE TABLE IF NOT EXISTS _rb_erpnext_mappings (
-  id TEXT PRIMARY KEY,
-  local_type TEXT NOT NULL,
-  local_id TEXT NOT NULL,
-  erpnext_id TEXT,
-  erpnext_model TEXT,
-  sync_status TEXT DEFAULT 'pending',
-  attempts INTEGER DEFAULT 0,
-  last_synced_at TEXT,
-  created_at TEXT DEFAULT (datetime('now')),
-  error_message TEXT,
-  updated_at TEXT,
-  aura_order_id TEXT,
-  erpnext_invoice_id TEXT
-);
-INSERT OR IGNORE INTO _rb_erpnext_mappings (id, local_type, local_id, erpnext_id, erpnext_model, sync_status, attempts, last_synced_at, created_at, error_message, updated_at, aura_order_id, erpnext_invoice_id)
-SELECT id, local_type, local_id, erpnext_id, erpnext_model, sync_status, attempts, last_synced_at, created_at, error_message, updated_at, aura_order_id, erpnext_invoice_id
-FROM erpnext_mappings;
-DROP TABLE IF EXISTS erpnext_mappings;
-ALTER TABLE _rb_erpnext_mappings RENAME TO erpnext_mappings;
-CREATE INDEX IF NOT EXISTS idx_erpnext_mappings_local ON erpnext_mappings(local_type, local_id);
+ALTER TABLE erpnext_mappings DROP COLUMN tenant_id;
 ALTER TABLE waste_log DROP COLUMN item_id;
 ALTER TABLE waste_log DROP COLUMN order_id;
 ALTER TABLE waste_log DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_stock_movements_tenant_id;
 DROP INDEX IF EXISTS idx_stock_movements_order_consumption_dedup;
-DROP INDEX IF EXISTS idx_stock_movements_order_dedup;
-DROP INDEX IF EXISTS idx_stock_movements_receipt_key_uniq;
 ALTER TABLE stock_movements DROP COLUMN tenant_id;
 DROP INDEX IF EXISTS idx_inventory_transactions_tenant_id;
 ALTER TABLE inventory_transactions DROP COLUMN tenant_id;
