@@ -147,7 +147,7 @@ jobs:
           name: d1-pre-migration-backup-${{ github.run_id }}
           path: d1-backups/*.enc*
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
 
       - name: Apply explicit forward D1 migration
         env:
