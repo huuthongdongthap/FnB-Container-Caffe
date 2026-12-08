@@ -731,11 +731,6 @@ export function inventoryCRUD(app: Hono<AppContext>) {
       ingParams.push(now, id);
     }
 
-    if (ingSets.length > 0) {
-      ingSets.push('updated_at = ?');
-      ingParams.push(now, id);
-    }
-
     const buildPutStmts = (withTenant: boolean, withCanonical: boolean): CanonicalD1Statement[] => {
       const stmts: CanonicalD1Statement[] = [];
       if (withTenant) {

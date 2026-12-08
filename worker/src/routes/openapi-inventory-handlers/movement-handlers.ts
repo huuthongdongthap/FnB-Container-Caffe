@@ -452,6 +452,14 @@ export function registerMovementHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
         allowNegative: false,
         hasTenantCol: hasIngredientTenantCol,
         now,
+        // Transactional CAS: apply expected stock/version as SQL predicates so a
+        // concurrent mutation between the fresh read and the UPDATE is rejected.
+        // For target-stocktake the expected current stock/version is the freshly
+        // read previousStock/freshUpdatedAt (so the delta lands exactly on
+        // targetStock); otherwise it is the caller-supplied expectedStock /
+        // expectedUpdatedAt.
+        expectedStock: isTargetStocktake ? previousStock : expectedStock ?? undefined,
+        expectedUpdatedAt: isTargetStocktake ? freshUpdatedAt : expectedUpdatedAt ?? undefined,
       });
       if (!mutation.ok) {
         if (mutation.code === 'CONFLICT') {

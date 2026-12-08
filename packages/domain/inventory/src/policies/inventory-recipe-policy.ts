@@ -318,35 +318,6 @@ export async function getCanonicalRecipe(
     costPerUnit: Number(r.cost_per_unit || 0),
   }));
 
-  // Inline recipe rows are used by tenant provisioning instead of recipe_items.
-  for (const row of scopedRecipes) {
-    if (recipesWithItems.has(row.id)) continue;
-    const ingredientId = String(row.ingredient_id || '').trim();
-    const quantity = Number(row.quantity || 0);
-    if (!ingredientId || coveredIngredientIds.has(ingredientId) || !Number.isFinite(quantity) || quantity <= 0) continue;
-    let ingredient: { name?: string | null; unit?: string | null; cost_per_unit?: number | null } | null = null;
-    try {
-      ingredient = await db.prepare(
-        "SELECT name, unit, COALESCE(cost_per_unit, 0) as cost_per_unit FROM ingredients WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
-      ).bind(ingredientId, effectiveTenant).first();
-    } catch {
-      if (effectiveTenant === 'default') {
-        ingredient = await db.prepare(
-          'SELECT name, unit, COALESCE(cost_per_unit, 0) as cost_per_unit FROM ingredients WHERE id = ? LIMIT 1'
-        ).bind(ingredientId).first().catch(() => null);
-      }
-    }
-    components.push({
-      ingredientId,
-      ingredientName: ingredient?.name || undefined,
-      quantity,
-      unit: row.unit || ingredient?.unit || 'g',
-      stockUnit: ingredient?.unit || undefined,
-      costPerUnit: Number(ingredient?.cost_per_unit || 0),
-    });
-    coveredIngredientIds.add(ingredientId);
-  }
-
   // Also include inline ingredient_id/quantity rows on recipes not already represented in recipe_items
   for (const r of scopedRecipes) {
     if (recipesWithItems.has(r.id)) continue;

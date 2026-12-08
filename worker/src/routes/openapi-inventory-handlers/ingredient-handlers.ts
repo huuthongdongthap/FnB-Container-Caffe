@@ -628,6 +628,8 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
         invCols?.has('tenant_id') && invCols?.has('unit_cost') && invCols?.has('is_active')
       );
       const hasTenantStorage = Boolean(ingCols?.has('tenant_id') || hasLegacyDualBridge);
+      // Capture before control-flow narrows ingCols to `never` in later branches.
+      const ingColsHasTenant = ingCols?.has('tenant_id') === true;
       if (ingCols && !hasTenantStorage && tenantId !== 'default') {
         return c.json({ success: false, error: 'Database schema missing tenant isolation for ingredients' }, 500);
       }
@@ -650,24 +652,26 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
 
       if (ingCols) {
         const batchStmts: CanonicalD1Statement[] = [];
-        batchStmts.push(
-          buildDynamicInsert('ingredients', ingCols, [
-            ['id', id],
-            ['name', body.name],
-            ['sku', body.sku],
-            ['category', body.category || 'raw'],
-            ['unit', body.unit],
-            ['cost_per_unit', openingCost],
-            ['current_stock', openingStock],
-            ['min_stock', body.minStock || 0],
-            ['max_stock', body.maxStock || 0],
-            ['is_active', isActiveInt],
-            ['supplier_id', body.supplierId || null],
-            ['tenant_id', writeTenant],
-            ['created_at', now],
-            ['updated_at', now],
-          ])
-        );
+        if (ingCols.has('tenant_id') || tenantId === 'default') {
+          batchStmts.push(
+            buildDynamicInsert('ingredients', ingCols, [
+              ['id', id],
+              ['name', body.name],
+              ['sku', body.sku],
+              ['category', body.category || 'raw'],
+              ['unit', body.unit],
+              ['cost_per_unit', openingCost],
+              ['current_stock', openingStock],
+              ['min_stock', body.minStock || 0],
+              ['max_stock', body.maxStock || 0],
+              ['is_active', isActiveInt],
+              ['supplier_id', body.supplierId || null],
+              ['tenant_id', writeTenant],
+              ['created_at', now],
+              ['updated_at', now],
+            ])
+          );
+        }
         if (invCols && (invCols.has('tenant_id') || tenantId === 'default')) {
           batchStmts.push(
             buildDynamicInsert(
@@ -901,23 +905,27 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
                 now,
                 now
               ) as unknown as CanonicalD1Statement,
-              db.prepare(
-                `INSERT INTO ingredients (id, name, sku, category, unit, cost_per_unit, current_stock, min_stock, max_stock, is_active, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-              ).bind(
-                id,
-                body.name,
-                body.sku,
-                body.category || 'raw',
-                body.unit,
-                openingCost,
-                openingStock,
-                body.minStock || 0,
-                body.maxStock || 0,
-                isActiveInt,
-                now,
-                now
-              ) as unknown as CanonicalD1Statement,
+              ...(ingColsHasTenant
+                ? [
+                    db.prepare(
+                      `INSERT INTO ingredients (id, name, sku, category, unit, cost_per_unit, current_stock, min_stock, max_stock, is_active, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+                    ).bind(
+                      id,
+                      body.name,
+                      body.sku,
+                      body.category || 'raw',
+                      body.unit,
+                      openingCost,
+                      openingStock,
+                      body.minStock || 0,
+                      body.maxStock || 0,
+                      isActiveInt,
+                      now,
+                      now
+                    ) as unknown as CanonicalD1Statement,
+                  ]
+                : []),
             ]);
           } else {
             throw lastErr;
@@ -1002,11 +1010,18 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
     let ingredient: any = null;
     if (!usingCanonical) {
       ingredient = await db.prepare('SELECT * FROM ingredients WHERE id = ?').bind(id).first();
-    } else {
+    }
+    if (!ingredient) {
+      // Non-default tenants with a tenant-less legacy `ingredients` table only get an
+      // `inventory_items` row, so the response must read the mirror when the legacy lookup misses.
       ingredient = await db
-        .prepare('SELECT *, id as sku, COALESCE(cost_per_unit, unit_cost, 0) as cost_per_unit FROM inventory_items WHERE id = ?')
+        .prepare('SELECT *, COALESCE(sku, id) as sku, COALESCE(cost_per_unit, unit_cost, 0) as cost_per_unit FROM inventory_items WHERE id = ?')
         .bind(id)
-        .first();
+        .first()
+        .catch(() => null);
+      if (!ingredient) {
+        ingredient = await db.prepare('SELECT * FROM inventory_items WHERE id = ?').bind(id).first().catch(() => null);
+      }
       if (ingredient) {
         ingredient = { ...ingredient, sku: body.sku };
       }
