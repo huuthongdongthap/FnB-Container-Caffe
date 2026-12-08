@@ -9,7 +9,6 @@ import { OVERDUE_THRESHOLD_MIN, WARNING_THRESHOLD_MIN, MAX_METRIC_AGE_SECONDS, p
 import { isSameSessionSnapshot, readSessionSnapshot, subscribeSessionChange } from '@/lib/client-session';
 import { KitchenOrder, KitchenStation } from './kitchen-display-types';
 import KitchenOrderCard from './kitchen-display-order-card';
-import { useShiftAttendance } from '@/hooks/use-shift-attendance';
 import {
   wrap, header, title, empty, kdsGrid, countRow,
   countBadge, retryBtn,
@@ -144,23 +143,14 @@ export default function KitchenDisplay() {
   const [showShiftModal, setShowShiftModal] = useState(false);
   const [shiftBusy, setShiftBusy] = useState(false);
   const [shiftStatusMsg, setShiftStatusMsg] = useState<string | null>(null);
-  const { activeShiftId, isLoading: attendanceLoading, error: attendanceError, fetchAttendance } = useShiftAttendance(showShiftModal);
-  const clockUnavailable = shiftBusy || attendanceLoading || Boolean(attendanceError);
+  const { activeShiftId, isLoading: attendanceLoading, error: attendanceError, fetchAttendance, isClockedIn, isError: attendanceErrorObj } = useShiftAttendance(showShiftModal);
+  const clockUnavailable = shiftBusy || attendanceLoading || Boolean(attendanceError || attendanceErrorObj);
   const [sessionRole, setSessionRole] = useState<string | undefined>(() => readSessionSnapshot().role);
   const [dismissedCancelledIds, setDismissedCancelledIds] = useState<Set<string>>(() => new Set());
   const pollRef = useRef<ReturnType<typeof setInterval>>(null);
   const abortRef = useRef<AbortController | null>(null);
   const requestSeqRef = useRef(0);
   const inFlightRef = useRef(new Set<string>());
-
-  // Attendance status gate
-  const {
-    attendance: shiftAttendance,
-    isClockedIn,
-    isError: attendanceError,
-    error: attendanceErrorObj,
-    isLoading: attendanceLoading,
-  } = useShiftAttendance();
 
   // When attendance state is known and user is not clocked in, or attendance fetch failed, treat mutations as blocked.
   // Note: while loading, we allow mutations — the backend enforces authorization anyway.
@@ -465,12 +455,10 @@ export default function KitchenDisplay() {
         fontSize: 13,
         fontWeight: 600,
       }}>
-        {shiftAttendance?.status === 'active' ? (
+        {isClockedIn ? (
           <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            🕒 ACTIVE · {shiftAttendance.checkIn ? new Date(shiftAttendance.checkIn).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'IN'}
+            🕒 ACTIVE · SHIFT_ID:{activeShiftId ?? 'N/A'}
           </span>
-        ) : shiftAttendance?.status === 'scheduled' ? (
-          '🕕 Scheduled — cannot clock out'
         ) : attendanceLoading ? (
           '⏳ Loading attendance...'
         ) : attendanceError ? (

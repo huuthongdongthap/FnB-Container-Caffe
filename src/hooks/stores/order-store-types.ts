@@ -1,6 +1,5 @@
 /* ─── Canonical Customer-Safe DTO (mirrors worker/src/schemas/orders.ts) ───── */
 export interface CustomerOrderItem {
-  menuItemId?: string | null;
   name: string;
   quantity: number;
   unitPriceCents: number;

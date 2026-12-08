@@ -70,43 +70,14 @@ export default function FranchiseReportsPage() {
   const locationsError = locationsQuery.error instanceof Error
     ? locationsQuery.error.message
     : locationsQuery.isError
-<<<<<<< HEAD
-      ? 'Không thể tải danh sách cửa hàng / Failed to load locations'
-=======
       ? 'Không thể tải danh sách điểm'
->>>>>>> dfd834c3 (fix: preserve customer checkout state and correct staff reporting)
       : null;
 
   // Track partial metric failures
-  const metricsQuery = useQuery<{
-    data: FranchiseLocationMetrics[];
-    failedCount: number;
-  }>({
+  const metricsQuery = useQuery({
     queryKey: ['admin-franchise-metrics', locations.map((l) => l.id).join(','), startDate, endDate],
     enabled: locations.length > 0,
     queryFn: async () => {
-<<<<<<< HEAD
-      let failedCount = 0;
-      const settled = await Promise.allSettled(
-        locations.map(async (loc) => {
-          try {
-            const res = await apiFetch<{ success: boolean; data: FranchiseLocationMetrics }>(
-              `/api/franchise/locations/${encodeURIComponent(loc.id)}/metrics?start_date=${encodeURIComponent(startDate)}&end_date=${encodeURIComponent(endDate)}`
-            );
-            return { success: true, data: res.data, failed: false };
-          } catch {
-            failedCount++;
-            return { success: false, data: null as any, failed: true };
-          }
-        })
-      );
-      const results = settled
-        .filter((r): r is PromiseFulfilledResult<{ success: true; data: FranchiseLocationMetrics; failed: boolean }> =>
-          r.status === 'fulfilled' && r.value.success && r.value.data
-        )
-        .map((r) => r.value.data);
-      return { data: results, failedCount };
-=======
       // Per-location metrics first (works for single or multiple locations)
       const settled = await Promise.allSettled(
         locations.map(async (loc) => {
@@ -146,23 +117,16 @@ export default function FranchiseReportsPage() {
         }
       }
       return { rows, failedLocations };
->>>>>>> dfd834c3 (fix: preserve customer checkout state and correct staff reporting)
     },
     select: (result) => ({
-      data: result.data,
-      failedCount: result.failedCount,
+      data: result.rows,
+      failedCount: result.failedLocations.length,
     }),
   });
 
-<<<<<<< HEAD
   const rows = metricsQuery.data?.data ?? [];
   const partialFailure = (metricsQuery.data?.failedCount ?? 0) > 0;
-=======
-  const rows = metricsQuery.data?.rows ?? [];
-  const failedLocations = metricsQuery.data?.failedLocations ?? [];
-  const partialFailure = failedLocations.length > 0;
-  const allFailed = locations.length > 0 && rows.length === 0 && failedLocations.length === locations.length;
->>>>>>> dfd834c3 (fix: preserve customer checkout state and correct staff reporting)
+  const allFailed = locations.length > 0 && rows.length === 0 && metricsQuery.data?.failedCount === locations.length;
   const totalGross = rows.reduce((sum, r) => sum + r.gross_sales, 0);
   const totalRoyalty = rows.reduce((sum, r) => sum + r.royalty_amount, 0);
   const totalNetPayout = rows.reduce((sum, r) => sum + r.net_franchisee_payout, 0);
@@ -187,11 +151,7 @@ export default function FranchiseReportsPage() {
         </div>
         <div className="flex flex-wrap gap-2">
           <label className="text-xs font-medium text-[var(--aura-chrome-soft)] ml-auto mr-2">
-<<<<<<< HEAD
-            Từ ngày
-=======
             {t('fromDate', 'Từ ngày')}
->>>>>>> dfd834c3 (fix: preserve customer checkout state and correct staff reporting)
           </label>
           <input
             type="date"
@@ -211,21 +171,7 @@ export default function FranchiseReportsPage() {
         </div>
       </div>
 
-<<<<<<< HEAD
-      {partialFailure && (
-        <div
-          role="alert"
-          className="flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200"
-        >
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-          <div>
-            <p className="font-semibold">
-              Không thể tải dữ liệu cho {(metricsQuery.data?.failedCount ?? 0)} chi nhánh:
-            </p>
-            <p className="text-xs text-amber-200/80">Vui lòng thử lại sau / Failed locations unavailable</p>
-          </div>
-=======
-      {locationsError || locationsQuery.isLoading || metricsQuery.isLoading || !allRowsAvailable || locations.length === 0 || partialFailure ? null : (
+      {locationsError || locationsQuery.isLoading || metricsQuery.isLoading || !allRowsAvailable || locations.length === 0 ? null : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <StatsCard
             title="Tổng doanh thu chuỗi (Gross Sales)"
@@ -245,34 +191,34 @@ export default function FranchiseReportsPage() {
             type="revenue"
             icon={<LayoutGrid className="h-6 w-6 text-sky-400" />}
           />
->>>>>>> dfd834c3 (fix: preserve customer checkout state and correct staff reporting)
+        </div>
+      )}
+      {partialFailure && (
+        <div
+          role="alert"
+          className="flex items-start gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-amber-200"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+          <div>
+            <p className="font-semibold">
+              Không thể tải dữ liệu cho {(metricsQuery.data?.failedCount ?? 0)} chi nhánh:
+            </p>
+            <p className="text-xs text-amber-200/80">Vui lòng thử lại sau / Failed locations unavailable</p>
+          </div>
         </div>
       )}
 
       <Card className="overflow-x-auto p-4">
         {locationsError ? (
           <div className="py-8 text-center">
-<<<<<<< HEAD
-            <p className="text-sm text-red-400 mb-2">Lỗi tải dữ liệu: {locationsError}</p>
-=======
             <p className="text-sm text-red-400 mb-2">
               {t('locationsError', 'Không thể tải danh sách điểm')}
             </p>
->>>>>>> dfd834c3 (fix: preserve customer checkout state and correct staff reporting)
             <button
               type="button"
               onClick={() => locationsQuery.refetch()}
               className="rounded-lg bg-white/10 px-4 py-2 text-sm text-white hover:bg-white/20"
             >
-<<<<<<< HEAD
-              Thử lại / Retry
-            </button>
-          </div>
-        ) : locationsQuery.isLoading ? (
-          <p className="py-8 text-center text-sm text-white/60">Đang tải số liệu nhượng quyền...</p>
-        ) : metricsQuery.isLoading ? (
-          <p className="py-8 text-center text-sm text-white/60">Đang tải chỉ số doanh thu...</p>
-=======
               {t('retry', 'Thử lại')}
             </button>
           </div>
@@ -284,20 +230,6 @@ export default function FranchiseReportsPage() {
           <p className="py-8 text-center text-sm text-white/60">
             {t('loadingMetrics', 'Đang tải chỉ số doanh thu...')}
           </p>
-        ) : allFailed ? (
-          <div className="py-8 text-center">
-            <p className="text-sm text-red-400 mb-2">
-              {t('metricsError', 'Không thể tải dữ liệu cho các điểm')}
-            </p>
-            <button
-              type="button"
-              onClick={() => metricsQuery.refetch()}
-              className="rounded-lg bg-white/10 px-4 py-2 text-sm text-white hover:bg-white/20"
-            >
-              {t('retry', 'Thử lại')}
-            </button>
-          </div>
->>>>>>> dfd834c3 (fix: preserve customer checkout state and correct staff reporting)
         ) : locations.length === 0 ? (
           <p className="py-8 text-center text-sm text-white/60">
             {t('empty.noLocations', 'Không có điểm bán nhượng quyền nào')}
@@ -309,10 +241,6 @@ export default function FranchiseReportsPage() {
         ) : (
           <>
             {partialFailure && (
-<<<<<<< HEAD
-              <div className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700">
-                Một số chỉ số doanh thu không khả dụng / Some revenue data unavailable
-=======
               <div className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm text-amber-700 flex items-center gap-2">
                 <AlertTriangle className="inline h-4 w-4 mr-1" />
                 {t('partialFailure', 'Một phần cho một số điểm thất bại')}
@@ -323,7 +251,6 @@ export default function FranchiseReportsPage() {
                 >
                   {t('retry', 'Thử lại')}
                 </button>
->>>>>>> dfd834c3 (fix: preserve customer checkout state and correct staff reporting)
               </div>
             )}
             <table className="w-full min-w-[680px] text-left text-sm">
@@ -338,21 +265,7 @@ export default function FranchiseReportsPage() {
                   <th className="py-3 text-right">Đối tác thực nhận</th>
                 </tr>
               </thead>
-<<<<<<< HEAD
               <tbody className="divide-y divide-white/5">
-                {rows.map((row) => (
-                  <tr key={row.location_id}>
-                    <td className="py-3 pr-4 font-mono text-xs">{row.code}</td>
-                    <td className="py-3 pr-4 font-medium">{row.name}</td>
-                    <td className="py-3 pr-4 text-right">{row.order_count}</td>
-                    <td className="py-3 pr-4 text-right">{formatVnd(row.gross_sales)}</td>
-                    <td className="py-3 pr-4 text-right">{row.royalty_percentage}%</td>
-                    <td className="py-3 pr-4 text-right font-semibold text-emerald-400">{formatVnd(row.royalty_amount)}</td>
-                    <td className="py-3 text-right">{formatVnd(row.net_franchisee_payout)}</td>
-                  </tr>
-                ))}
-=======
-              <tbody>
                 {locations.map((loc) => {
                   const row = rows.find((r) => r.location_id === loc.id);
                   const hasRow = row != null;
@@ -370,7 +283,6 @@ export default function FranchiseReportsPage() {
                     </tr>
                   );
                 })}
->>>>>>> dfd834c3 (fix: preserve customer checkout state and correct staff reporting)
               </tbody>
             </table>
           </>
