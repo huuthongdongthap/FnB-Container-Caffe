@@ -7,6 +7,7 @@
  */
 
 import { ErpnextClient } from '../erpnext/client/core';
+import { decryptTenantSecretOrPlaintext } from './tenant-secrets';
 
 export interface ErpnextCredentials {
   url: string;
@@ -15,12 +16,19 @@ export interface ErpnextCredentials {
   source: 'kv' | 'env';
 }
 
+export interface ErpnextCredentialResolution {
+  credentials: ErpnextCredentials | null;
+  decryptFailed: boolean;
+}
+
 export interface ErpnextCredentialEnv {
   AUTH_KV?: { get: (key: string) => Promise<string | null> };
   ERPNEXT_URL?: string;
   ERPNEXT_API_KEY?: string;
   ERPNEXT_API_SECRET?: string;
   ERPNEXT_SYNC_ENABLED?: string;
+  TENANT_SECRETS_KEY?: string;
+  JWT_SECRET?: string;
 }
 
 export function normalizeErpnextTenant(tenantId?: string | null): string {
@@ -31,14 +39,15 @@ export function normalizeErpnextTenant(tenantId?: string | null): string {
   return trimmed;
 }
 
-export async function resolveTenantErpnextCredentials(
+export async function resolveTenantErpnextCredentialsDetailed(
   env: ErpnextCredentialEnv | Record<string, unknown> | undefined | null,
   tenantId?: string | null,
-): Promise<ErpnextCredentials | null> {
-  if (!env) return null;
+): Promise<ErpnextCredentialResolution> {
+  if (!env) return { credentials: null, decryptFailed: false };
   const typedEnv = env as ErpnextCredentialEnv;
   const effectiveTenant = normalizeErpnextTenant(tenantId);
   const isNonDefaultTenant = effectiveTenant !== 'default';
+  const masterKey = typedEnv.TENANT_SECRETS_KEY || typedEnv.JWT_SECRET;
 
   const kv = typedEnv.AUTH_KV;
   if (kv && typeof kv.get === 'function') {
@@ -53,24 +62,35 @@ export async function resolveTenantErpnextCredentials(
           kv.get(`${prefix}:api_secret`),
         ]);
         if (kvUrl && kvKey && kvSecret) {
-          return {
-            url: kvUrl.trim().replace(/\/$/, ''),
-            apiKey: kvKey.trim(),
-            apiSecret: kvSecret.trim(),
-            source: 'kv',
-          };
+          try {
+            const [plainKey, plainSecret] = await Promise.all([
+              decryptTenantSecretOrPlaintext(kvKey, masterKey, effectiveTenant),
+              decryptTenantSecretOrPlaintext(kvSecret, masterKey, effectiveTenant),
+            ]);
+            return {
+              credentials: {
+                url: kvUrl.trim().replace(/\/$/, ''),
+                apiKey: plainKey,
+                apiSecret: plainSecret,
+                source: 'kv',
+              },
+              decryptFailed: false,
+            };
+          } catch {
+            return { credentials: null, decryptFailed: true };
+          }
         }
       }
     } catch {
       if (isNonDefaultTenant) {
-        return null;
+        return { credentials: null, decryptFailed: false };
       }
     }
   }
 
   // Non-default tenants never inherit global env ERPNext credentials.
   if (isNonDefaultTenant) {
-    return null;
+    return { credentials: null, decryptFailed: false };
   }
 
   const envUrl = typeof typedEnv.ERPNEXT_URL === 'string' ? typedEnv.ERPNEXT_URL.trim().replace(/\/$/, '') : '';
@@ -78,15 +98,34 @@ export async function resolveTenantErpnextCredentials(
   const envSecret = typeof typedEnv.ERPNEXT_API_SECRET === 'string' ? typedEnv.ERPNEXT_API_SECRET.trim() : '';
 
   if (!envUrl || !envKey || !envSecret) {
-    return null;
+    return { credentials: null, decryptFailed: false };
   }
 
-  return {
-    url: envUrl,
-    apiKey: envKey,
-    apiSecret: envSecret,
-    source: 'env',
-  };
+  try {
+    const [plainKey, plainSecret] = await Promise.all([
+      decryptTenantSecretOrPlaintext(envKey, masterKey, effectiveTenant),
+      decryptTenantSecretOrPlaintext(envSecret, masterKey, effectiveTenant),
+    ]);
+    return {
+      credentials: {
+        url: envUrl,
+        apiKey: plainKey,
+        apiSecret: plainSecret,
+        source: 'env',
+      },
+      decryptFailed: false,
+    };
+  } catch {
+    return { credentials: null, decryptFailed: true };
+  }
+}
+
+export async function resolveTenantErpnextCredentials(
+  env: ErpnextCredentialEnv | Record<string, unknown> | undefined | null,
+  tenantId?: string | null,
+): Promise<ErpnextCredentials | null> {
+  const result = await resolveTenantErpnextCredentialsDetailed(env, tenantId);
+  return result.credentials;
 }
 
 export async function resolveTenantErpnextClient(

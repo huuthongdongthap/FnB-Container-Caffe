@@ -286,92 +286,68 @@ async function restoreInventoryForOrderInternal(
 
   try {
     let movements: { results: Array<{ id?: string; ingredient_id: string; quantity: number }> };
-    // Query BOTH SKU ('out') and BOM ('consumption', 'order_deduction', 'deduction') movements
-    // so hybrid orders containing both retail SKUs and recipe-based drinks restore all stock.
-    const collectedMovements: Array<{ id?: string; ingredient_id: string; quantity: number }> = [];
-    const seenMovKeys = new Set<string>();
-    const appendMovements = (rows?: Array<{ id?: string; ingredient_id: string; quantity: number }>) => {
-      for (const row of rows || []) {
-        const key = row.id ? `id:${row.id}` : `ing:${row.ingredient_id}:${row.quantity}`;
-        if (seenMovKeys.has(key)) continue;
-        seenMovKeys.add(key);
-        collectedMovements.push(row);
-      }
-    };
-
     try {
-      const skuMovs = await env.AURA_DB.prepare(
+      movements = await env.AURA_DB.prepare(
         `SELECT id, ingredient_id, quantity FROM stock_movements WHERE reference_id = ? AND type = 'out' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
       )
         .bind(orderId, effectiveTenant)
         .all<{ id?: string; ingredient_id: string; quantity: number }>();
-      appendMovements(skuMovs.results);
     } catch {
       if (effectiveTenant === 'default') {
         try {
-          const skuMovs = await env.AURA_DB.prepare(
+          movements = await env.AURA_DB.prepare(
             `SELECT id, ingredient_id, quantity FROM stock_movements WHERE reference_id = ? AND type = 'out'`
           )
             .bind(orderId)
             .all<{ id?: string; ingredient_id: string; quantity: number }>();
-          appendMovements(skuMovs.results);
         } catch {
-          const skuMovs = await env.AURA_DB.prepare(
+          movements = await env.AURA_DB.prepare(
             `SELECT ingredient_id, quantity FROM stock_movements WHERE reference_id = ? AND type = 'out'`
           )
             .bind(orderId)
             .all<{ id?: string; ingredient_id: string; quantity: number }>();
-          appendMovements(skuMovs.results);
         }
+      } else {
+        movements = { results: [] };
       }
     }
 
-    try {
-      const bomMovs = await env.AURA_DB.prepare(
-        `SELECT id, ingredient_id, quantity FROM stock_movements
-         WHERE reference_id = ? AND reference_type = 'order' AND type IN ('consumption', 'order_deduction', 'deduction')
-           AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
-      )
-        .bind(orderId, effectiveTenant)
-        .all<{ id?: string; ingredient_id: string; quantity: number }>();
-      appendMovements(bomMovs.results);
-    } catch {
-      if (effectiveTenant === 'default') {
-        try {
-          const fallbackMovs = await env.AURA_DB.prepare(
-            `SELECT id, ingredient_id, quantity FROM stock_movements
-             WHERE reference_id = ? AND reference_type = 'order' AND type = 'consumption'`
-          )
-            .bind(orderId)
-            .all<{ id?: string; ingredient_id: string; quantity: number; tenant_id?: string | null }>();
-          appendMovements(
-            (fallbackMovs.results || []).filter((m) => matchesItemTenant(m as unknown as Record<string, unknown>))
-          );
-        } catch {
-          // Ignore if consumption movements cannot be queried in minimal schema
-        }
+    if (!movements.results || movements.results.length === 0) {
+      try {
+        movements = await env.AURA_DB.prepare(
+          `SELECT id, ingredient_id, quantity FROM stock_movements
+           WHERE reference_id = ? AND reference_type = 'order' AND type IN ('consumption', 'order_deduction', 'deduction')
+             AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
+        )
+          .bind(orderId, effectiveTenant)
+          .all<{ id?: string; ingredient_id: string; quantity: number }>();
+      } catch {
+        movements = { results: [] };
+      }
+      if ((!movements.results || movements.results.length === 0) && effectiveTenant === 'default') {
+        const fallbackMovs = await env.AURA_DB.prepare(
+          `SELECT id, ingredient_id, quantity FROM stock_movements
+           WHERE reference_id = ? AND reference_type = 'order' AND type = 'consumption'`
+        )
+          .bind(orderId)
+          .all<{ id?: string; ingredient_id: string; quantity: number; tenant_id?: string | null }>();
+        movements = {
+          results: (fallbackMovs.results || []).filter((m) => matchesItemTenant(m as unknown as Record<string, unknown>)),
+        };
       }
     }
-
-    movements = { results: collectedMovements };
 
     if (!movements.results || movements.results.length === 0) return;
 
     const now = new Date().toISOString();
     const canonicalDb = env.AURA_DB as unknown as CanonicalD1Database;
-    const [smCols, invCols] = await Promise.all([
-      getTableColumns(canonicalDb, 'stock_movements'),
-      getTableColumns(canonicalDb, 'inventory_items'),
-    ]);
+    const smCols = await getTableColumns(canonicalDb, 'stock_movements');
     const hasSmUnitCost = Boolean(smCols?.has('unit_cost'));
-    const hasInvMirror = Boolean(invCols && invCols.has('current_stock'));
-    const hasInvTenantCol = Boolean(invCols?.has('tenant_id'));
 
-    const opsWithMirror = [];
     const ops = [];
     const fallbackOps = [];
-    const _mirrorOps = [];
-    const _fallbackMirrorOps = [];
+    const mirrorOps = [];
+    const fallbackMirrorOps = [];
     const handledIngredientIds = new Set<string>();
     const seenMovementIds = new Set<string>();
     const movementWasteItems: Array<{ ingredientId: string; quantity: number }> = [];
@@ -402,18 +378,18 @@ async function restoreInventoryForOrderInternal(
       // Partial schema
     }
 
-    let _hasInventoryItemsMirror = false;
-    let _hasInventoryItemsTenantCol = false;
+    let hasInventoryItemsMirror = false;
+    let hasInventoryItemsTenantCol = false;
     try {
       const probe = env.AURA_DB.prepare('SELECT id, tenant_id FROM inventory_items LIMIT 1') as any;
       if (typeof probe.all === 'function') {
         await probe.all();
-        _hasInventoryItemsMirror = true;
-        _hasInventoryItemsTenantCol = true;
+        hasInventoryItemsMirror = true;
+        hasInventoryItemsTenantCol = true;
       } else if (typeof probe.first === 'function') {
         await probe.first();
-        _hasInventoryItemsMirror = true;
-        _hasInventoryItemsTenantCol = true;
+        hasInventoryItemsMirror = true;
+        hasInventoryItemsTenantCol = true;
       }
     } catch {
       if (effectiveTenant === 'default') {
@@ -421,13 +397,13 @@ async function restoreInventoryForOrderInternal(
           const probe = env.AURA_DB.prepare('SELECT id FROM inventory_items LIMIT 1') as any;
           if (typeof probe.all === 'function') {
             await probe.all();
-            _hasInventoryItemsMirror = true;
+            hasInventoryItemsMirror = true;
           } else if (typeof probe.first === 'function') {
             await probe.first();
-            _hasInventoryItemsMirror = true;
+            hasInventoryItemsMirror = true;
           }
         } catch {
-          _hasInventoryItemsMirror = false;
+          hasInventoryItemsMirror = false;
         }
       }
     }
@@ -482,22 +458,6 @@ async function restoreInventoryForOrderInternal(
               'UPDATE ingredients SET current_stock = current_stock + ?, updated_at = ? WHERE id = ?'
             ).bind(absQty, now, mov.ingredient_id);
         ops.push(ingRestoreStmt);
-        opsWithMirror.push(ingRestoreStmt);
-        if (!smCols || hasInvMirror) {
-          if (hasInvTenantCol || !smCols) {
-            opsWithMirror.push(
-              env.AURA_DB.prepare(
-                "UPDATE inventory_items SET current_stock = current_stock + ?, updated_at = ? WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-              ).bind(absQty, now, mov.ingredient_id, effectiveTenant)
-            );
-          } else if (effectiveTenant === 'default') {
-            opsWithMirror.push(
-              env.AURA_DB.prepare(
-                'UPDATE inventory_items SET current_stock = current_stock + ?, updated_at = ? WHERE id = ?'
-              ).bind(absQty, now, mov.ingredient_id)
-            );
-          }
-        }
         fallbackOps.push(
           env.AURA_DB.prepare(
             'UPDATE ingredients SET current_stock = current_stock + ?, updated_at = ? WHERE id = ?'
@@ -520,8 +480,7 @@ async function restoreInventoryForOrderInternal(
           ).bind(restoreMovId, mov.ingredient_id, movType, movQty, orderId, 'order', movNote, now, effectiveTenant, ingUnitCost)
         : movInsertLegacy;
 
-      ops.push(movInsertLegacy);
-      opsWithMirror.push(movInsertExact);
+      ops.push(movInsertExact);
 
       fallbackOps.push(
         env.AURA_DB.prepare(
@@ -531,23 +490,48 @@ async function restoreInventoryForOrderInternal(
 
       if (spoiled) {
         movementWasteItems.push({ ingredientId: mov.ingredient_id, quantity: absQty });
+      } else if (hasInventoryItemsMirror && !restoredInventoryItemIds.has(mov.ingredient_id)) {
+        mirrorOps.push(
+          hasInventoryItemsTenantCol
+            ? env.AURA_DB.prepare(
+                "UPDATE inventory_items SET current_stock = current_stock + ?, updated_at = datetime('now') WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+              ).bind(absQty, mov.ingredient_id, effectiveTenant)
+            : env.AURA_DB.prepare(
+                "UPDATE inventory_items SET current_stock = current_stock + ?, updated_at = datetime('now') WHERE id = ?"
+              ).bind(absQty, mov.ingredient_id)
+        );
+        fallbackMirrorOps.push(
+          env.AURA_DB.prepare(
+            "UPDATE inventory_items SET current_stock = current_stock + ?, updated_at = datetime('now') WHERE id = ?"
+          ).bind(absQty, mov.ingredient_id)
+        );
       }
     }
     if (ops.length > 0) {
-      if (smCols) {
-        // Columns were introspected up front — execute the single exact batch with no retries
-        await env.AURA_DB.batch(opsWithMirror);
-      } else {
-        try {
-          await env.AURA_DB.batch(opsWithMirror);
-        } catch (mirrorErr) {
+      const atomicOps = mirrorOps.length > 0 ? [...ops, ...mirrorOps] : ops;
+      try {
+        await env.AURA_DB.batch(atomicOps);
+      } catch (batchErr) {
+        if (mirrorOps.length > 0 && /inventory_items/i.test(String(batchErr))) {
           try {
-            if (!isSchemaCompatError(mirrorErr) && effectiveTenant !== 'default') throw mirrorErr;
             await env.AURA_DB.batch(ops);
-          } catch (batchErr) {
-            if (effectiveTenant !== 'default') throw batchErr;
+          } catch (innerErr) {
+            if (effectiveTenant !== 'default') throw innerErr;
             await env.AURA_DB.batch(fallbackOps);
           }
+        } else if (effectiveTenant === 'default') {
+          const fallbackAtomicOps = fallbackMirrorOps.length > 0 ? [...fallbackOps, ...fallbackMirrorOps] : fallbackOps;
+          try {
+            await env.AURA_DB.batch(fallbackAtomicOps);
+          } catch (fallbackErr) {
+            if (fallbackMirrorOps.length > 0 && /inventory_items/i.test(String(fallbackErr))) {
+              await env.AURA_DB.batch(fallbackOps);
+            } else {
+              throw fallbackErr;
+            }
+          }
+        } else {
+          throw batchErr;
         }
       }
       for (const w of movementWasteItems) {
@@ -619,30 +603,6 @@ export async function deductInventoryForOrder(
   };
   if (orderId) {
     try {
-      let existingMovement: { id?: string } | null = null;
-      try {
-        existingMovement = await env.AURA_DB.prepare(
-          "SELECT id FROM stock_movements WHERE reference_id = ? AND reference_type = 'order' AND type IN ('order_consumption', 'consumption', 'deduction', 'order_deduction', 'sale', 'out') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? LIMIT 1"
-        )
-          .bind(orderId, effectiveTenant)
-          .first<{ id?: string }>();
-      } catch {
-        if (effectiveTenant === 'default') {
-          existingMovement = await env.AURA_DB.prepare(
-            "SELECT id FROM stock_movements WHERE reference_id = ? AND reference_type = 'order' AND type IN ('order_consumption', 'consumption', 'deduction', 'order_deduction', 'sale', 'out') LIMIT 1"
-          )
-            .bind(orderId)
-            .first<{ id?: string }>()
-            .catch(() => null);
-        }
-      }
-      if (existingMovement?.id) {
-        return;
-      }
-    } catch {
-      // Optional stock_movements query in partial test mocks
-    }
-    try {
       let existingTx: { id?: string } | null = null;
       try {
         existingTx = await env.AURA_DB.prepare(
@@ -677,6 +637,47 @@ export async function deductInventoryForOrder(
     );
     if (bomRes.alreadyDeducted) {
       return;
+    }
+    if (bomRes.ok && bomRes.depletions.length > 0) {
+      for (const dep of bomRes.depletions) {
+        try {
+          await env.AURA_DB.prepare(
+            "UPDATE inventory_items SET current_stock = COALESCE((SELECT current_stock FROM ingredients WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?), current_stock - ?), updated_at = datetime('now') WHERE id = ? AND (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?2)"
+          )
+            .bind(dep.ingredientId, effectiveTenant, dep.quantity, dep.ingredientId, effectiveTenant)
+            .run();
+        } catch {
+          try {
+            await env.AURA_DB.prepare(
+              "UPDATE inventory_items SET current_stock = current_stock - ?, updated_at = datetime('now') WHERE id = ? AND (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?3)"
+            )
+              .bind(dep.quantity, dep.ingredientId, effectiveTenant)
+              .run();
+          } catch {
+            // Best-effort sync when inventory_items shares ingredient IDs
+          }
+        }
+      }
+    }
+    if (bomRes.ok && orderId) {
+      try {
+        const syncedRows = await env.AURA_DB.prepare(
+          "SELECT DISTINCT ingredient_id FROM stock_movements WHERE reference_id = ? AND reference_type = 'order' AND type IN ('order_consumption', 'consumption', 'sale', 'out') AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+        )
+          .bind(orderId, effectiveTenant)
+          .all<{ ingredient_id?: string }>();
+        for (const row of syncedRows?.results || []) {
+          if (!row?.ingredient_id) continue;
+          await env.AURA_DB.prepare(
+            "UPDATE inventory_items SET current_stock = COALESCE((SELECT current_stock FROM ingredients WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?), current_stock), updated_at = datetime('now') WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          )
+            .bind(row.ingredient_id, effectiveTenant, row.ingredient_id, effectiveTenant)
+            .run()
+            .catch(() => {});
+        }
+      } catch {
+        // Optional reconciliation in partial test mocks
+      }
     }
     bomProductIds = new Set(
       (bomRes.ok

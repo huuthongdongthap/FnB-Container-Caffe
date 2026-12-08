@@ -11,15 +11,7 @@ import {
   resolveInventoryTenant,
   verifyInventoryAccess,
 } from './inventory-auth';
-import {
-  buildStockGuardStmt,
-  executeAtomicStockMutation,
-  isCasConflictError,
-  isSchemaCompatError,
-  runAtomicBatch,
-  type CanonicalD1Database,
-  type CanonicalD1Statement,
-} from '@aura/domain-inventory';
+import { applyStockMovement } from './movement-stock-write';
 
 export { FORBIDDEN_TENANT_SENTINEL };
 
@@ -378,29 +370,20 @@ export function registerMovementHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     const expectedStock = body.expectedStock ?? body.expected_stock;
     const expectedUpdatedAt = body.expectedUpdatedAt ?? body.expected_updated_at;
     const targetStock = body.targetStock ?? body.target_stock;
-
-    // Re-read fresh stock row so a concurrent mutation between the first
-    // SELECT and CAS validation is detected (changes hook runs in afterFirst).
-    const freshTable = usingCanonical ? 'inventory_items' : 'ingredients';
-    const freshRow = await db
-      .prepare(`SELECT current_stock, updated_at FROM ${freshTable} WHERE id = ?`)
-      .bind(body.ingredientId)
-      .first<{ current_stock?: number; updated_at?: string }>()
-      .catch(() => null);
-    const freshStock = freshRow ? Number(freshRow.current_stock || 0) : Number(ingredient.current_stock || 0);
-    const freshUpdatedAt = freshRow ? String(freshRow.updated_at || '') : String(ingredient.updated_at || '');
-    const previousStock = freshStock;
+    const previousStock = Number(ingredient.current_stock || 0);
 
     if (
       expectedUpdatedAt !== undefined &&
-      String(freshUpdatedAt) !== String(expectedUpdatedAt)
+      ingredient.updated_at !== undefined &&
+      ingredient.updated_at !== null &&
+      String(ingredient.updated_at) !== String(expectedUpdatedAt)
     ) {
       return c.json(
         { success: false, error: 'Stock changed concurrently. Please reload and recount.' },
         409
       );
     }
-    if (expectedStock !== undefined && freshStock !== Number(expectedStock)) {
+    if (expectedStock !== undefined && previousStock !== Number(expectedStock)) {
       return c.json(
         { success: false, error: 'Stock changed concurrently. Please reload and recount.' },
         409
@@ -425,11 +408,6 @@ export function registerMovementHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     let id = `mov_${crypto.randomUUID()}`;
     const canonicalTxType = mapToCanonicalTxType(body.type, signedQty);
     const canonicalRefType = mapToCanonicalRefType(body.referenceType);
-    const movementUnitCost =
-      body.unitCost !== undefined && body.unitCost !== null && Number.isFinite(Number(body.unitCost))
-        ? Number(body.unitCost)
-        : Number(ingredient.cost_per_unit ?? ingredient.unit_cost ?? 0);
-
     const effectiveTenant = tenantId !== '*'
       ? tenantId
       : ((typeof ingredient?.tenant_id === 'string' && ingredient.tenant_id.trim() && ingredient.tenant_id.trim() !== '*' && ingredient.tenant_id.trim().toLowerCase() !== 'hq' ? ingredient.tenant_id.trim() : '') || 'default');
@@ -437,134 +415,44 @@ export function registerMovementHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
     if (!hasAnyTenantScope && tenantId !== 'default' && tenantId !== '*') {
       return c.json({ success: false, error: 'Tenant-scoped ingredient schema required' }, 503);
     }
-    if (!usingCanonical) {
-      const mutation = await executeAtomicStockMutation({
-        db: db as unknown as CanonicalD1Database,
-        tenantId: writeTenant,
-        ingredientId: body.ingredientId,
-        delta: signedQty,
-        movementType: body.type,
-        unitCost: movementUnitCost,
+    const writeResult = await applyStockMovement(db, {
+      usingCanonical,
+      ingredientId: body.ingredientId,
+      movementId: id,
+      now,
+      tenant: writeTenant,
+      ingredientHasTenantCol: hasIngredientTenantCol,
+      signedQty,
+      previousStock,
+      targetStock: isTargetStocktake ? Number(targetStock) : undefined,
+      expectedStock: expectedStock !== undefined ? Number(expectedStock) : undefined,
+      expectedUpdatedAt:
+        expectedUpdatedAt !== undefined && ingredient.updated_at !== undefined && ingredient.updated_at !== null
+          ? String(expectedUpdatedAt)
+          : undefined,
+      ledger: {
+        type: body.type,
+        canonicalType: canonicalTxType,
+        canonicalRefType,
         referenceId: body.referenceId || null,
         referenceType: body.referenceType || null,
         notes: body.notes || null,
         createdBy: user.id,
-        allowNegative: false,
-        hasTenantCol: hasIngredientTenantCol,
-        now,
-        // Transactional CAS: apply expected stock/version as SQL predicates so a
-        // concurrent mutation between the fresh read and the UPDATE is rejected.
-        // For target-stocktake the expected current stock/version is the freshly
-        // read previousStock/freshUpdatedAt (so the delta lands exactly on
-        // targetStock); otherwise it is the caller-supplied expectedStock /
-        // expectedUpdatedAt.
-        expectedStock: isTargetStocktake ? previousStock : expectedStock ?? undefined,
-        expectedUpdatedAt: isTargetStocktake ? freshUpdatedAt : expectedUpdatedAt ?? undefined,
-      });
-      if (!mutation.ok) {
-        if (mutation.code === 'CONFLICT') {
+      },
+    });
+    if (!writeResult.ok) {
+      switch (writeResult.reason) {
+        case 'insufficient':
           return c.json({ success: false, error: 'Insufficient stock' }, 400);
-        }
-        return c.json({ success: false, error: 'Failed to update stock for tenant' }, 500);
-      }
-      if (mutation.movementId) {
-        id = mutation.movementId;
-      }
-    } else {
-      const buildCanonicalStmts = (opts: { withGuard: boolean; withTenantCol: boolean }): CanonicalD1Statement[] => {
-        const stmts: CanonicalD1Statement[] = [];
-        const tenantWhere = opts.withTenantCol
-          ? " AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
-          : '';
-        const floorWhere = signedQty < 0 ? ' AND (COALESCE(current_stock, 0) + ?) >= 0' : '';
-        const invBinds: unknown[] = [signedQty, now, body.ingredientId];
-        if (signedQty < 0) invBinds.push(signedQty);
-        if (opts.withTenantCol) invBinds.push(writeTenant);
-
-        stmts.push(
-          db
-            .prepare(
-              `UPDATE inventory_items SET current_stock = COALESCE(current_stock, 0) + ?, updated_at = ? WHERE id = ?${floorWhere}${tenantWhere}`
-            )
-            .bind(...invBinds) as unknown as CanonicalD1Statement
-        );
-        if (opts.withGuard && signedQty < 0) {
-          stmts.push(buildStockGuardStmt(db as unknown as CanonicalD1Database));
-        }
-        if (opts.withTenantCol) {
-          stmts.push(
-            db
-              .prepare(
-                `INSERT INTO inventory_transactions (
-                  id, item_id, type, quantity, reference_type, reference_id, notes, tenant_id, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-              )
-              .bind(
-                id,
-                body.ingredientId,
-                canonicalTxType,
-                signedQty,
-                canonicalRefType,
-                body.referenceId || null,
-                body.notes || body.type || null,
-                writeTenant,
-                now
-              ) as unknown as CanonicalD1Statement
-          );
-        } else {
-          stmts.push(
-            db
-              .prepare(
-                `INSERT INTO inventory_transactions (
-                  id, item_id, type, quantity, reference_type, reference_id, notes, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-              )
-              .bind(
-                id,
-                body.ingredientId,
-                canonicalTxType,
-                signedQty,
-                canonicalRefType,
-                body.referenceId || null,
-                body.notes || body.type || null,
-                now
-              ) as unknown as CanonicalD1Statement
-          );
-        }
-        return stmts;
-      };
-
-      const canonicalAttempts: Array<{ withGuard: boolean; withTenantCol: boolean }> = [
-        { withGuard: true, withTenantCol: true },
-        { withGuard: false, withTenantCol: true },
-      ];
-      if (tenantId === 'default' && writeTenant === 'default') {
-        canonicalAttempts.push({ withGuard: false, withTenantCol: false });
-      }
-
-      let applied = false;
-      for (let i = 0; i < canonicalAttempts.length; i++) {
-        const attempt = canonicalAttempts[i];
-        try {
-          const results = await runAtomicBatch(db as unknown as CanonicalD1Database, buildCanonicalStmts(attempt));
-          const changes = results[0]?.meta?.changes;
-          if (signedQty < 0 && typeof changes === 'number' && changes === 0) {
-            return c.json({ success: false, error: 'Insufficient stock' }, 400);
-          }
-          applied = true;
-          break;
-        } catch (err) {
-          if (isCasConflictError(err)) {
-            return c.json({ success: false, error: 'Insufficient stock' }, 400);
-          }
-          if (isSchemaCompatError(err) && i < canonicalAttempts.length - 1) {
-            continue;
-          }
+        case 'tenant_write_failed':
           return c.json({ success: false, error: 'Failed to update stock for tenant' }, 500);
-        }
-      }
-      if (!applied) {
-        return c.json({ success: false, error: 'Failed to update stock for tenant' }, 500);
+        case 'not_found':
+          return c.json({ success: false, error: 'Ingredient not found' }, 404);
+        default:
+          return c.json(
+            { success: false, error: 'Stock changed concurrently. Please reload and recount.' },
+            409
+          );
       }
     }
 

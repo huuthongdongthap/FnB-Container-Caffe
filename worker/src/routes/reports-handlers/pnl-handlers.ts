@@ -216,7 +216,7 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
       }
     }
 
-    // 2b. Canonical Ingredient Stock Movements COGS & Waste (historical unit_cost with fallback to ingredient cost_per_unit)
+    // 2b. BOM Ingredient Stock Movements COGS & Waste (consumption net of cancelled-order restock/reversal + waste)
     let bomMovementRows: { date: string; cogs: number; waste_cost: number }[] = [];
     const smTf = buildTenantClause(tenantId, 'sm');
     const bomQueries = [
@@ -456,13 +456,13 @@ export function registerPnlHandlers(app: Hono<{ Bindings: Env }>) {
       const netRevenue = baseNetBeforeRefunds - refunds;
       const invCogs = Math.round(Number(inv?.cogs || 0));
       const bomCogs = Math.round(Number(bom?.cogs || 0));
-      const cogs = bom ? bomCogs : invCogs;
+      const cogs = invCogs + bomCogs;
       const invWaste = Math.round(Number(inv?.waste_cost || 0));
       const bomWaste = Math.round(Number(bom?.waste_cost || 0));
       const logWaste = Math.round(Number(wl?.waste_cost || 0));
-      const ledgerWaste = bomWaste > 0 ? bomWaste : invWaste;
+      const ledgerWaste = invWaste + bomWaste;
       const wasteCost = ledgerWaste > 0 ? ledgerWaste : logWaste;
-      const grossProfit = grossSales - discounts - refunds - cogs - wasteCost;
+      const grossProfit = netRevenue - cogs - wasteCost;
       const operatingProfit = grossProfit - cashPayouts;
       const grossMarginPct =
         netRevenue > 0 ? Math.round((grossProfit / netRevenue) * 10000) / 100 : 0;
