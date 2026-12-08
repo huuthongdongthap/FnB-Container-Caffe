@@ -71,15 +71,9 @@ export async function writeAuthAuditLog(
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
             ).bind(userId, userId, userId, action, entityType, entityId, entityType, entityId, enrichedMeta, enrichedMeta, now).run();
           } catch {
-            try {
-              await db.prepare(
-                `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
-              ).bind(userId, userId, action, entityType, entityId, enrichedMeta, now).run();
-            } catch {
-              await db.prepare(
-                `UPDATE audit_logs SET tenant_id = ? WHERE entity_id = ? AND action = ? AND created_at = ?`
-              ).bind(writeTenant, entityId, action, now).run().catch(() => {});
-            }
+            await db.prepare(
+              `INSERT INTO audit_logs (actor_id, actor_name, action, resource_type, resource_id, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
+            ).bind(userId, userId, action, entityType, entityId, enrichedMeta, now).run().catch(() => {});
           }
         }
       }
