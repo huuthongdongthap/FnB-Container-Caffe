@@ -1197,21 +1197,16 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
     canonicalUpdates.push('updated_at = ?');
     canonicalParams.push(now, id);
 
-    const casExpected =
-      body.expectedCurrentStock !== undefined ||
-      body.expectedCostPerUnit !== undefined ||
-      body.expectedUpdatedAt !== undefined;
-    const casWhere = casExpected ? ' AND current_stock = ? AND cost_per_unit = ? AND updated_at = ?' : '';
-    const casBinds = casExpected
-      ? [
-          body.expectedCurrentStock !== undefined ? Number(body.expectedCurrentStock) : Number(existing.current_stock),
-          body.expectedCostPerUnit !== undefined ? Number(body.expectedCostPerUnit) : Number(existing.cost_per_unit),
-          body.expectedUpdatedAt !== undefined ? String(body.expectedUpdatedAt) : String(existing.updated_at),
-        ]
-      : [];
-    const buildUpdateStmts = (opts: { scoped: boolean; withMirror: boolean; applyMirrorCas: boolean }): CanonicalD1Statement[] => {
+    const buildUpdateStmts = (opts: { scoped: boolean; withMirror: boolean }): CanonicalD1Statement[] => {
       const stmts: CanonicalD1Statement[] = [];
       const tenantWhere = opts.scoped ? " AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?" : '';
+      const casWhere =
+        body.expectedCurrentStock !== undefined || body.expectedCostPerUnit !== undefined || body.expectedUpdatedAt !== undefined
+          ? ` AND current_stock = ? AND cost_per_unit = ? AND updated_at = ?`
+          : '';
+      const casBinds = casWhere
+        ? [Number(body.expectedCurrentStock ?? existing.current_stock), Number(body.expectedCostPerUnit ?? existing.cost_per_unit), String(body.expectedUpdatedAt ?? existing.updated_at)]
+        : [];
       if (!usingCanonical) {
         const ingBinds = opts.scoped ? [...params, effectiveRowTenant, ...casBinds] : [...params, ...casBinds];
         stmts.push(
@@ -1219,14 +1214,9 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
         );
       }
       if (opts.withMirror || usingCanonical) {
-        // When usingCanonical, inventory_items IS the authoritative source (no
-        // separate ingredients table), so CAS must guard it. Otherwise it's a true
-        // mirror of ingredients — sync by identity/tenant after the authoritative
-        // CAS guard succeeds so a concurrent mutation can't leave it stale.
-        const mirrorCas = usingCanonical || opts.applyMirrorCas ? casWhere : '';
-        const invBinds = opts.scoped ? [...canonicalParams, effectiveRowTenant] : [...canonicalParams];
+        const invBinds = opts.scoped ? [...canonicalParams, effectiveRowTenant, ...casBinds] : [...canonicalParams, ...casBinds];
         stmts.push(
-          db.prepare(`UPDATE inventory_items SET ${canonicalUpdates.join(', ')} WHERE id = ?${tenantWhere}${mirrorCas}`).bind(...invBinds) as unknown as CanonicalD1Statement
+          db.prepare(`UPDATE inventory_items SET ${canonicalUpdates.join(', ')} WHERE id = ?${tenantWhere}${casWhere}`).bind(...invBinds) as unknown as CanonicalD1Statement
         );
       }
       return stmts;
@@ -1241,10 +1231,14 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
     }
 
     let updated = false;
+    const casExpected =
+      body.expectedCurrentStock !== undefined ||
+      body.expectedCostPerUnit !== undefined ||
+      body.expectedUpdatedAt !== undefined;
     for (let i = 0; i < updateAttempts.length; i++) {
       const attempt = updateAttempts[i];
       try {
-        const results = await runAtomicBatch(db as unknown as CanonicalD1Database, buildUpdateStmts({ ...attempt, applyMirrorCas: false }));
+        const results = await runAtomicBatch(db as unknown as CanonicalD1Database, buildUpdateStmts(attempt));
         const primaryChanges = results[0]?.meta?.changes;
         if (typeof primaryChanges === 'number' && primaryChanges === 0) {
           if (casExpected) {
