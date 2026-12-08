@@ -189,7 +189,10 @@ async function queryTenantDepletions(
              MAX(0, SUM(CASE WHEN type IN ('release', 'restore', 'reversal', 'cancel_restore') THEN -ABS(quantity) ELSE ABS(quantity) END)) as total_depleted,
              tenant_id
       FROM inventory_transactions
-      WHERE created_at >= ? AND type IN ('out', 'reserve', 'waste', 'usage', 'deduction', 'order_deduction', 'order_consumption', 'sale', 'consumption', 'release', 'restore', 'reversal', 'cancel_restore')
+      WHERE created_at >= ? AND (
+        type IN ('out', 'reserve', 'usage', 'deduction', 'order_deduction', 'order_consumption', 'sale', 'consumption', 'release', 'restore', 'reversal', 'cancel_restore')
+        OR (type = 'waste' AND COALESCE(reference_type, '') != 'order')
+      )
         AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)
       GROUP BY item_id, tenant_id
     `).bind(startDate, tenantId, tenantId).all<{ item_id: string; total_depleted: number; tenant_id?: string | null }>();
@@ -200,7 +203,10 @@ async function queryTenantDepletions(
         SELECT inventory_item_id as item_id,
                MAX(0, SUM(CASE WHEN type IN ('release', 'restore', 'reversal', 'cancel_restore') THEN -ABS(quantity) ELSE ABS(quantity) END)) as total_depleted, tenant_id
         FROM inventory_transactions
-        WHERE created_at >= ? AND type IN ('out', 'reserve', 'waste', 'usage', 'deduction', 'order_deduction', 'order_consumption', 'sale', 'consumption', 'release', 'restore', 'reversal', 'cancel_restore')
+        WHERE created_at >= ? AND (
+          type IN ('out', 'reserve', 'usage', 'deduction', 'order_deduction', 'order_consumption', 'sale', 'consumption', 'release', 'restore', 'reversal', 'cancel_restore')
+          OR (type = 'waste' AND COALESCE(reference_type, '') != 'order')
+        )
           AND (? = '*' OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?)
         GROUP BY inventory_item_id, tenant_id
       `).bind(startDate, tenantId, tenantId).all<{ item_id: string; total_depleted: number; tenant_id?: string | null }>();
@@ -212,7 +218,10 @@ async function queryTenantDepletions(
             SELECT item_id,
                    MAX(0, SUM(CASE WHEN type IN ('release', 'restore', 'reversal', 'cancel_restore') THEN -ABS(quantity) ELSE ABS(quantity) END)) as total_depleted
             FROM inventory_transactions
-            WHERE created_at >= ? AND type IN ('out', 'reserve', 'waste', 'usage', 'deduction', 'order_deduction', 'order_consumption', 'sale', 'consumption', 'release', 'restore', 'reversal', 'cancel_restore')
+            WHERE created_at >= ? AND (
+              type IN ('out', 'reserve', 'usage', 'deduction', 'order_deduction', 'order_consumption', 'sale', 'consumption', 'release', 'restore', 'reversal', 'cancel_restore')
+              OR (type = 'waste' AND COALESCE(reference_type, '') != 'order')
+            )
             GROUP BY item_id
           `).bind(startDate).all<{ item_id: string; total_depleted: number; tenant_id?: string | null }>();
           txDepletions = filterRows(res.results || []);
@@ -222,7 +231,10 @@ async function queryTenantDepletions(
               SELECT COALESCE(inventory_item_id, item_id) as item_id,
                      MAX(0, SUM(CASE WHEN type IN ('release', 'restore', 'reversal', 'cancel_restore') THEN -ABS(quantity) ELSE ABS(quantity) END)) as total_depleted
               FROM inventory_transactions
-              WHERE created_at >= ? AND type IN ('out', 'reserve', 'waste', 'usage', 'deduction', 'order_deduction', 'order_consumption', 'sale', 'consumption', 'release', 'restore', 'reversal', 'cancel_restore')
+              WHERE created_at >= ? AND (
+                type IN ('out', 'reserve', 'usage', 'deduction', 'order_deduction', 'order_consumption', 'sale', 'consumption', 'release', 'restore', 'reversal', 'cancel_restore')
+                OR (type = 'waste' AND COALESCE(reference_type, '') != 'order')
+              )
               GROUP BY COALESCE(inventory_item_id, item_id)
             `).bind(startDate).all<{ item_id: string; total_depleted: number; tenant_id?: string | null }>();
             txDepletions = filterRows(res.results || []);

@@ -509,15 +509,15 @@ async function restoreInventoryForOrderInternal(
       const movInsertLegacy = smHasTenant
         ? env.AURA_DB.prepare(
             'INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_at, tenant_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-          ).bind(restoreMovId, mov.ingredient_id, movType, absQty, orderId, 'order', movNote, now, effectiveTenant)
+          ).bind(restoreMovId, mov.ingredient_id, movType, movQty, orderId, 'order', movNote, now, effectiveTenant)
         : env.AURA_DB.prepare(
             'INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-          ).bind(restoreMovId, mov.ingredient_id, movType, absQty, orderId, 'order', movNote, now);
+          ).bind(restoreMovId, mov.ingredient_id, movType, movQty, orderId, 'order', movNote, now);
 
       const movInsertExact = smHasTenant && (!smCols || hasSmUnitCost)
         ? env.AURA_DB.prepare(
             'INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_at, tenant_id, unit_cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-          ).bind(restoreMovId, mov.ingredient_id, movType, absQty, orderId, 'order', movNote, now, effectiveTenant, ingUnitCost)
+          ).bind(restoreMovId, mov.ingredient_id, movType, movQty, orderId, 'order', movNote, now, effectiveTenant, ingUnitCost)
         : movInsertLegacy;
 
       ops.push(movInsertLegacy);
