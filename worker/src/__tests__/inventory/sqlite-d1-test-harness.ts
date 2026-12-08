@@ -10,11 +10,11 @@ export const WORKER_SCHEMA_PATH = path.join(REPO_ROOT, 'worker/schema.sql');
 export const DB_SCHEMA_PATH = path.join(REPO_ROOT, 'db/schema.sql');
 export const INVENTORY_MIGRATION_PATH = path.join(
   REPO_ROOT,
-  'worker/db/migrations/20261123_01_inventory_guards_indexes_and_bom_cost_fix.sql'
+  'worker/db/migrations/20261128_02_inventory_guards_indexes_and_bom_cost_fix.sql'
 );
 export const INVENTORY_DOWN_MIGRATION_PATH = path.join(
   REPO_ROOT,
-  'worker/db/migrations/20261123_01_inventory_guards_indexes_and_bom_cost_fix.down.sql'
+  'worker/db/migrations/20261128_02_inventory_guards_indexes_and_bom_cost_fix.down.sql'
 );
 
 export function createMemoryKV(initial: Record<string, string> = {}): KVNamespace & { store: Map<string, string> } {
@@ -114,17 +114,30 @@ export function createWorkerSchemaSqlite(options?: { foreignKeys?: boolean }): D
   return sqlite;
 }
 
+const STAFF_ROLE_ALIASES: Record<string, string> = {
+  warehouse: 'staff',
+  barista: 'barista',
+  chef: 'chef',
+  kitchen: 'kitchen',
+};
+
+function normalizeHarnessRole(role: string): string {
+  const normalized = String(role).trim().toLowerCase();
+  return STAFF_ROLE_ALIASES[normalized] || normalized;
+}
+
 export function seedStaffUser(
   sqlite: DatabaseSync,
   user: { id: string; email: string; name: string; role: string; tenantId?: string }
 ): void {
   const now = new Date().toISOString();
+  const role = normalizeHarnessRole(user.role);
   sqlite
     .prepare(
       `INSERT OR REPLACE INTO users (id, email, name, password_hash, role, tenant_id, is_active, auth_version, created_at, updated_at)
        VALUES (?, ?, ?, 'test_hash', ?, ?, 1, 1, ?, ?)`
     )
-    .run(user.id, user.email, user.name, user.role, user.tenantId ?? 'default', now, now);
+    .run(user.id, user.email, user.name, role, user.tenantId ?? 'default', now, now);
 }
 
 export async function mintStaffAuthHeader(
@@ -132,11 +145,12 @@ export async function mintStaffAuthHeader(
   user: { id: string; email: string; name?: string; role: string; tenantId?: string }
 ): Promise<string> {
   const tenantId = user.tenantId ?? 'default';
+  const normalizedRole = normalizeHarnessRole(user.role);
   seedStaffUser(sqlite, {
     id: user.id,
     email: user.email,
     name: user.name ?? user.id,
-    role: user.role,
+    role: normalizedRole,
     tenantId,
   });
   const token = await mockStaffToken(
@@ -145,7 +159,7 @@ export async function mintStaffAuthHeader(
       sub: user.id,
       email: user.email,
       name: user.name ?? user.id,
-      role: user.role,
+      role: normalizedRole,
       tenantId,
       authVersion: 1,
     },
