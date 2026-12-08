@@ -1336,6 +1336,8 @@ CREATE TABLE IF NOT EXISTS stock_movements (
   reference_type TEXT,
   notes TEXT,
   created_by TEXT,
+  unit_cost REAL DEFAULT 0,
+  receipt_key TEXT,
   created_at TEXT DEFAULT (datetime('now')),
   FOREIGN KEY (ingredient_id) REFERENCES ingredients(id) ON DELETE CASCADE
 );
@@ -2332,10 +2334,26 @@ CREATE TABLE IF NOT EXISTS refund_loyalty_work (
 CREATE INDEX IF NOT EXISTS idx_refund_loyalty_order
   ON refund_loyalty_work(tenant_id, order_id, status);
 
+CREATE TABLE IF NOT EXISTS inventory_mutation_guards (
+  stock_ok INTEGER NOT NULL DEFAULT 1 CONSTRAINT inv_stock_cas_conflict CHECK (stock_ok = 1),
+  po_state_ok INTEGER NOT NULL DEFAULT 1 CONSTRAINT inv_po_state_conflict CHECK (po_state_ok = 1)
+);
 CREATE TABLE IF NOT EXISTS refund_mutation_guards (
   settlement_ok INTEGER NOT NULL DEFAULT 1 CONSTRAINT refund_settlement_conflict CHECK (settlement_ok = 1),
   reversal_ok INTEGER NOT NULL DEFAULT 1 CONSTRAINT refund_reversal_contention CHECK (reversal_ok = 1)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_order_dedup
+  ON stock_movements(tenant_id, reference_type, reference_id, ingredient_id, type)
+  WHERE reference_type = 'order' AND reference_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_receipt_key_uniq
+  ON stock_movements(tenant_id, receipt_key)
+  WHERE receipt_key IS NOT NULL AND receipt_key != '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ingredients_tenant_sku
+  ON ingredients(tenant_id, sku);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_inventory_items_tenant_sku
+  ON inventory_items(tenant_id, sku);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_po_tenant_number
+  ON purchase_orders(tenant_id, po_number);
 
 CREATE TABLE IF NOT EXISTS payment_refund_transfers (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -628,8 +628,6 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
         invCols?.has('tenant_id') && invCols?.has('unit_cost') && invCols?.has('is_active')
       );
       const hasTenantStorage = Boolean(ingCols?.has('tenant_id') || hasLegacyDualBridge);
-      // Capture before control-flow narrows ingCols to `never` in later branches.
-      const ingColsHasTenant = ingCols?.has('tenant_id') === true;
       if (ingCols && !hasTenantStorage && tenantId !== 'default') {
         return c.json({ success: false, error: 'Database schema missing tenant isolation for ingredients' }, 500);
       }
@@ -905,7 +903,7 @@ export function registerIngredientHandlers(app: OpenAPIHono<{ Bindings: Env }>) 
                 now,
                 now
               ) as unknown as CanonicalD1Statement,
-              ...(ingColsHasTenant
+              ...(ingCols?.has('tenant_id') === true
                 ? [
                     db.prepare(
                       `INSERT INTO ingredients (id, name, sku, category, unit, cost_per_unit, current_stock, min_stock, max_stock, is_active, created_at, updated_at)
