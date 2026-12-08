@@ -39,7 +39,7 @@ async function getShiftWindow(
   db: D1Database,
   shiftId: string,
   tenantId?: string
-): Promise<{ clock_in: string; clock_out: string | null; opening_cash?: number | null; staff_id?: string | null; tenant_id?: string | null; role?: string | null } | null> {
+): Promise<{ clock_in: string; clock_out: string | null; opening_cash?: number | null; staff_id?: string | null; tenant_id?: string | null } | null> {
   const rawNormTenant = tenantId ? tenantId.trim() : undefined;
   const normTenant = rawNormTenant === 'hq' ? '*' : rawNormTenant;
   const matchesTenant = (row: { tenant_id?: string | null }) => {
@@ -52,55 +52,28 @@ async function getShiftWindow(
   };
   const allowUnscopedFallback = !normTenant || normTenant === '*' || normTenant === 'default';
 
-  type ShiftWindowRow = {
-    clock_in: string;
-    clock_out: string | null;
-    opening_cash?: number | null;
-    staff_id?: string | null;
-    tenant_id?: string | null;
-    role?: string | null;
-  };
   if (normTenant && normTenant !== '*') {
     try {
       const scoped = await db
         .prepare(
-          `SELECT clock_in, clock_out, opening_cash, staff_id, tenant_id, role FROM staff_shifts
+          `SELECT clock_in, clock_out, opening_cash, staff_id, tenant_id FROM staff_shifts
            WHERE CAST(id AS TEXT) = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
         )
         .bind(shiftId, normTenant)
-        .first<ShiftWindowRow>();
+        .first<{ clock_in: string; clock_out: string | null; opening_cash?: number | null; staff_id?: string | null; tenant_id?: string | null }>();
       if (scoped && typeof scoped.clock_in === 'string') return matchesTenant(scoped) ? scoped : null;
     } catch {
-      try {
-        const scoped = await db
-          .prepare(
-            `SELECT clock_in, clock_out, opening_cash, staff_id, tenant_id FROM staff_shifts
-             WHERE CAST(id AS TEXT) = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?`
-          )
-          .bind(shiftId, normTenant)
-          .first<ShiftWindowRow>();
-        if (scoped && typeof scoped.clock_in === 'string') return matchesTenant(scoped) ? scoped : null;
-      } catch {
-        // Fallback for schemas or mocks missing opening_cash/staff_id/CAST
-      }
+      // Fallback for schemas or mocks missing opening_cash/staff_id/CAST
     }
   } else {
     try {
       const hqShift = await db
-        .prepare('SELECT clock_in, clock_out, opening_cash, staff_id, tenant_id, role FROM staff_shifts WHERE CAST(id AS TEXT) = ?')
+        .prepare('SELECT clock_in, clock_out, opening_cash, staff_id, tenant_id FROM staff_shifts WHERE CAST(id AS TEXT) = ?')
         .bind(shiftId)
-        .first<ShiftWindowRow>();
+        .first<{ clock_in: string; clock_out: string | null; opening_cash?: number | null; staff_id?: string | null; tenant_id?: string | null }>();
       if (hqShift && typeof hqShift.clock_in === 'string') return matchesTenant(hqShift) ? hqShift : null;
     } catch {
-      try {
-        const hqShift = await db
-          .prepare('SELECT clock_in, clock_out, opening_cash, staff_id, tenant_id FROM staff_shifts WHERE CAST(id AS TEXT) = ?')
-          .bind(shiftId)
-          .first<ShiftWindowRow>();
-        if (hqShift && typeof hqShift.clock_in === 'string') return matchesTenant(hqShift) ? hqShift : null;
-      } catch {
-        // Fallback below
-      }
+      // Fallback below
     }
   }
 
@@ -147,17 +120,6 @@ function resolveShiftTenant(
   return undefined;
 }
 
-async function getTableColumns(db: D1Database, table: string): Promise<Set<string> | null> {
-  try {
-    const stmt = db.prepare(`PRAGMA table_info(${table})`);
-    if (typeof stmt.all !== 'function') return null;
-    const res = await stmt.all<{ name: string }>();
-    return new Set((res.results ?? []).map(c => c.name));
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Fetch cash payments received during shift time window.
  */
@@ -170,13 +132,8 @@ async function getCashPaymentsForShift(
   const shift = await getShiftWindow(db, shiftId, tenantId);
   if (!shift?.clock_in) throw new ShiftContractError('Shift not found', 404);
   const tenant = resolveShiftTenant(shift, tenantId) || 'default';
-  const isNonCashierShift = ['barista', 'kitchen', 'chef', 'bep'].includes(String(shift.role || '').trim().toLowerCase());
   const now = asOf || new Date().toISOString();
   const endTime = shift.clock_out || now;
-  const orderCols = await getTableColumns(db, 'orders');
-  const hasCodPaidAt = orderCols ? orderCols.has('cod_paid_at') : false;
-  const shiftCols = await getTableColumns(db, 'staff_shifts');
-  const hasShiftRole = shiftCols ? shiftCols.has('role') : false;
   try {
     const queryAttributionRows = (
       withRefundAmount: boolean,
@@ -184,24 +141,14 @@ async function getCashPaymentsForShift(
       includeOrderGuard: boolean = true,
     ) => {
       const collectedAt = withRefundAmount
-        ? includeOrderGuard && hasCodPaidAt
-          ? `CASE WHEN COALESCE(p.refund_amount, 0) > 0 THEN COALESCE((SELECT o2.cod_paid_at FROM orders o2 WHERE o2.id = p.order_id AND COALESCE(NULLIF(TRIM(o2.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(p.tenant_id), ''), 'default') LIMIT 1), p.created_at) ELSE COALESCE(p.updated_at, p.created_at) END`
-          : 'CASE WHEN COALESCE(p.refund_amount, 0) > 0 THEN p.created_at ELSE COALESCE(p.updated_at, p.created_at) END'
+        ? 'CASE WHEN COALESCE(p.refund_amount, 0) > 0 THEN p.created_at ELSE COALESCE(p.updated_at, p.created_at) END'
         : 'COALESCE(p.updated_at, p.created_at)';
-      const unassignedClause = isNonCashierShift
-        ? ''
-        : ` OR (a.shift_id IS NULL
-          AND julianday(${collectedAt}) >= julianday(?)
-          AND julianday(${collectedAt}) <= julianday(?))`;
-      const bindings = isNonCashierShift
-        ? [tenant, now, tenant, shiftId]
-        : [tenant, now, tenant, shiftId, shift.clock_in, endTime];
       return db.prepare(`SELECT p.id, p.amount, a.shift_id,
           (SELECT COUNT(*) FROM staff_shifts s
            WHERE COALESCE(NULLIF(TRIM(s.tenant_id), ''), 'default') = ?
            AND s.clock_in IS NOT NULL
            ${includeAttendanceState ? "AND LOWER(COALESCE(s.attendance_state, 'active')) <> 'cancelled'" : ''}
-           ${hasShiftRole ? "AND LOWER(COALESCE(s.role, '')) NOT IN ('barista', 'kitchen', 'chef', 'bep')" : ''}
+           AND LOWER(COALESCE(s.role, '')) NOT IN ('barista', 'kitchen', 'chef', 'bep')
            AND julianday(${collectedAt}) >= julianday(s.clock_in)
            AND julianday(${collectedAt}) <= julianday(COALESCE(s.clock_out, ?))) AS candidates
         FROM payments p LEFT JOIN cash_payment_attributions a ON a.payment_id = p.id AND a.tenant_id = COALESCE(NULLIF(TRIM(p.tenant_id), ''), 'default')
@@ -214,8 +161,10 @@ async function getCashPaymentsForShift(
             AND (LOWER(COALESCE(o.status, '')) IN ('cancelled', 'canceled', 'failed', 'expired', 'rejected')
               OR LOWER(COALESCE(o.payment_status, '')) = 'refunded')
         )` : ''}
-        AND (a.shift_id = ?${unassignedClause})`)
-        .bind(...bindings)
+        AND (a.shift_id = ? OR (a.shift_id IS NULL
+          AND julianday(${collectedAt}) >= julianday(?)
+          AND julianday(${collectedAt}) <= julianday(?)))`)
+        .bind(tenant, now, tenant, shiftId, shift.clock_in, endTime)
         .all<{ id: string; amount: number; shift_id: string | null; candidates: number }>();
     };
 
@@ -582,12 +531,6 @@ export async function reconcileShiftCash(
     }
   }
 
-  const reconOrderCols = await getTableColumns(db, 'orders');
-  const reconHasOrdersTable = reconOrderCols ? reconOrderCols.size > 0 : true;
-  const reconHasCodPaidAt = reconOrderCols ? reconOrderCols.has('cod_paid_at') : false;
-  const reconShiftCols = await getTableColumns(db, 'staff_shifts');
-  const reconHasShiftRole = reconShiftCols ? reconShiftCols.has('role') : false;
-
   let onlineSalesTotal = 0;
   const windowEnd = shiftWindow.clock_out || reconciliationTime;
   try {
@@ -596,8 +539,7 @@ export async function reconcileShiftCash(
       const tsExpr = withRefundAmount
         ? 'CASE WHEN COALESCE(p.refund_amount, 0) > 0 THEN p.created_at ELSE COALESCE(p.updated_at, p.created_at) END'
         : 'COALESCE(p.updated_at, p.created_at)';
-      const onlineOrderGuard = reconHasOrdersTable
-        ? `AND NOT EXISTS (
+      const onlineOrderGuard = `AND NOT EXISTS (
         SELECT 1 FROM orders o
         WHERE o.id = p.order_id
           AND COALESCE(NULLIF(TRIM(o.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(p.tenant_id), ''), 'default')
@@ -605,14 +547,7 @@ export async function reconcileShiftCash(
             LOWER(COALESCE(o.status, '')) IN ('cancelled', 'canceled', 'failed', 'expired', 'rejected', 'refunded')
             OR LOWER(COALESCE(o.payment_status, '')) = 'refunded'
           )
-      )`
-        : '';
-      const roleFilter = reconHasShiftRole
-        ? "AND LOWER(COALESCE(s.role, '')) NOT IN ('barista', 'kitchen', 'chef', 'bep')"
-        : '';
-      const roleOrder = reconHasShiftRole
-        ? "CASE WHEN LOWER(COALESCE(s.role, '')) IN ('owner', 'admin', 'manager', 'supervisor', 'cashier') THEN 0 ELSE 1 END, "
-        : '';
+      )`;
       if (shiftWindow.staff_id) {
         return db
           .prepare(
@@ -629,10 +564,11 @@ export async function reconcileShiftCash(
                   WHERE COALESCE(NULLIF(TRIM(s.tenant_id), ''), 'default') = ?
                     AND s.clock_in IS NOT NULL
                     ${withAttendanceState ? "AND LOWER(COALESCE(s.attendance_state, 'active')) <> 'cancelled'" : ''}
-                    ${roleFilter}
+                    AND LOWER(COALESCE(s.role, '')) NOT IN ('barista', 'kitchen', 'chef', 'bep')
                     AND julianday(${tsExpr}) >= julianday(s.clock_in)
                     AND julianday(${tsExpr}) <= julianday(COALESCE(s.clock_out, ?))
-                  ORDER BY ${roleOrder}s.clock_in ASC, s.id ASC
+                  ORDER BY CASE WHEN LOWER(COALESCE(s.role, '')) IN ('owner', 'admin', 'manager', 'supervisor', 'cashier') THEN 0 ELSE 1 END,
+                           s.clock_in ASC, s.id ASC
                   LIMIT 1),
                  ?
                ) = ?`,
@@ -680,16 +616,22 @@ export async function reconcileShiftCash(
         }
       } else if (/no such column:.*attendance_state/i.test(msg)) {
         onlineRow = await queryScopedOnline(true, false);
-      } else if (/no such (table|column):/i.test(msg)) {
-        onlineRow = { total: 0 };
       } else {
-        throw onlineErr;
+        onlineRow = await db
+          .prepare(
+            `SELECT COALESCE(SUM(amount), 0) AS total FROM payments
+             WHERE method = 'payos' AND status = 'completed'
+               AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?
+               AND julianday(COALESCE(updated_at, created_at)) >= julianday(?)
+               AND julianday(COALESCE(updated_at, created_at)) <= julianday(?)`,
+          )
+          .bind(effectiveReconTenant, shiftWindow.clock_in, windowEnd)
+          .first<{ total: number }>();
       }
     }
     onlineSalesTotal = onlineRow?.total || 0;
-  } catch (err) {
-    if (err instanceof ShiftContractError) throw err;
-    throw new ShiftContractError('Failed to query online sales for shift reconciliation', 503);
+  } catch {
+    onlineSalesTotal = 0;
   }
 
   const shouldCloseShift = Boolean(input.close_shift) && !shiftWindow.clock_out;
@@ -851,8 +793,6 @@ export async function reconcileShiftCash(
         cashPayments,
         cashPayouts,
         withRefundAmount,
-        reconHasCodPaidAt,
-        reconHasShiftRole,
       ),
     ];
     if (shouldCloseShift) {
@@ -1473,9 +1413,10 @@ export async function createShiftCashPayout(
 
   try {
     await db.prepare(
-      `INSERT INTO audit_logs (tenant_id, user_id, action, entity_type, entity_id, details, created_at)
-       VALUES (?, ?, 'shift_cash_payout_created', 'cash_payout', ?, ?, ?)`
+      `INSERT INTO audit_logs (id, tenant_id, user_id, action, entity_type, entity_id, details, created_at)
+       VALUES (?, ?, ?, 'shift_cash_payout_created', 'cash_payout', ?, ?, ?)`
     ).bind(
+      `audit_${crypto.randomUUID()}`,
       shift.tenant,
       actorId,
       id,

@@ -68,33 +68,44 @@ export async function manualReconcilePayment(c: Context<{ Bindings: Env }>): Pro
     order_id: string;
     transaction_id: string | null;
     tenant_id: string | null;
-    status: string | null;
-    refund_status: string | null;
-    order_status: string | null;
-    order_payment_status: string | null;
+    status?: string | null;
+    refund_status?: string | null;
+    order_status?: string | null;
+    order_payment_status?: string | null;
+    reconcile_attempts?: number | null;
     job_attempts?: number | null;
   };
-  let existing: TargetPaymentRow | null = null;
-  try {
+  let existing = await db.prepare(
+    `SELECT p.id, p.order_id, p.transaction_id, p.status, p.refund_status, p.reconcile_attempts, o.tenant_id, o.status AS order_status, o.payment_status AS order_payment_status, j.attempts AS job_attempts
+     FROM payments p
+     JOIN orders o ON o.id = p.order_id
+     LEFT JOIN payment_reconciliation_jobs j ON j.payment_id = p.id
+     WHERE p.id = ?`
+  ).bind(paymentId).first<TargetPaymentRow>().catch(() => null);
+  if (!existing) {
     existing = await db.prepare(
-      `SELECT p.id, p.order_id, p.transaction_id, p.status, p.refund_status, o.tenant_id, o.status AS order_status, o.payment_status AS order_payment_status, j.attempts AS job_attempts
+      `SELECT p.id, p.order_id, p.transaction_id, o.tenant_id, j.attempts AS job_attempts
        FROM payments p
        JOIN orders o ON o.id = p.order_id
        LEFT JOIN payment_reconciliation_jobs j ON j.payment_id = p.id
        WHERE p.id = ?`
+    ).bind(paymentId).first<TargetPaymentRow>().catch(() => null);
+  }
+  if (!existing) {
+    existing = await db.prepare(
+      `SELECT p.id, p.order_id, p.transaction_id, p.status, p.refund_status, o.tenant_id, o.status AS order_status, o.payment_status AS order_payment_status
+       FROM payments p
+       JOIN orders o ON o.id = p.order_id
+       WHERE p.id = ?`
+    ).bind(paymentId).first<TargetPaymentRow>().catch(() => null);
+  }
+  if (!existing) {
+    existing = await db.prepare(
+      `SELECT p.id, p.order_id, p.transaction_id, o.tenant_id
+       FROM payments p
+       JOIN orders o ON o.id = p.order_id
+       WHERE p.id = ?`
     ).bind(paymentId).first<TargetPaymentRow>();
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/no such table:\s*payment_reconciliation_jobs/i.test(msg)) {
-      existing = await db.prepare(
-        `SELECT p.id, p.order_id, p.transaction_id, p.status, p.refund_status, o.tenant_id, o.status AS order_status, o.payment_status AS order_payment_status
-         FROM payments p
-         JOIN orders o ON o.id = p.order_id
-         WHERE p.id = ?`
-      ).bind(paymentId).first<TargetPaymentRow>();
-    } else {
-      throw err;
-    }
   }
 
   if (!existing || !matchesTenantRow(existing as unknown as Record<string, unknown>, requestedTenant)) {
@@ -181,7 +192,7 @@ export async function manualReconcilePayment(c: Context<{ Bindings: Env }>): Pro
       outcome: result.outcome,
     }, result.status);
   } catch {
-    const priorAttempts = Number(existing.job_attempts) || 0;
+    const priorAttempts = Number(existing.reconcile_attempts ?? existing.job_attempts) || 0;
     const jobRow = await db.prepare('SELECT attempts FROM payment_reconciliation_jobs WHERE payment_id = ?')
       .bind(existing.id).first<{ attempts: number }>().catch(() => null);
     const attempts = Math.max(1, priorAttempts + 1, Number(jobRow?.attempts) || 0);

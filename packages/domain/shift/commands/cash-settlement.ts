@@ -76,23 +76,10 @@ export function assertReconciliationSnapshot(
   cash: number,
   payouts: number,
   withRefundAmount = true,
-  hasCodPaidAt = true,
-  hasShiftRole = true,
 ) {
   const collectedAt = withRefundAmount
-    ? hasCodPaidAt
-      ? `CASE WHEN COALESCE(p.refund_amount, 0) > 0 THEN COALESCE((SELECT o2.cod_paid_at FROM orders o2 WHERE o2.id = p.order_id AND COALESCE(NULLIF(TRIM(o2.tenant_id), ''), 'default') = COALESCE(NULLIF(TRIM(p.tenant_id), ''), 'default') LIMIT 1), p.created_at) ELSE COALESCE(p.updated_at, p.created_at) END`
-      : 'CASE WHEN COALESCE(p.refund_amount, 0) > 0 THEN p.created_at ELSE COALESCE(p.updated_at, p.created_at) END'
+    ? 'CASE WHEN COALESCE(p.refund_amount, 0) > 0 THEN p.created_at ELSE COALESCE(p.updated_at, p.created_at) END'
     : 'COALESCE(p.updated_at, p.created_at)';
-  const roleGuardSelf = hasShiftRole
-    ? "AND LOWER(COALESCE((SELECT role FROM staff_shifts WHERE CAST(id AS TEXT) = ?), '')) NOT IN ('barista', 'kitchen', 'chef', 'bep')"
-    : '';
-  const roleGuardCandidates = hasShiftRole
-    ? "AND LOWER(COALESCE(s.role, '')) NOT IN ('barista', 'kitchen', 'chef', 'bep')"
-    : '';
-  const bindings = hasShiftRole
-    ? [shiftId, tenant, clockIn, tenant, shiftId, shiftId, clockIn, shiftId, tenant, cash, shiftId, tenant, payouts]
-    : [shiftId, tenant, clockIn, tenant, shiftId, clockIn, shiftId, tenant, cash, shiftId, tenant, payouts];
   return db.prepare(`SELECT CASE WHEN
     EXISTS (SELECT 1 FROM staff_shifts WHERE CAST(id AS TEXT) = ?
       AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ? AND clock_in = ?)
@@ -109,7 +96,6 @@ export function assertReconciliationSnapshot(
               OR LOWER(COALESCE(o.payment_status, '')) = 'refunded')
         )
         AND (a.shift_id = ? OR (a.shift_id IS NULL
-          ${roleGuardSelf}
           AND julianday(${collectedAt}) >= julianday(?)
           AND julianday(${collectedAt}) <= julianday(COALESCE(
             (SELECT clock_out FROM staff_shifts WHERE CAST(id AS TEXT) = ?), '9999-12-31'))
@@ -117,11 +103,11 @@ export function assertReconciliationSnapshot(
             WHERE COALESCE(NULLIF(TRIM(s.tenant_id), ''), 'default') = ?
               AND s.clock_in IS NOT NULL
               AND LOWER(COALESCE(s.attendance_state, 'active')) <> 'cancelled'
-              ${roleGuardCandidates}
+              AND LOWER(COALESCE(s.role, '')) NOT IN ('barista', 'kitchen', 'chef', 'bep')
               AND julianday(${collectedAt}) >= julianday(s.clock_in)
               AND julianday(${collectedAt}) <= julianday(COALESCE(s.clock_out, '9999-12-31'))) = 1))) = ?
     AND (SELECT COALESCE(SUM(amount), 0) FROM cash_payouts WHERE shift_id = ?
       AND status = 'completed' AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?) = ?
     THEN 1 ELSE abs(-9223372036854775808) END AS reconciliation_snapshot_guard`)
-    .bind(...bindings);
+    .bind(shiftId, tenant, clockIn, tenant, shiftId, clockIn, shiftId, tenant, cash, shiftId, tenant, payouts);
 }
