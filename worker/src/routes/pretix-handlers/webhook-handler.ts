@@ -36,34 +36,28 @@ function isFreshPretixWebhookTimestamp(
   return Math.abs(nowSeconds - tsSeconds) <= WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS;
 }
 
-async function checkAndReservePretixWebhookReplay(
+async function isDuplicatePretixWebhookReplay(
   env: PretixEnv | undefined,
+  tenantId: string,
   rawBody: string,
-): Promise<{ duplicate: boolean; release: () => Promise<void> }> {
-  const noop = async () => {};
+): Promise<boolean> {
   const envMap = env as unknown as Record<string, unknown> | undefined;
   const kv = (envMap?.AUTH_KV ?? envMap?.AURA_KV) as
     | import('@cloudflare/workers-types').KVNamespace
     | undefined;
-  if (!kv || typeof kv.get !== 'function') return { duplicate: false, release: noop };
-  // Hash only the HMAC-authenticated rawBody so unsigned headers cannot salt cross-tenant replays.
-  const input = new TextEncoder().encode(rawBody);
+  if (!kv || typeof kv.get !== 'function') return false;
+  const input = new TextEncoder().encode(`${tenantId}:${rawBody}`);
   const digest = await crypto.subtle.digest('SHA-256', input);
   const hex = Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
   const replayKey = `webhook:replay:pretix:${hex}`;
   const existing = await kv.get(replayKey).catch(() => null);
-  if (existing) return { duplicate: true, release: noop };
+  if (existing) return true;
   if (typeof kv.put === 'function') {
     await kv.put(replayKey, '1', { expirationTtl: WEBHOOK_REPLAY_TTL_SECONDS }).catch(() => {});
   }
-  const release = async () => {
-    if (typeof kv.delete === 'function') {
-      await kv.delete(replayKey).catch(() => {});
-    }
-  };
-  return { duplicate: false, release };
+  return false;
 }
 
 type TicketOrderStatus = 'placed' | 'paid' | 'canceled' | 'expired' | 'refunded' | 'checked_in' | 'ignored';
@@ -143,7 +137,7 @@ export function registerWebhookHandler(router: Hono): void {
     if (configuredWebhookTenant && rawHeaderTenant && rawHeaderTenant !== configuredWebhookTenant) {
       return c.json({ success: false, error: 'Cross-tenant webhook rejected' }, 403);
     }
-    let activeTenant = configuredWebhookTenant;
+    let activeTenant = configuredWebhookTenant || (rawHeaderTenant ? rawHeaderTenant : '');
     if (!activeTenant) {
       try {
         activeTenant = resolvePilotStore(c.env as unknown as Parameters<typeof resolvePilotStore>[0]);
@@ -152,12 +146,11 @@ export function registerWebhookHandler(router: Hono): void {
       }
     }
 
-    const replayGuard = await checkAndReservePretixWebhookReplay(env, bodyText);
-    if (replayGuard.duplicate) {
+    const replayScopeTenant = !activeTenant || activeTenant === '*' ? 'default' : activeTenant;
+    if (await isDuplicatePretixWebhookReplay(env, replayScopeTenant, bodyText)) {
       return c.json({ success: false, error: 'Duplicate webhook replay detected' }, 409);
     }
 
-    try {
     if (db) {
       const now = new Date().toISOString();
       const effectiveTenant = !activeTenant || activeTenant === '*' ? 'default' : activeTenant;
@@ -404,10 +397,5 @@ export function registerWebhookHandler(router: Hono): void {
       synced_status: syncedStatus,
       code: body.code,
     });
-    } catch (err) {
-      await replayGuard.release();
-      log.error('pretix_webhook_processing_error', { error: (err as Error).message });
-      return c.json({ success: false, error: 'Failed to process Pretix webhook' }, 500);
-    }
   });
 }

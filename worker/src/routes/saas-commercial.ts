@@ -528,11 +528,11 @@ export function createSaasCommercialRoutes() {
            WHERE EXISTS (SELECT 1 FROM tenant_invoices WHERE id = ? AND status != 'paid')
              AND NOT EXISTS (
                SELECT 1 FROM saas_tenants
-               WHERE id = ? AND id != 'default' AND LOWER(TRIM(COALESCE(status, ''))) IN ('suspended', 'cancelled', 'canceled')
+               WHERE id = ? AND id != 'default' AND LOWER(TRIM(COALESCE(status, ''))) = 'suspended'
              )
              AND NOT EXISTS (
                SELECT 1 FROM tenant_subscriptions
-               WHERE tenant_id = ? AND tenant_id != 'default' AND LOWER(TRIM(COALESCE(status, ''))) IN ('suspended', 'cancelled', 'canceled')
+               WHERE tenant_id = ? AND tenant_id != 'default' AND LOWER(TRIM(COALESCE(status, ''))) = 'suspended'
              )
            ON CONFLICT(tenant_id) DO UPDATE SET
              tier = excluded.tier,
@@ -1528,7 +1528,7 @@ export function createSaasCommercialRoutes() {
       db.prepare('SELECT * FROM products WHERE tenant_id = ?').bind(tenantId).all(),
       db.prepare('SELECT * FROM cafe_tables WHERE tenant_id = ?').bind(tenantId).all(),
       db.prepare('SELECT id, order_number, table_number, status, total, payment_method, payment_status, created_at FROM orders WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 1000').bind(tenantId).all(),
-      db.prepare('SELECT id, name, phone, email, loyalty_points, tier, created_at FROM customers WHERE tenant_id = ? AND anonymized_at IS NULL LIMIT 1000').bind(tenantId).all(),
+      db.prepare('SELECT id, name, phone, email, loyalty_points, tier, created_at FROM customers WHERE tenant_id = ? LIMIT 1000').bind(tenantId).all(),
     ]);
 
     await writeSaasAuditLog(
