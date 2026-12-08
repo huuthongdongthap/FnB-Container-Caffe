@@ -380,9 +380,6 @@ export function registerRewardHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       }
     }
 
-    const minTierRaw = (body as Record<string, unknown>).minTier ?? (body as Record<string, unknown>).min_tier;
-    const minTier = typeof minTierRaw === 'string' && minTierRaw.trim() ? minTierRaw.trim().toLowerCase() : 'bronze';
-
     try {
       try {
         await db.prepare(
@@ -390,7 +387,7 @@ export function registerRewardHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
             id, title, name, description, point_cost, points_cost,
             discount_type, discount_value, type, value, reward_type, reward_value,
             min_tier, stock, image_url, is_active, tenant_id, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'bronze', ?, ?, ?, ?, ?, ?)`
         ).bind(
           id,
           body.name,
@@ -404,7 +401,6 @@ export function registerRewardHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
           Number(body.value || 0),
           body.type,
           Number(body.value || 0),
-          minTier,
           body.maxRedemptions ?? -1,
           body.imageUrl || null,
           isActiveInt,
@@ -421,7 +417,7 @@ export function registerRewardHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
             id, title, name, description, point_cost, points_cost,
             discount_type, discount_value, type, value, reward_type, reward_value,
             min_tier, stock, image_url, is_active, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'bronze', ?, ?, ?, ?, ?)`
         ).bind(
           id,
           body.name,
@@ -435,7 +431,6 @@ export function registerRewardHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
           Number(body.value || 0),
           body.type,
           Number(body.value || 0),
-          minTier,
           body.maxRedemptions ?? -1,
           body.imageUrl || null,
           isActiveInt,
@@ -530,14 +525,8 @@ export function registerRewardHandlers(app: OpenAPIHono<{ Bindings: Env }>) {
       rewardsTableUpdates.push('image_url = ?'); rewardsTableParams.push(body.imageUrl);
     }
     if (body.terms !== undefined) { updates.push('terms = ?'); params.push(body.terms); }
-    const patchMinTierRaw = (body as Record<string, unknown>).minTier ?? (body as Record<string, unknown>).min_tier;
-    if (typeof patchMinTierRaw === 'string' && patchMinTierRaw.trim()) {
-      const normalizedMinTier = patchMinTierRaw.trim().toLowerCase();
-      rewardsTableUpdates.push('min_tier = ?');
-      rewardsTableParams.push(normalizedMinTier);
-    }
 
-    if (updates.length === 0 && rewardsTableUpdates.length === 0) {
+    if (updates.length === 0) {
       return c.json({ success: true, data: existing });
     }
 

@@ -141,7 +141,7 @@ async function loadTenantConciergeProfile(
 
     try {
       const settingsRes = await db
-        .prepare("SELECT key, value FROM settings WHERE COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
+        .prepare("SELECT key, value FROM store_settings WHERE COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?")
         .bind(tenantId)
         .all<{ key?: string; value?: string }>();
       for (const s of settingsRes.results || []) {
@@ -216,7 +216,7 @@ function classifyCustomerAssistantIntent(data: {
       qLower.includes('thanh toán bàn') ||
       qAscii.includes('thanh toan ban') ||
       Boolean(data.table_number) ||
-      (!data.order_id && (qLower.includes('bàn') || /\bban\s*(?:so\s*)?[a-zA-Z]?\d+[a-zA-Z]?\b/i.test(qAscii)))
+      (!data.order_id && (qLower.includes('bàn') || /\bban\s*[0-9a-zA-Z]+/i.test(qAscii)))
     );
 
   const orderIdMatch = qLower.match(ORDER_ID_EXTRACTION_REGEX);
@@ -237,8 +237,8 @@ function classifyCustomerAssistantIntent(data: {
 
   const extractedTable =
     data.table_number?.trim() ||
-    qLower.match(/bàn\s*(?:số\s*)?([a-zA-Z]?\d+[a-zA-Z]?)/)?.[1] ||
-    qAscii.match(/\bban\s*(?:so\s*)?([a-zA-Z]?\d+[a-zA-Z]?)\b/i)?.[1];
+    qLower.match(/bàn\s*([0-9a-zA-Z]+)/)?.[1] ||
+    qAscii.match(/\bban\s*([0-9a-zA-Z]+)/)?.[1];
 
   return {
     qLower,

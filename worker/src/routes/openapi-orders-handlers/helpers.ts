@@ -218,9 +218,8 @@ export function formatOrder(order: Row, items: Row[], payments: Row[]) {
       fallbackItems = [];
     }
   }
-  const { guest_token_hash: _guestTokenHash, ...safeOrder } = order;
   return {
-    ...safeOrder,
+    ...order,
     notes: sanitizeOrderNotes(order.notes),
     table: order.table_id ? { id: order.table_id, name: order.table_name } : null,
     items: items.length > 0 ? items.map(formatOrderItem) : fallbackItems,
