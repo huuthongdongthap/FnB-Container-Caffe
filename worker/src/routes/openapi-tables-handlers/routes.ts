@@ -4,7 +4,7 @@ import type { Env } from '../../types/env';
 import { registerTableBulkStatusHandler, registerTableCrudHandlers } from './table-crud-handlers';
 import { registerZoneCrudHandlers } from './zone-crud-handlers';
 
-const OPENAPI_TABLE_ROLES = ['owner', 'manager', 'supervisor', 'staff', 'admin', 'waiter', 'phuc_vu', 'cashier'];
+const OPENAPI_TABLE_ROLES = ['owner', 'manager', 'supervisor', 'staff', 'admin', 'waiter', 'cashier'];
 
 export const openApiTablesRouter = new OpenAPIHono<{ Bindings: Env }>();
 

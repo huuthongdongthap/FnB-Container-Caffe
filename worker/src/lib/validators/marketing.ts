@@ -29,7 +29,8 @@ export const broadcastSendSchema = z.object({
   message: z.string().min(1, 'message là bắt buộc').max(5000),
   promo_code: z.string().max(64).optional(),
   discount: z.string().max(100).optional(),
-  expires_at: z.string().max(100).optional()
+  expires_at: z.string().max(100).optional(),
+  idempotency_key: z.string().trim().min(1).max(128).optional()
 });
 
 // ══════════════════════════════════════════════
