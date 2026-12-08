@@ -234,7 +234,24 @@ export function vendorRoutes(app: import('hono').Hono<{ Bindings: Env }>): void 
         }
       }
 
-      const client = await resolveTenantErpnextClient(c.env, tenantId);
+      if (c.env.ERPNEXT_MOCK === 'true') {
+        const mockErpId = existingErpnextId || `mock-vendor-${Date.now()}`;
+        if (db) {
+          const localVendorId = targetVendorId || `sup_${crypto.randomUUID()}`;
+          await db
+            .prepare(
+              `INSERT INTO suppliers (id, name, phone, address, tax_id, erpnext_id, sync_status, tenant_id)
+               VALUES (?, ?, ?, ?, ?, ?, 'synced', ?)
+               ON CONFLICT(id) DO UPDATE SET erpnext_id = excluded.erpnext_id, sync_status = 'synced'`
+            )
+            .bind(localVendorId, data.name, data.phone || null, data.address || null, data.tax_id || null, mockErpId, effectiveTenant)
+            .run()
+            .catch(() => {});
+        }
+        return c.json({ success: true, data: { name: mockErpId, mock: true, tax_id: data.tax_id, address: data.address, phone: data.phone }, synced: true });
+      }
+
+      const client = await resolveTenantErpnextClient(c.env, effectiveTenant);
       if (!client) {
         return c.json({ success: false, error: 'ERPNext not configured' }, 503);
       }

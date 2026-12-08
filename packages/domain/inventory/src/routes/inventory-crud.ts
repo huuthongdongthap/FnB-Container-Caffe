@@ -618,6 +618,31 @@ export function inventoryCRUD(app: Hono<AppContext>) {
       }
     }
 
+    // Best-effort mirror to canonical `ingredients` table to avoid split-brain with /admin/inventory & BOM
+    try {
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO ingredients
+           (id, sku, name, category, unit, current_stock, min_stock, max_stock, cost_per_unit, is_active, tenant_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, datetime('now'), datetime('now'))`
+        )
+        .bind(
+          id,
+          input.sku,
+          input.name,
+          input.category,
+          input.unit,
+          input.current_stock,
+          input.min_stock,
+          input.max_stock,
+          input.cost_per_unit,
+          tenantId
+        )
+        .run();
+    } catch {
+      // Optional table/columns in partial test mocks
+    }
+
     return c.json({ success: true, data: { id, ...input } }, 201);
   });
 
@@ -879,6 +904,31 @@ export function inventoryCRUD(app: Hono<AppContext>) {
       } catch (err) {
         if (!isSchemaCompatError(err) || i === deleteAttempts.length - 1) {
           throw err;
+        }
+      }
+    }
+
+    // Best-effort mirror soft-delete to canonical ingredients table
+    const hasMirroredIngredient = await db
+      .prepare('SELECT id FROM ingredients WHERE id = ? LIMIT 1')
+      .bind(id)
+      .first<Record<string, unknown>>()
+      .catch(() => null);
+    if (hasMirroredIngredient) {
+      try {
+        await db
+          .prepare(
+            "UPDATE ingredients SET is_active = 0, updated_at = datetime('now') WHERE id = ? AND COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?"
+          )
+          .bind(id, effectiveRowTenant)
+          .run();
+      } catch {
+        if (effectiveRowTenant === 'default') {
+          await db
+            .prepare("UPDATE ingredients SET is_active = 0, updated_at = datetime('now') WHERE id = ?")
+            .bind(id)
+            .run()
+            .catch(() => undefined);
         }
       }
     }

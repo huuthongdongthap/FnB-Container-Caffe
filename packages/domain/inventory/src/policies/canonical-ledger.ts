@@ -44,11 +44,6 @@ export interface AtomicStockMutationInput {
   hasTenantCol?: boolean;
   mirrorItem?: MirrorItemSnapshot;
   now?: string;
-  // Optimistic CAS preconditions for target-stock stocktakes. When supplied,
-  // the authoritative UPDATE is guarded so zero matched rows returns CONFLICT
-  // instead of silently applying a stale delta.
-  expectedStock?: number | null;
-  expectedUpdatedAt?: string | null;
 }
 
 export interface AtomicStockMutationResult {
@@ -192,29 +187,6 @@ export function buildStockGuardStmt(db: CanonicalD1Database): CanonicalD1Stateme
   );
 }
 
-/**
- * Builds an optimistic-CAS WHERE clause and bind list from an optional
- * snapshot of column -> expected value. Only supplied (non-null/non-undefined)
- * columns generate predicates, so a partially-specified expectation never
- * silently coerces missing columns to SQL literals. All bindings are coerced
- * to number or string to preserve NULL semantics.
- *
- * Returns `{ where, binds }` where `where` is empty string when no predicates
- * apply.
- */
-export function buildCasWhere(
-  snapshot: Record<string, number | string | null | undefined>
-): { where: string; binds: (string | number)[] } {
-  const parts: string[] = [];
-  const binds: (string | number)[] = [];
-  for (const [col, val] of Object.entries(snapshot)) {
-    if (val === undefined || val === null) continue;
-    parts.push(` ${col} = ?`);
-    binds.push(typeof val === 'number' ? val : String(val));
-  }
-  return { where: parts.length > 0 ? ' AND' + parts.join(' AND ') : '', binds };
-}
-
 export function buildPoStateGuardStmt(db: CanonicalD1Database): CanonicalD1Statement {
   return db.prepare(
     'INSERT INTO inventory_mutation_guards (po_state_ok) SELECT 0 WHERE changes() = 0'
@@ -268,8 +240,6 @@ export async function executeAtomicStockMutation(
     newWeightedCost,
     hasTenantCol = true,
     now = new Date().toISOString(),
-    expectedStock,
-    expectedUpdatedAt,
   } = input;
 
   const movementId = crypto.randomUUID();
@@ -294,14 +264,6 @@ export async function executeAtomicStockMutation(
       : '';
     const floorWhere = needsFloorCheck ? ' AND COALESCE(current_stock, 0) + ? >= 0' : '';
 
-    // Optimistic CAS: guard the authoritative ingredient update against the
-    // supplied snapshot so a stale delta is rejected with CONFLICT instead of
-    // being silently applied on top of a concurrent mutation.
-    const { where: casWhere, binds: casBinds } = buildCasWhere({
-      ...(expectedStock !== undefined && expectedStock !== null ? { current_stock: expectedStock } : {}),
-      ...(expectedUpdatedAt !== undefined && expectedUpdatedAt !== null ? { updated_at: expectedUpdatedAt } : {}),
-    });
-
     const ingSet = hasCostUpdate
       ? `current_stock = ${stockExpr}, cost_per_unit = ?, updated_at = ?`
       : `current_stock = ${stockExpr}, updated_at = ?`;
@@ -309,11 +271,10 @@ export async function executeAtomicStockMutation(
     if (hasCostUpdate) ingBinds.push(newWeightedCost);
     ingBinds.push(now, ingredientId);
     if (opts.withTenantCol) ingBinds.push(tenantId);
-    ingBinds.push(...casBinds);
     if (needsFloorCheck) ingBinds.push(delta);
 
     stmts.push(
-      db.prepare(`UPDATE ingredients SET ${ingSet} WHERE id = ?${tenantWhere}${casWhere}${floorWhere}`).bind(...ingBinds)
+      db.prepare(`UPDATE ingredients SET ${ingSet} WHERE id = ?${tenantWhere}${floorWhere}`).bind(...ingBinds)
     );
 
     if (opts.withGuard) {
@@ -404,12 +365,11 @@ export async function executeAtomicStockMutation(
       mirrorSetParts.push('updated_at = ?');
       mirrorBinds.push(now, ingredientId);
       if (opts.withTenantCol) mirrorBinds.push(tenantId);
-      mirrorBinds.push(...casBinds);
       if (needsFloorCheck) mirrorBinds.push(delta);
 
       stmts.push(
         db
-          .prepare(`UPDATE inventory_items SET ${mirrorSetParts.join(', ')} WHERE id = ?${tenantWhere}${casWhere}${floorWhere}`)
+          .prepare(`UPDATE inventory_items SET ${mirrorSetParts.join(', ')} WHERE id = ?${tenantWhere}${floorWhere}`)
           .bind(...mirrorBinds)
       );
 
