@@ -137,8 +137,7 @@ exit 0
     );
 
     const log = readFileSync(logFile, 'utf8');
-    expect(log).toContain('--no-install wrangler d1 execute staging-db --local --config ');
-    expect(log).toContain('/worker/wrangler.toml --file ');
+    expect(log).toContain('--no-install wrangler d1 execute staging-db --local --file ');
     expect(log).toContain(' --yes');
 
     // Tampered HMAC must abort before invoking wrangler

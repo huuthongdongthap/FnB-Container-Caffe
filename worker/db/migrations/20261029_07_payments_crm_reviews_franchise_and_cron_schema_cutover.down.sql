@@ -28,7 +28,6 @@ ALTER TABLE erpnext_sync_logs DROP COLUMN request_body;
 ALTER TABLE erpnext_sync_logs DROP COLUMN endpoint;
 ALTER TABLE erpnext_sync_logs DROP COLUMN method;
 ALTER TABLE erpnext_product_sync DROP COLUMN erpnext_modified;
-DROP INDEX IF EXISTS idx_erpnext_product_sync_tenant_item;
 ALTER TABLE erpnext_product_sync DROP COLUMN erpnext_item_code;
 ALTER TABLE erpnext_mappings DROP COLUMN updated_at;
 ALTER TABLE push_subscriptions DROP COLUMN user_id;
