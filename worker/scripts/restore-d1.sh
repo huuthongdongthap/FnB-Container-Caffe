@@ -47,7 +47,10 @@ while [[ $# -gt 0 ]]; do
       shift ;;
     --yes|-y)
       AUTO_CONFIRM="true"; shift ;;
-    *) fail "Unknown argument: $1" ;;
+    --*) fail "Unknown argument: $1" ;;
+    *)
+      [[ -z "$BACKUP_FILE" ]] || fail "Backup file must be specified once"
+      BACKUP_FILE="$1"; shift ;;
   esac
 done
 
