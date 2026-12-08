@@ -1,6 +1,9 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { User, Wallet as _Wallet, Award, CreditCard, ArrowLeft } from 'lucide-react';
+import { readClientSession, readSessionSnapshot } from '@/lib/client-session';
+import { beginWalletCartTransfer } from '@/lib/wallet-transfer';
+import { useCartStore } from '@/hooks/stores/use-cart-store';
 
 import { CheckoutNewSkeleton } from './StitchCheckoutNew-skeleton';
 import { EmptyCartState } from './StitchCheckoutNew-empty-state';
@@ -161,6 +164,16 @@ export function StitchCheckoutNew({
   const [isValidatingPromo, setIsValidatingPromo] = useState(false);
   const lookupTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevSubtotalRef = useRef<number | undefined>(summary?.subtotal);
+
+  const handleWalletLoginClick = useCallback((event: React.MouseEvent<HTMLAnchorElement>) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    const session = readClientSession();
+    const snapshot = readSessionSnapshot(session);
+    const cartItems = useCartStore.getState().items;
+    const token = beginWalletCartTransfer(cartItems, snapshot.tenantId);
+    window.location.href = `/account?walletCart=${token}`;
+  }, []);
 
   // Delivery orders require prepaid PayOS; auto-switch away from COD
   useEffect(() => {
@@ -543,7 +556,8 @@ export function StitchCheckoutNew({
                       <span>Bạn có Ví Hoàn Tiền AURA? Đăng nhập nhanh để kiểm tra &amp; trừ trực tiếp vào đơn.</span>
                       <a
                         href="/account"
-                        className="font-bold text-[#C69C6D] hover:underline shrink-0"
+                        onClick={handleWalletLoginClick}
+                        className="font-bold text-[#C69C6D] hover:underline shrink-0 cursor-pointer"
                       >
                         Đăng nhập tra cứu ví →
                       </a>

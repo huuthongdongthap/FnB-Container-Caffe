@@ -73,6 +73,7 @@ function mapSseEventToOrderItem(itemData: Record<string, unknown>): CustomerOrde
   const rawModifiers = (itemData.modifiers as Array<Record<string, unknown>>) || [];
 
   return {
+    ...(typeof itemData.menuItemId === 'string' ? { menuItemId: itemData.menuItemId } : {}),
     name: firstOrDefault('name', itemData, ''),
     quantity: toNumber(itemData.quantity),
     unitPriceCents: toNumber(itemData.unitPriceCents ?? itemData.unit_price_cents ?? itemData.price ?? itemData.unit_price),

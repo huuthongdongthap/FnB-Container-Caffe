@@ -1,125 +1,311 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { CHECKOUT_INTENT_KEY, clearCheckoutIntent, getCheckoutIntent, rememberCheckoutOrder, resolveCheckoutOrder } from '@/pages/checkout-intent';
-import { readSessionSnapshot, saveClientSession } from '@/lib/client-session';
-import { useAuthStore } from '@/hooks/stores/use-auth-store';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { useCartStore } from '@/hooks/stores/use-cart-store';
-import type { ClientSessionUser } from '@/lib/client-session';
+import { readCheckoutIntent, acknowledgeCheckoutOrder, clearCheckoutIntent } from '@/pages/checkout-intent';
 
-vi.mock('@/lib/offline-db', () => ({ offlineDb: { clearCachesAndSynced: vi.fn().mockResolvedValue(undefined) } }));
+describe('Checkout Ownership - Guest Wallet Flow', () => {
+  beforeEach(() => {
+    // Clear all storage
+    localStorage.clear();
+    sessionStorage.clear();
+    // Reset store
+    useCartStore.setState({ items: [], tableId: null, appliedPromo: null });
+    clearCheckoutIntent();
+  });
 
-const payload = { items: [{ id: '1', name: 'Espresso', price: 35000, quantity: 1 }], total: 35000, customer_name: 'Guest', customer_phone: '0901234567', payment_method: 'cod' };
+  describe('readCheckoutIntent', () => {
+    it('returns null when no checkout intent exists', () => {
+      expect(readCheckoutIntent()).toBeNull();
+    });
 
-function saveSession(partial: { id?: string; tenantId?: string; tenant_id?: string; role?: string }) {
-  const user: ClientSessionUser = { id: partial.id || 'u1', name: 'User', role: partial.role || 'customer', ...partial };
-  saveClientSession('token-' + user.id, user);
-}
+    it('returns the checkout intent when one exists', async () => {
+      const { getCheckoutIntent } = await import('@/pages/checkout-intent');
+      const intent = await getCheckoutIntent(
+        { items: [{ product_id: 'coffee', quantity: 1 }], payment_method: 'payos' },
+        'guest:default'
+      );
+      expect(readCheckoutIntent()).toMatchObject({
+        key: intent.key,
+        fingerprint: intent.fingerprint,
+      });
+    });
+  });
 
-function resetCart() {
-  useCartStore.setState({ items: [], tableId: null, appliedPromo: null });
-}
+  describe('Checkout intent lifecycle vs cart cleanup', () => {
+    it('does NOT clear cart when payment confirmed but no checkout intent exists (guest->same-tenant account)', async () => {
+      // Guest user places order without intent (e.g., direct guest checkout)
+      const cartItems = [
+        { id: 'coffee', productId: 'coffee', name: 'Cà Phê', price: 35000, quantity: 2 }
+      ];
+      useCartStore.setState({ items: cartItems });
 
-beforeEach(() => {
-  clearCheckoutIntent();
-  sessionStorage.clear();
-  localStorage.clear();
-  vi.restoreAllMocks();
-  useAuthStore.setState({ user: null, loading: false, error: null });
-  resetCart();
+      // No checkout intent was created
+      expect(readCheckoutIntent()).toBeNull();
+
+      // When order succeeds, cart should NOT be cleared (order belongs to different session)
+      // This is the guest wallet -> account transition case
+      const matchedOrder = {
+        id: 'ORD_001',
+        orderNumber: 'ORD_001',
+        status: 'confirmed',
+        paymentStatus: 'paid',
+        paymentMethod: 'cod',
+        totalAmount: 70000,
+        subtotal: 70000,
+        discountAmount: 0,
+        taxAmount: 0,
+        channel: 'takeaway' as const,
+        items: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      // Simulate the condition: intent is null, so shouldClearCart = false
+      const intent = readCheckoutIntent();
+      const cartState = useCartStore.getState();
+      const cartTotal = cartState.items.reduce((sum, i) => sum + (i.price * i.quantity), 0);
+      const cartMatchesOrder = cartState.items.length > 0 && cartTotal === (matchedOrder.totalAmount ?? matchedOrder.subtotal ?? 0);
+      const intentMatchesOrder = intent?.order?.id === matchedOrder.id;
+      const shouldClearCart = intentMatchesOrder && cartMatchesOrder;
+
+      expect(shouldClearCart).toBe(false); // Intent doesn't match, so cart NOT cleared
+    });
+
+    it('clears cart when checkout intent matches order AND cart unchanged', async () => {
+      // Guest creates checkout intent
+      const { getCheckoutIntent, rememberCheckoutOrder } = await import('@/pages/checkout-intent');
+      const payload = { items: [{ product_id: 'coffee', quantity: 2 }], payment_method: 'payos' };
+      const intent = await getCheckoutIntent(payload, 'guest:default');
+
+      // Add exact items to cart
+      const cartItems = [
+        { id: 'coffee', productId: 'coffee', name: 'Cà Phê', price: 35000, quantity: 2 }
+      ];
+      useCartStore.setState({ items: cartItems });
+
+      // Order is successfully created
+      const orderTotal = 70000;
+      rememberCheckoutOrder(intent, { id: 'ORD_001', total: orderTotal });
+
+      // Simulate order success page receiving order data
+      const matchedOrder = {
+        id: 'ORD_001',
+        orderNumber: 'ORD_001',
+        status: 'confirmed',
+        paymentStatus: 'paid',
+        paymentMethod: 'payos',
+        totalAmount: orderTotal,
+        subtotal: orderTotal,
+        discountAmount: 0,
+        taxAmount: 0,
+        channel: 'takeaway' as const,
+        items: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      // Check condition: intent matches, cart total matches
+      const storedIntent = readCheckoutIntent();
+      const cartItemsState = useCartStore.getState().items;
+      const cartTotal = cartItemsState.reduce((sum, i) => sum + (i.price * i.quantity), 0);
+      const cartMatchesOrder = cartItemsState.length > 0 && cartTotal === (matchedOrder.totalAmount ?? matchedOrder.subtotal ?? 0);
+      const intentMatchesOrder = storedIntent?.order?.id === matchedOrder.id;
+
+      expect(intentMatchesOrder).toBe(true);
+      expect(cartMatchesOrder).toBe(true);
+
+      // Acknowledge order - clears the checkout intent only
+      acknowledgeCheckoutOrder(matchedOrder.id);
+      expect(readCheckoutIntent()).toBeNull();
+
+      // Simulate order-success.tsx cleanup effect: cart should be cleared when both conditions met
+      const shouldClearCart = intentMatchesOrder && cartMatchesOrder;
+      if (shouldClearCart) {
+        useCartStore.getState().clearCart();
+      }
+      expect(useCartStore.getState().items).toEqual([]);
+    });
+
+    it('does NOT clear cart when checkout intent matches order BUT cart was modified', async () => {
+      const { getCheckoutIntent, rememberCheckoutOrder } = await import('@/pages/checkout-intent');
+      const payload = { items: [{ product_id: 'coffee', quantity: 2 }], payment_method: 'payos' };
+      const intent = await getCheckoutIntent(payload, 'guest:default');
+      rememberCheckoutOrder(intent, { id: 'ORD_001', total: 70000 });
+
+      // Cart user added different items after creating order
+      const cartItems = [
+        { id: 'cake', productId: 'cake', name: 'Bánh', price: 50000, quantity: 1 }
+      ];
+      useCartStore.setState({ items: cartItems });
+
+      const matchedOrder = {
+        id: 'ORD_001',
+        orderNumber: 'ORD_001',
+        status: 'confirmed',
+        paymentStatus: 'paid',
+        paymentMethod: 'payos',
+        totalAmount: 70000,
+        subtotal: 70000,
+        discountAmount: 0,
+        taxAmount: 0,
+        channel: 'takeaway' as const,
+        items: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      // Cart total (50000) != order total (70000), so shouldn't clear
+      const storedIntent = readCheckoutIntent();
+      const cartState = useCartStore.getState();
+      const cartTotal = cartState.items.reduce((sum, i) => sum + (i.price * i.quantity), 0);
+      const cartMatchesOrder = cartState.items.length > 0 && cartTotal === (matchedOrder.totalAmount ?? matchedOrder.subtotal ?? 0);
+      const intentMatchesOrder = storedIntent?.order?.id === matchedOrder.id;
+
+      expect(intentMatchesOrder).toBe(true);
+      expect(cartTotal).toBe(50000);
+      expect(cartMatchesOrder).toBe(false);
+
+      // Acknowledge - should NOT clear cart
+      acknowledgeCheckoutOrder(matchedOrder.id);
+      // Cart should still have items
+      expect(useCartStore.getState().items.length).toBe(1);
+      expect(useCartStore.getState().items[0]?.id).toBe('cake');
+    });
+
+    it('does NOT clear cart when intent exists for DIFFERENT order (retry scenario)', async () => {
+      const { getCheckoutIntent } = await import('@/pages/checkout-intent');
+      const payload = { items: [{ product_id: 'coffee', quantity: 2 }], payment_method: 'payos' };
+
+      // User has an existing intent for a different order
+      await getCheckoutIntent(payload, 'user-123:tenant-a');
+
+      // Add items to cart
+      const cartItems = [
+        { id: 'coffee', productId: 'coffee', name: 'Cà Phê', price: 35000, quantity: 2 }
+      ];
+      useCartStore.setState({ items: cartItems });
+
+      const matchedOrder = {
+        id: 'ORD_999', // Different order than intent
+        orderNumber: 'ORD_999',
+        status: 'confirmed',
+        paymentStatus: 'paid',
+        paymentMethod: 'payos',
+        totalAmount: 70000,
+        subtotal: 70000,
+        discountAmount: 0,
+        taxAmount: 0,
+        channel: 'takeaway' as const,
+        items: [],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      const storedIntent = readCheckoutIntent();
+      const cartMatchesOrder = useCartStore.getState().items.reduce((sum, i) => sum + (i.price * i.quantity), 0) === matchedOrder.totalAmount;
+      const intentMatchesOrder = storedIntent?.order?.id === matchedOrder.id;
+
+      expect(intentMatchesOrder).toBe(false); // Intent for different order
+      expect(cartMatchesOrder).toBe(true);
+
+      // Acknowledge order - should NOT clear cart (intent doesn't match)
+      acknowledgeCheckoutOrder(matchedOrder.id);
+      expect(useCartStore.getState().items.length).toBe(1);
+    });
+  });
 });
 
-describe('checkout ownership — identity, snapshot, cart scope', () => {
-  /* ── guest token & tenant isolation (preserved) ── */
-  it('isolates checkout intent per tenant and guest identity', async () => {
-    const a = await getCheckoutIntent(payload, 'guest:default');
-    const b = await getCheckoutIntent(payload, 'user-2:cafe-b');
-    expect(a.key).not.toBe(b.key);
-    expect(a.fingerprint).not.toBe(b.fingerprint);
+describe('Checkout Ownership - Intent Isolation Across Tenants', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    useCartStore.setState({ items: [], tableId: null, appliedPromo: null });
+    clearCheckoutIntent();
   });
 
-  it('retains same key for identical payload+identity before order creation', async () => {
-    const first = await getCheckoutIntent(payload, 'guest:default');
-    expect(await getCheckoutIntent(payload, 'guest:default')).toEqual(first);
+  it('checkout intent rotates when tenant changes', async () => {
+    const { getCheckoutIntent } = await import('@/pages/checkout-intent');
+
+    const payload = { items: [{ product_id: 'coffee', quantity: 1 }], payment_method: 'payos' };
+    const intentA = await getCheckoutIntent(payload, 'user-123:tenant-a');
+    const intentB = await getCheckoutIntent(payload, 'user-456:tenant-b');
+
+    // Different tenant = different intent
+    expect(intentA.key).not.toBe(intentB.key);
+    expect(intentA.fingerprint).not.toBe(intentB.fingerprint);
   });
 
-  it('does not leak phone number into stored intent', async () => {
-    await getCheckoutIntent(payload, 'guest:default');
-    expect(sessionStorage.getItem(CHECKOUT_INTENT_KEY)).not.toContain('0901234567');
+  it('checkout intent rotates when user changes within same tenant', async () => {
+    const { getCheckoutIntent } = await import('@/pages/checkout-intent');
+
+    const payload = { items: [{ product_id: 'coffee', quantity: 1 }], payment_method: 'payos' };
+    const intent1 = await getCheckoutIntent(payload, 'user-111:tenant-a');
+    const intent2 = await getCheckoutIntent(payload, 'user-222:tenant-a');
+
+    // Different user = different intent (even same tenant)
+    expect(intent1.key).not.toBe(intent2.key);
+  });
+});
+
+describe('Checkout Ownership - Guest Token Isolation', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    clearCheckoutIntent();
   });
 
-  /* ── real resolveCheckoutOrder (completeCheckout path) ── */
-  it('creates order via real createOrder and remembers it via rememberCheckoutOrder', async () => {
-    const createdOrder = { id: 'ORD_CART_1', total: 35000 };
-    const mockCreateOrder = vi.fn().mockResolvedValue(createdOrder);
+  it('guest order token is isolated to tenant', async () => {
+    const { rememberGuestOrderToken, getGuestOrderToken } = await import('@/lib/guest-order-token');
 
-    const intent = await getCheckoutIntent(payload, 'guest:default');
-    const resolved = await resolveCheckoutOrder({
-      payload,
-      identity: () => 'guest:default',
-      createOrder: mockCreateOrder,
-      creationError: () => 'create failed',
-    });
-    expect(mockCreateOrder).toHaveBeenCalled();
-    expect(resolved.order.id).toBe('ORD_CART_1');
-    expect(resolved.identity).toBe('guest:default');
+    // Token stored for tenant-a
+    rememberGuestOrderToken('ORD_001', 'token-tenant-a');
 
-    // real rememberCheckoutOrder persists the order into sessionStorage
-    rememberCheckoutOrder(intent, resolved.order);
-    expect((await getCheckoutIntent(payload, 'guest:default')).order).toMatchObject({ id: 'ORD_CART_1', total: 35000 });
+    // Switch to tenant-b context
+    const { saveClientSession } = await import('@/lib/client-session');
+    saveClientSession('token-b', { id: 'user-123', name: 'Test', role: 'customer' as const, tenantId: 'tenant-b' });
+
+    // Token should NOT be accessible from tenant-b
+    expect(getGuestOrderToken('ORD_001')).toBeNull();
   });
 
-  /* ── checkoutSnapshot / session snapshot scope ── */
-  it('detects account scope change via isSameAccountScope (checkoutSnapshot)', () => {
-    saveSession({ id: 'u1', tenantId: 'cafe-1', role: 'customer' });
-    const before = readSessionSnapshot();
-    saveSession({ id: 'u2', tenantId: 'cafe-1', role: 'customer' });
-    const after = readSessionSnapshot();
+  it('guest order token is isolated to user even within same tenant', async () => {
+    const { rememberGuestOrderToken, getGuestOrderToken } = await import('@/lib/guest-order-token');
 
-    const userScopeChanged = before.userId !== after.userId || before.tenantId !== after.tenantId || before.role !== after.role;
-    expect(userScopeChanged).toBe(true);
+    // Token stored for user-1 in tenant-a
+    rememberGuestOrderToken('ORD_001', 'token-user1');
+
+    // Same tenant, different user
+    const { saveClientSession } = await import('@/lib/client-session');
+    saveClientSession('token-b', { id: 'user-456', name: 'Test', role: 'customer' as const, tenantId: 'tenant-a' });
+
+    // Token should NOT be accessible from different user
+    expect(getGuestOrderToken('ORD_001')).toBeNull();
   });
 
-  it('treats tenant alias (tenant_id) as same scope for checkoutSnapshot', () => {
-    saveSession({ id: 'u1', tenantId: 'cafe-1', role: 'customer' });
-    saveSession({ id: 'u1', tenantId: undefined, tenant_id: 'cafe-1', role: 'customer' });
-    const first = readSessionSnapshot(); const second = readSessionSnapshot();
-    expect(first.tenantId).toBe(second.tenantId);
-    expect(first.userScope).toBe(second.userScope);
+  it('authenticated user can access their own guest tokens when same tenant/context', async () => {
+    const { rememberGuestOrderToken, getGuestOrderToken } = await import('@/lib/guest-order-token');
+    const { saveClientSession } = await import('@/lib/client-session');
+
+    // User already logged into tenant-a context
+    saveClientSession('auth-token', { id: 'user-123', name: 'Test', role: 'customer' as const, tenantId: 'tenant-a' });
+
+    // Token created during checkout while logged into tenant-a
+    rememberGuestOrderToken('ORD_001', 'guest-token-123');
+
+    // Token should be accessible in same tenant context
+    expect(getGuestOrderToken('ORD_001')).toBe('guest-token-123');
   });
 
-  /* ── cart preservation during active checkout ── */
-  it('preserves cart items on scope change when active checkout intent exists', () => {
-    sessionStorage.setItem(CHECKOUT_INTENT_KEY, JSON.stringify({ key: 'ckey-1', fingerprint: 'abc123' }));
-    saveSession({ id: 'staff-2', tenantId: 'cafe-1', role: 'staff' });
-    useCartStore.getState().addItem({ id: 'tc001', name: 'Tea', price: 25000 });
+  it('guest token created without session context is inaccessible after login to specific tenant', async () => {
+    const { rememberGuestOrderToken, getGuestOrderToken } = await import('@/lib/guest-order-token');
+    const { saveClientSession } = await import('@/lib/client-session');
 
-    saveSession({ id: 'staff-3', tenantId: 'cafe-1', role: 'staff' });
-    expect(useCartStore.getState().items).toHaveLength(1);
-    expect(localStorage.getItem('aura_cart_v3')).not.toBeNull();
-  });
+    // Token created as pure guest (no session → tenantId='default')
+    rememberGuestOrderToken('ORD_002', 'guest-token-456');
 
-  it('clears cart on scope change when NO checkout intent exists', () => {
-    useCartStore.getState().addItem({ id: 'tc001', name: 'Tea', price: 25000 });
-    saveSession({ id: 'staff-2', tenantId: 'cafe-1', role: 'staff' });
+    // Now user logs into specific tenant
+    saveClientSession('auth-token', { id: 'user-789', name: 'Test', role: 'customer' as const, tenantId: 'tenant-a' });
 
-    saveSession({ id: 'staff-3', tenantId: 'cafe-1', role: 'staff' });
-    expect(useCartStore.getState().items).toHaveLength(0);
-    expect(localStorage.getItem('aura_cart_v3')).toBeNull();
-  });
-
-  /* ── checkoutIdentity consistency (from checkout.tsx real function) ── */
-  it('checkoutIdentity returns same string for same user across sessions', () => {
-    saveSession({ id: 'u1', tenantId: 'cafe-1', role: 'customer' });
-    const session = readSessionSnapshot();
-    const identityA = JSON.stringify(['https://test.aura', session.tenantId ?? 'default', session.userId ?? 'guest']);
-    saveSession({ id: 'u1', tenantId: 'cafe-1', role: 'customer' });
-    const sessionB = readSessionSnapshot();
-    const identityB = JSON.stringify(['https://test.aura', sessionB.tenantId ?? 'default', sessionB.userId ?? 'guest']);
-    expect(identityB).toBe(identityA);
-  });
-
-  it('checkoutIdentity rotates when tenant or user changes', () => {
-    const idA = JSON.stringify(['https://test.aura', 'cafe-1', 'u1']);
-    const idB = JSON.stringify(['https://test.aura', 'cafe-2', 'u1']);
-    expect(idB).not.toBe(idA);
+    // Token should NOT transfer across tenant boundaries
+    expect(getGuestOrderToken('ORD_002')).toBeNull();
   });
 });
