@@ -16,7 +16,13 @@ import {
 
 export { convertRecipeQuantity, convertUnit, normalizeUnit, UnitConversionError } from './unit-conversion';
 
-// One incompatible recipe line must not discard every valid BOM depletion for an order.
+/**
+ * Order-time variant of {@link convertRecipeQuantity}. An ingredient stocked in a unit that
+ * cannot express its recipe unit (a `g` recipe against a `pcs` stock row) is one bad line; it
+ * must not abort the whole order. `calculateOrderConsumption` feeds `deductOrderStock`, whose
+ * caller falls back to SKU matching on any throw — that fallback loses every ingredient line
+ * for the order, not just the incompatible one.
+ */
 function tryConvertRecipeQuantity(
   quantity: number,
   recipeUnit?: string | null,
@@ -118,34 +124,97 @@ export async function getCanonicalRecipe(
   const isWildcard = rawTenant === '*' || rawTenant.toLowerCase() === 'hq';
   let effectiveTenant = rawTenant && !isWildcard ? rawTenant : 'default';
   let recipeRows: RawRecipeRow[] = [];
-  const columnVariants = [
-    'id, product_id, name, instructions, tenant_id, ingredient_id, quantity, unit',
-    'id, product_id, name, instructions, tenant_id, ingredient_id, quantity',
-    'id, product_id, name, instructions, tenant_id',
-    'id, product_id, name, instructions',
-  ];
-  const scopes = isWildcard
-    ? [{ clause: '', params: [productId] }]
-    : [
-        {
-          clause: " AND (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?2)",
-          params: [productId, effectiveTenant],
-        },
-        ...(effectiveTenant === 'default' ? [{ clause: '', params: [productId] }] : []),
-      ];
-  for (const scope of scopes) {
-    for (const columns of columnVariants) {
+  if (isWildcard) {
+    try {
+      recipeRows = await queryRows<RawRecipeRow>(
+        db.prepare(
+          'SELECT id, product_id, name, instructions, tenant_id, ingredient_id, quantity, unit FROM recipes WHERE product_id = ? AND is_active = 1'
+        ).bind(productId)
+      );
+    } catch {
       try {
         recipeRows = await queryRows<RawRecipeRow>(
-          db.prepare(`SELECT ${columns} FROM recipes WHERE product_id = ? AND is_active = 1${scope.clause}`)
-            .bind(...scope.params)
+          db.prepare(
+            'SELECT id, product_id, name, instructions, tenant_id, ingredient_id, quantity FROM recipes WHERE product_id = ? AND is_active = 1'
+          ).bind(productId)
         );
-        break;
-      } catch (err) {
-        if (!isSchemaCompatError(err)) throw err;
+      } catch {
+        try {
+          recipeRows = await queryRows<RawRecipeRow>(
+            db.prepare(
+              'SELECT id, product_id, name, instructions, tenant_id FROM recipes WHERE product_id = ? AND is_active = 1'
+            ).bind(productId)
+          );
+        } catch {
+          recipeRows = await queryRows<RawRecipeRow>(
+            db.prepare(
+              'SELECT id, product_id, name, instructions FROM recipes WHERE product_id = ? AND is_active = 1'
+            ).bind(productId)
+          ).catch(() => []);
+        }
       }
     }
-    if (recipeRows.length > 0) break;
+  } else {
+    try {
+      recipeRows = await queryRows<RawRecipeRow>(
+        db.prepare(
+          "SELECT id, product_id, name, instructions, tenant_id, ingredient_id, quantity, unit FROM recipes WHERE product_id = ? AND is_active = 1 AND (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?2)"
+        ).bind(productId, effectiveTenant)
+      );
+    } catch {
+      try {
+        recipeRows = await queryRows<RawRecipeRow>(
+          db.prepare(
+            "SELECT id, product_id, name, instructions, tenant_id, ingredient_id, quantity FROM recipes WHERE product_id = ? AND is_active = 1 AND (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?2)"
+          ).bind(productId, effectiveTenant)
+        );
+      } catch {
+        try {
+          recipeRows = await queryRows<RawRecipeRow>(
+            db.prepare(
+              "SELECT id, product_id, name, instructions, tenant_id FROM recipes WHERE product_id = ? AND is_active = 1 AND (COALESCE(NULLIF(tenant_id, ''), 'default') = ? OR COALESCE(NULLIF(TRIM(tenant_id), ''), 'default') = ?2)"
+            ).bind(productId, effectiveTenant)
+          );
+        } catch {
+          // Fallback when is_active or tenant_id column is absent
+        }
+      }
+    }
+    if (recipeRows.length === 0 && effectiveTenant === 'default') {
+      try {
+        recipeRows = await queryRows<RawRecipeRow>(
+          db.prepare(
+            'SELECT id, product_id, name, instructions, tenant_id, ingredient_id, quantity, unit FROM recipes WHERE product_id = ? AND is_active = 1'
+          ).bind(productId)
+        );
+      } catch {
+        try {
+          recipeRows = await queryRows<RawRecipeRow>(
+            db.prepare(
+              'SELECT id, product_id, name, instructions, tenant_id, ingredient_id, quantity FROM recipes WHERE product_id = ? AND is_active = 1'
+            ).bind(productId)
+          );
+        } catch {
+          try {
+            recipeRows = await queryRows<RawRecipeRow>(
+              db.prepare(
+                'SELECT id, product_id, name, instructions, tenant_id FROM recipes WHERE product_id = ? AND is_active = 1'
+              ).bind(productId)
+            );
+          } catch {
+            try {
+              recipeRows = await queryRows<RawRecipeRow>(
+                db.prepare(
+                  'SELECT id, product_id, name, instructions FROM recipes WHERE product_id = ? AND is_active = 1'
+                ).bind(productId)
+              );
+            } catch {
+              // Fallback when is_active column is absent
+            }
+          }
+        }
+      }
+    }
   }
   if (recipeRows.length === 0) {
     try {
@@ -232,76 +301,64 @@ export async function getCanonicalRecipe(
     : scopedRecipesRaw;
 
   const recipeIds = scopedRecipes.map((r) => r.id).filter(Boolean);
-  const chunkArray = <T,>(items: readonly T[], size = 80): T[][] => {
-    const chunks: T[][] = [];
-    for (let i = 0; i < items.length; i += size) {
-      chunks.push(items.slice(i, i + size));
-    }
-    return chunks;
-  };
+  const placeholders = recipeIds.map(() => '?').join(', ');
   let itemRows: RawRecipeItemRow[] = [];
   if (recipeIds.length > 0) {
     try {
-      for (const idChunk of chunkArray(recipeIds, 80)) {
-        const chunkPlaceholders = idChunk.map(() => '?').join(',');
-        const res = await db.prepare(
+      const res = await db.prepare(
+        `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
+         FROM recipe_items ri
+         LEFT JOIN ingredients i ON ri.ingredient_id = i.id AND COALESCE(NULLIF(TRIM(i.tenant_id), ''), 'default') = ?
+         WHERE ri.recipe_id IN (${placeholders})`
+      ).bind(effectiveTenant, ...recipeIds).all<RawRecipeItemRow>();
+      itemRows = res.results || [];
+      if (itemRows.length === 0 && effectiveTenant === 'default') {
+        const fallbackRes = await db.prepare(
           `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
            FROM recipe_items ri
-           LEFT JOIN ingredients i ON ri.ingredient_id = i.id AND COALESCE(NULLIF(TRIM(i.tenant_id), ''), 'default') = ?
-           WHERE ri.recipe_id IN (${chunkPlaceholders})`
-        ).bind(effectiveTenant, ...idChunk).all<RawRecipeItemRow>();
-        itemRows.push(...(res.results || []));
-      }
-      if (itemRows.length === 0 && effectiveTenant === 'default') {
-        for (const idChunk of chunkArray(recipeIds, 80)) {
-          const chunkPlaceholders = idChunk.map(() => '?').join(',');
-          const fallbackRes = await db.prepare(
-            `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
-             FROM recipe_items ri
-             LEFT JOIN ingredients i ON ri.ingredient_id = i.id
-             WHERE ri.recipe_id IN (${chunkPlaceholders})`
-          ).bind(...idChunk).all<RawRecipeItemRow>();
-          itemRows.push(...(fallbackRes.results || []));
-        }
+           LEFT JOIN ingredients i ON ri.ingredient_id = i.id
+           WHERE ri.recipe_id IN (${placeholders})`
+        ).bind(...recipeIds).all<RawRecipeItemRow>();
+        itemRows = fallbackRes.results || [];
       }
     } catch {
-      itemRows = [];
       if (effectiveTenant === 'default') {
-        for (const idChunk of chunkArray(recipeIds, 80)) {
-          const chunkPlaceholders = idChunk.map(() => '?').join(',');
-          const fallbackRes = await db.prepare(
-            `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
-             FROM recipe_items ri
-             LEFT JOIN ingredients i ON ri.ingredient_id = i.id
-             WHERE ri.recipe_id IN (${chunkPlaceholders})`
-          ).bind(...idChunk).all<RawRecipeItemRow>();
-          itemRows.push(...(fallbackRes.results || []));
-        }
+        const fallbackRes = await db.prepare(
+          `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
+           FROM recipe_items ri
+           LEFT JOIN ingredients i ON ri.ingredient_id = i.id
+           WHERE ri.recipe_id IN (${placeholders})`
+        ).bind(...recipeIds).all<RawRecipeItemRow>();
+        itemRows = fallbackRes.results || [];
+      } else {
+        itemRows = [];
       }
     }
   }
 
   if (itemRows.length === 0 && recipeIds.length > 0) {
-    for (const idChunk of chunkArray(recipeIds, 80)) {
-      const placeholders = idChunk.map(() => '?').join(',');
-      try {
-        const riRows = await db.prepare(
-          `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
-           FROM recipe_ingredients ri
-           LEFT JOIN ingredients i ON ri.ingredient_id = i.id AND COALESCE(NULLIF(TRIM(i.tenant_id), ''), 'default') = ?
-           WHERE ri.recipe_id IN (${placeholders})
-             AND COALESCE(NULLIF(TRIM(ri.tenant_id), ''), 'default') = ?`
-        ).bind(effectiveTenant, ...idChunk, effectiveTenant).all<RawRecipeItemRow>();
-        itemRows.push(...(riRows.results || []));
-      } catch {
-        if (effectiveTenant === 'default' || isWildcard) {
+    const fallbackQuery = `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
+         FROM recipe_ingredients ri
+         LEFT JOIN ingredients i ON ri.ingredient_id = i.id AND COALESCE(NULLIF(TRIM(i.tenant_id), ''), 'default') = ?
+         WHERE (ri.recipe_id IN (${placeholders}) OR ri.product_id = ?)
+           AND COALESCE(NULLIF(TRIM(ri.tenant_id), ''), 'default') = ?`;
+    try {
+      const riRows = await db.prepare(fallbackQuery)
+        .bind(effectiveTenant, ...recipeIds, productId, effectiveTenant)
+        .all<RawRecipeItemRow>();
+      itemRows = riRows.results || [];
+    } catch {
+      if (effectiveTenant === 'default' || isWildcard) {
+        try {
           const riRows = await db.prepare(
             `SELECT ri.recipe_id, ri.ingredient_id, ri.quantity, ri.unit, i.name as ing_name, i.unit as stock_unit, COALESCE(i.cost_per_unit, 0) as cost_per_unit
              FROM recipe_ingredients ri
              LEFT JOIN ingredients i ON ri.ingredient_id = i.id
-             WHERE ri.recipe_id IN (${placeholders})`
-          ).bind(...idChunk).all<RawRecipeItemRow>().catch(() => ({ results: [] }));
-          itemRows.push(...(riRows.results || []));
+             WHERE ri.recipe_id IN (${placeholders}) OR ri.product_id = ?`
+          ).bind(...recipeIds, productId).all<RawRecipeItemRow>();
+          itemRows = riRows.results || [];
+        } catch {
+          itemRows = [];
         }
       }
     }
@@ -591,7 +648,6 @@ export async function deductOrderStock(
   const fallbackBatchOps: ReturnType<D1Database['prepare']>[] = [];
   const exactBatchOps: ReturnType<D1Database['prepare']>[] = [];
   const entries: Array<{ ingredientId: string; quantity: number; unitCost: number; movId: string }> = [];
-  const appliedIngredientIds = new Set<string>();
 
   for (const d of depletions) {
     const movId = `mov_${crypto.randomUUID()}`;
@@ -655,33 +711,22 @@ export async function deductOrderStock(
         else if (effectiveTenant === 'default') exactBatchOps.push(unscopedMirrorInvUpdate);
       }
     }
-
-
-    fullBatchOps.push(
-      scopedIngUpdate,
-      buildStockGuardStmt(db as any) as unknown as ReturnType<D1Database['prepare']>,
-      costMovInsert,
-      mirrorInvUpdate,
-    );
-
+    fullBatchOps.push(scopedIngUpdate, buildStockGuardStmt(db as any) as unknown as ReturnType<D1Database['prepare']>, costMovInsert, mirrorInvUpdate);
     scopedMirrorBatchOps.push(scopedIngUpdate, legacyMovInsert, mirrorInvUpdate);
-
     legacyScopedBatchOps.push(scopedIngUpdate, legacyMovInsert);
-
     fallbackBatchOps.push(unscopedIngUpdate, unscopedMovInsert);
   }
 
-  if (legacyScopedBatchOps.length > 0) {
+  if (entries.length > 0) {
+    const appliedIngredientIds = new Set<string>();
     if (typeof (db as { batch?: unknown }).batch === 'function') {
-      const attemptBatches =
-        ingCols && exactBatchOps.length > 0
-          ? [exactBatchOps]
-          : effectiveTenant === 'default'
-            ? [fullBatchOps, scopedMirrorBatchOps, legacyScopedBatchOps, fallbackBatchOps]
-            : [fullBatchOps, scopedMirrorBatchOps, legacyScopedBatchOps];
+      const attemptBatches = ingCols && exactBatchOps.length > 0
+        ? [exactBatchOps]
+        : effectiveTenant === 'default'
+          ? [fullBatchOps, scopedMirrorBatchOps, legacyScopedBatchOps, fallbackBatchOps]
+          : [fullBatchOps, scopedMirrorBatchOps, legacyScopedBatchOps];
       let executedOps: ReturnType<D1Database['prepare']>[] | null = null;
       let batchRes: unknown = null;
-
       for (let idx = 0; idx < attemptBatches.length; idx++) {
         const ops = attemptBatches[idx];
         try {
@@ -693,39 +738,10 @@ export async function deductOrderStock(
             return { ok: true, alreadyDeducted: true, depletions: [], coveredProductIds: [] };
           }
           if (isCasConflictError(batchErr)) {
-            return {
-              ok: false,
-              alreadyDeducted: false,
-              depletions,
-              coveredProductIds,
-              error: 'insufficient_stock',
-            };
+            return { ok: false, alreadyDeducted: false, depletions, coveredProductIds, error: 'insufficient_stock' };
           }
-          if (isSchemaCompatError(batchErr) && idx < attemptBatches.length - 1) {
-            continue;
-          }
-          if (idx < attemptBatches.length - 1 && effectiveTenant === 'default') {
-            continue;
-          }
+          if (idx < attemptBatches.length - 1 && (isSchemaCompatError(batchErr) || effectiveTenant === 'default')) continue;
           throw batchErr;
-        }
-      }
-
-      if (
-        executedOps &&
-        Array.isArray(batchRes) &&
-        batchRes.length === 0 &&
-        executedOps.every(
-          (op) =>
-            op &&
-            typeof op === 'object' &&
-            'sql' in (op as object) &&
-            'args' in (op as object) &&
-            typeof (op as { run?: unknown }).run === 'function'
-        )
-      ) {
-        for (const op of legacyScopedBatchOps) {
-          await (op as { run: () => Promise<unknown> }).run();
         }
       }
       if (!executedOps) throw new Error('inventory deduction batch failed');
@@ -759,27 +775,30 @@ export async function deductOrderStock(
         }
         if (enforceStock && changesOf(updRes) === 0) continue;
 
+        const buildInsert = (withTenant: boolean, withCost: boolean) => withTenant
+          ? withCost
+            ? db.prepare(`INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_at, tenant_id, unit_cost)
+                          VALUES (?, ?, 'consumption', ?, ?, 'order', ?, ?, ?, ?)`)
+                .bind(e.movId, e.ingredientId, -e.quantity, orderId, `BOM deduction for order ${orderId}`, now, effectiveTenant, e.unitCost)
+            : db.prepare(`INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_at, tenant_id)
+                          VALUES (?, ?, 'consumption', ?, ?, 'order', ?, ?, ?)`)
+                .bind(e.movId, e.ingredientId, -e.quantity, orderId, `BOM deduction for order ${orderId}`, now, effectiveTenant)
+          : db.prepare(`INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_at)
+                        VALUES (?, ?, 'consumption', ?, ?, 'order', ?, ?)`)
+              .bind(e.movId, e.ingredientId, -e.quantity, orderId, `BOM deduction for order ${orderId}`, now);
+        const withCost = Boolean(smCols && smCols.has('tenant_id') && smCols.has('unit_cost'));
         try {
-          await db.prepare(
-            `INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_at, tenant_id, unit_cost)
-             VALUES (?, ?, 'consumption', ?, ?, 'order', ?, ?, ?, ?)`
-          ).bind(e.movId, e.ingredientId, -e.quantity, orderId, `BOM deduction for order ${orderId}`, now, effectiveTenant, e.unitCost).run();
+          await buildInsert(tenantId !== null, withCost).run();
         } catch (insErr) {
           if (isUniqueConstraintError(insErr)) {
             return { ok: true, alreadyDeducted: true, depletions: [], coveredProductIds: [] };
           }
           if (isSchemaCompatError(insErr)) {
             try {
-              await db.prepare(
-                `INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_at, tenant_id)
-                 VALUES (?, ?, 'consumption', ?, ?, 'order', ?, ?, ?)`
-              ).bind(e.movId, e.ingredientId, -e.quantity, orderId, `BOM deduction for order ${orderId}`, now, effectiveTenant).run();
+              await buildInsert(tenantId !== null, false).run();
             } catch (insErr2) {
               if (effectiveTenant !== 'default') throw insErr2;
-              await db.prepare(
-                `INSERT INTO stock_movements (id, ingredient_id, type, quantity, reference_id, reference_type, notes, created_at)
-                 VALUES (?, ?, 'consumption', ?, ?, 'order', ?, ?)`
-              ).bind(e.movId, e.ingredientId, -e.quantity, orderId, `BOM deduction for order ${orderId}`, now).run();
+              await buildInsert(false, false).run();
             }
           } else {
             throw insErr;

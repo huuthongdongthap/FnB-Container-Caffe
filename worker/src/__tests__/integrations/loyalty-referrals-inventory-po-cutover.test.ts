@@ -175,10 +175,7 @@ describe('Loyalty, Referrals, Inventory PO, Customer Events & Audit Cutover (202
     'utf-8'
   );
 
-  it(
-    'applies 20261029_03..11 cleanly, verifies .down.sql rollback + re-apply, and executes Loyalty, Referrals, Promotions, Purchase Orders, Forecasting, Customer Events & Canonical Audit',
-    { timeout: 60000 },
-    async () => {
+  it('applies 20261029_03..11 cleanly, verifies .down.sql rollback + re-apply, and executes Loyalty, Referrals, Promotions, Purchase Orders, Forecasting, Customer Events & Canonical Audit', async () => {
     const { sqlite, db, authKV } = createProductionReplica();
     for (const sql of migrations) sqlite.exec(sql);
 
@@ -487,17 +484,89 @@ describe('Loyalty, Referrals, Inventory PO, Customer Events & Audit Cutover (202
       sqlite.exec(readFileSync(resolve(__dirname, '../../../db/migrations', migration), 'utf8'));
     }
 
-    const migration1123_01Up = readFileSync(
-      resolve(__dirname, '../../../db/migrations/20261123_01_inventory_guards_indexes_and_bom_cost_fix.sql'),
+    const migration1124_01Up = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261124_01_orders_kds_prep_timestamps.sql'),
       'utf8'
     );
-    const migration1123_01Down = readFileSync(
-      resolve(__dirname, '../../../db/migrations/20261123_01_inventory_guards_indexes_and_bom_cost_fix.down.sql'),
+    const migration1124_01Down = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261124_01_orders_kds_prep_timestamps.down.sql'),
       'utf8'
     );
-    sqlite.exec(migration1123_01Up);
-    sqlite.exec(migration1123_01Down);
-    sqlite.exec(migration1123_01Up);
+    sqlite.exec(migration1124_01Up);
+    sqlite.exec(migration1124_01Down);
+    sqlite.exec(migration1124_01Up);
+
+    const migration1124_03Up = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261124_03_leads_table.sql'),
+      'utf8'
+    );
+    const migration1124_03Down = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261124_03_leads_table.down.sql'),
+      'utf8'
+    );
+    sqlite.exec(migration1124_03Up);
+    sqlite.exec(migration1124_03Down);
+    sqlite.exec(migration1124_03Up);
+
+    const migration1124_04Up = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261124_04_refund_loyalty_work_retry_tracking.sql'),
+      'utf8'
+    );
+    const migration1124_04Down = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261124_04_refund_loyalty_work_retry_tracking.down.sql'),
+      'utf8'
+    );
+    sqlite.exec(migration1124_04Up);
+    sqlite.exec(migration1124_04Down);
+    sqlite.exec(migration1124_04Up);
+
+    const migration1124_05Up = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261124_05_orders_delivery_metadata.sql'),
+      'utf8'
+    );
+    const migration1124_05Down = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261124_05_orders_delivery_metadata.down.sql'),
+      'utf8'
+    );
+    sqlite.exec(migration1124_05Up);
+    sqlite.exec(migration1124_05Down);
+    sqlite.exec(migration1124_05Up);
+
+    const migration1125_01Up = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261125_01_unified_kds_shifts_inventory_saas_schema.sql'),
+      'utf8'
+    );
+    const migration1125_01Down = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261125_01_unified_kds_shifts_inventory_saas_schema.down.sql'),
+      'utf8'
+    );
+    sqlite.exec(migration1125_01Up);
+    sqlite.exec(migration1125_01Down);
+    sqlite.exec(migration1125_01Up);
+
+    const migration1127_01Up = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261127_01_reservations_customer_id_and_waitlist.sql'),
+      'utf8'
+    );
+    const migration1127_01Down = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261127_01_reservations_customer_id_and_waitlist.down.sql'),
+      'utf8'
+    );
+    sqlite.exec(migration1127_01Up);
+    sqlite.exec(migration1127_01Down);
+    sqlite.exec(migration1127_01Up);
+
+    const migration1128_02Up = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261128_02_inventory_guards_indexes_and_bom_cost_fix.sql'),
+      'utf8'
+    );
+    const migration1128_02Down = readFileSync(
+      resolve(__dirname, '../../../db/migrations/20261128_02_inventory_guards_indexes_and_bom_cost_fix.down.sql'),
+      'utf8'
+    );
+    sqlite.exec(migration1128_02Up);
+    sqlite.exec(migration1128_02Down);
+    sqlite.exec(migration1128_02Up);
 
     const canonicalSqlite = new DatabaseSync(':memory:');
     canonicalSqlite.exec(readFileSync(resolve(__dirname, '../../../schema.sql'), 'utf8'));
@@ -515,7 +584,7 @@ describe('Loyalty, Referrals, Inventory PO, Customer Events & Audit Cutover (202
     };
     const replicaSchema = getSchemaMap(sqlite);
     const canonicalSchema = getSchemaMap(canonicalSqlite);
-    expect(replicaSchema.tables).toHaveLength(140);
+    expect(replicaSchema.tables).toHaveLength(142);
     expect(replicaSchema.tables).toEqual(canonicalSchema.tables);
     expect(replicaSchema.map).toEqual(canonicalSchema.map);
 
